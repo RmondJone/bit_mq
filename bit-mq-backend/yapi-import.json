@@ -1,0 +1,7 @@
+{
+  "server": "https://yapi.example.com/",
+  "token": "c97c2e8526b5b02f1aefb48d7342408b5911e367285362428f866a53aaeccfdb",
+  "type": "swagger",
+  "file": "http://localhost:3301/v3/api-docs",
+  "merge": "true"
+}

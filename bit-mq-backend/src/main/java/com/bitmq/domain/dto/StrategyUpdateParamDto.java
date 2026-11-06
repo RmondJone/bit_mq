@@ -1,0 +1,25 @@
+package com.bitmq.domain.dto;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import lombok.Data;
+
+@Data
+@Schema(description = "策略运行参数更新入参 DTO")
+public class StrategyUpdateParamDto {
+
+    @Schema(description = "监控目标币种池逗号分隔，例如 BTCUSDT,ETHUSDT,SOLUSDT")
+    private String targetSymbols;
+
+    @Schema(description = "杠杆倍数 (1-10)", example = "5")
+    @Min(value = 1, message = "杠杆最小为 1")
+    @Max(value = 10, message = "杠杆最大为 10")
+    private Integer leverage;
+
+    @Schema(description = "是否启用模拟仓: 1-模拟盘, 0-实盘", example = "1")
+    private Integer isPaperMode;
+
+    @Schema(description = "大模型提供商: DEEPSEEK, OPENAI, CLAUDE, GEMINI", example = "DEEPSEEK")
+    private String llmProvider;
+}

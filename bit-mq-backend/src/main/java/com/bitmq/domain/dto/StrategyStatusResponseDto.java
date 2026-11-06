@@ -1,0 +1,59 @@
+package com.bitmq.domain.dto;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.math.BigDecimal;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+@Schema(description = "策略运行综合状态响应 DTO")
+public class StrategyStatusResponseDto {
+
+    @Schema(description = "策略运行状态: RUNNING, STOPPED, PAUSED")
+    private String strategyStatus;
+
+    @Schema(description = "底层状态机当前阶段: IDLE, SCANNING, MONITORING_NORMAL, PROFIT_LADDER_LOCKED 等")
+    private String currentState;
+
+    @Schema(description = "状态中文说明")
+    private String stateDescription;
+
+    @Schema(description = "当前操作币种")
+    private String activeSymbol;
+
+    @Schema(description = "候选监控币种池")
+    private String targetSymbols;
+
+    @Schema(description = "默认杠杆倍数")
+    private Integer leverage;
+
+    @Schema(description = "是否模拟仓模式: 1-模拟盘, 0-实盘")
+    private Integer isPaperMode;
+
+    @Schema(description = "当前选用的大模型量化大脑: DEEPSEEK, OPENAI, CLAUDE, GEMINI")
+    private String llmProvider;
+
+    @Schema(description = "账户总权益 USDT")
+    private BigDecimal totalBalance;
+
+    @Schema(description = "可用保证金 USDT")
+    private BigDecimal availableBalance;
+
+    @Schema(description = "今日累计盈亏 USDT")
+    private BigDecimal todayPnl;
+
+    @Schema(description = "今日累计回报率")
+    private BigDecimal todayPnlPct;
+
+    @Schema(description = "当前活动开仓数量")
+    private Integer activePositionsCount;
+
+    @Schema(description = "黑天鹅熔断状态: 0-正常, 1-熔断防守中")
+    private Integer circuitBreakerActive;
+}

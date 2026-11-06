@@ -1,0 +1,39 @@
+package com.bitmq.domain.dto;
+
+import com.bitmq.market.model.MarketSnapshot;
+import io.swagger.v3.oas.annotations.media.Schema;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.math.BigDecimal;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+@Schema(description = "WebSocket 实时遥测消息 DTO")
+public class TelemetryMessageDto {
+
+    @Schema(description = "消息类型: TELEMETRY_TICK, POSITION_CHANGE, ALERT")
+    private String type;
+
+    @Schema(description = "消息时间戳")
+    private long timestamp;
+
+    @Schema(description = "策略综合状态")
+    private StrategyStatusResponseDto status;
+
+    @Schema(description = "当前持仓快照 (若无持仓则为空)")
+    private LivePositionResponseDto position;
+
+    @Schema(description = "当前币种市场行情切片")
+    private MarketSnapshot marketSnapshot;
+
+    @Schema(description = "最新大模型量化决策")
+    private String latestLlmDecision;
+
+    @Schema(description = "大模型决策置信度")
+    private Integer llmConfidence;
+}

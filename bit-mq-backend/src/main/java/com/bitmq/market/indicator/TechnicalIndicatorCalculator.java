@@ -1,0 +1,107 @@
+package com.bitmq.market.indicator;
+
+import com.bitmq.market.model.KlineBar;
+import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.List;
+
+@Component
+public class TechnicalIndicatorCalculator {
+
+    public BigDecimal calculateEma(List<KlineBar> bars, int period) {
+        if (bars == null || bars.isEmpty() || period <= 0) {
+            return BigDecimal.ZERO;
+        }
+        int count = bars.size();
+        if (count < period) {
+            return bars.get(count - 1).getClose();
+        }
+
+        BigDecimal multiplier = BigDecimal.valueOf(2.0 / (period + 1.0));
+        BigDecimal ema = bars.get(0).getClose();
+
+        for (int i = 1; i < count; i++) {
+            BigDecimal close = bars.get(i).getClose();
+            ema = close.subtract(ema).multiply(multiplier).add(ema);
+        }
+        return ema.setScale(4, RoundingMode.HALF_UP);
+    }
+
+    public BigDecimal calculateRsi(List<KlineBar> bars, int period) {
+        if (bars == null || bars.size() <= period) {
+            return new BigDecimal("50.00");
+        }
+
+        BigDecimal gainSum = BigDecimal.ZERO;
+        BigDecimal lossSum = BigDecimal.ZERO;
+
+        for (int i = bars.size() - period; i < bars.size(); i++) {
+            BigDecimal change = bars.get(i).getClose().subtract(bars.get(i - 1).getClose());
+            if (change.compareTo(BigDecimal.ZERO) > 0) {
+                gainSum = gainSum.add(change);
+            } else {
+                lossSum = lossSum.add(change.abs());
+            }
+        }
+
+        if (lossSum.compareTo(BigDecimal.ZERO) == 0) {
+            return new BigDecimal("100.00");
+        }
+
+        BigDecimal avgGain = gainSum.divide(BigDecimal.valueOf(period), 6, RoundingMode.HALF_UP);
+        BigDecimal avgLoss = lossSum.divide(BigDecimal.valueOf(period), 6, RoundingMode.HALF_UP);
+
+        BigDecimal rs = avgGain.divide(avgLoss, 6, RoundingMode.HALF_UP);
+        BigDecimal rsi = BigDecimal.valueOf(100.0).subtract(
+                BigDecimal.valueOf(100.0).divide(BigDecimal.ONE.add(rs), 4, RoundingMode.HALF_UP)
+        );
+        return rsi.setScale(2, RoundingMode.HALF_UP);
+    }
+
+    public BigDecimal calculateAtr(List<KlineBar> bars, int period) {
+        if (bars == null || bars.size() < 2) {
+            return BigDecimal.ZERO;
+        }
+        int size = Math.min(bars.size(), period + 1);
+        BigDecimal trSum = BigDecimal.ZERO;
+
+        for (int i = bars.size() - size + 1; i < bars.size(); i++) {
+            KlineBar current = bars.get(i);
+            KlineBar prev = bars.get(i - 1);
+
+            BigDecimal hl = current.getHigh().subtract(current.getLow());
+            BigDecimal hc = current.getHigh().subtract(prev.getClose()).abs();
+            BigDecimal lc = current.getLow().subtract(prev.getClose()).abs();
+
+            BigDecimal tr = hl.max(hc).max(lc);
+            trSum = trSum.add(tr);
+        }
+
+        return trSum.divide(BigDecimal.valueOf(size - 1), 4, RoundingMode.HALF_UP);
+    }
+
+    public BigDecimal calculateBollingerBand(List<KlineBar> bars, int period, double numStdDev, boolean isUpper) {
+        if (bars == null || bars.size() < period) {
+            return BigDecimal.ZERO;
+        }
+        int count = bars.size();
+        BigDecimal sum = BigDecimal.ZERO;
+        for (int i = count - period; i < count; i++) {
+            sum = sum.add(bars.get(i).getClose());
+        }
+        BigDecimal sma = sum.divide(BigDecimal.valueOf(period), 4, RoundingMode.HALF_UP);
+
+        double variance = 0.0;
+        double smaVal = sma.doubleValue();
+        for (int i = count - period; i < count; i++) {
+            double diff = bars.get(i).getClose().doubleValue() - smaVal;
+            variance += diff * diff;
+        }
+        double stdDev = Math.sqrt(variance / period);
+        BigDecimal bandOffset = BigDecimal.valueOf(stdDev * numStdDev).setScale(4, RoundingMode.HALF_UP);
+
+        return isUpper ? sma.add(bandOffset) : sma.subtract(bandOffset);
+    }
+}

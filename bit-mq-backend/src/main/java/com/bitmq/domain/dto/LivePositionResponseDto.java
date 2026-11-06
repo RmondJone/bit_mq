@@ -1,0 +1,69 @@
+package com.bitmq.domain.dto;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+@Schema(description = "实时活动持仓回传数据 DTO")
+public class LivePositionResponseDto {
+
+    @Schema(description = "持仓ID")
+    private Long id;
+
+    @Schema(description = "交易所名称")
+    private String exchangeType;
+
+    @Schema(description = "交易对代码")
+    private String symbol;
+
+    @Schema(description = "多空方向: LONG, SHORT")
+    private String side;
+
+    @Schema(description = "开仓均价")
+    private BigDecimal entryPrice;
+
+    @Schema(description = "当前标记价格")
+    private BigDecimal markPrice;
+
+    @Schema(description = "持仓数量")
+    private BigDecimal quantity;
+
+    @Schema(description = "占用保证金 USDT")
+    private BigDecimal marginAmount;
+
+    @Schema(description = "杠杆倍数")
+    private Integer leverage;
+
+    @Schema(description = "强平预估价格")
+    private BigDecimal liquidationPrice;
+
+    @Schema(description = "未实现盈亏 USDT")
+    private BigDecimal unrealizedPnl;
+
+    @Schema(description = "未实现收益率 (如 0.1520 代表 15.2%)")
+    private BigDecimal unrealizedPnlPct;
+
+    @Schema(description = "历史最高未实现收益率")
+    private BigDecimal peakPnlPct;
+
+    @Schema(description = "当前锁定的保盈阶梯档位 (如 0.10, 0.20, 0.30)")
+    private BigDecimal highestLadderTier;
+
+    @Schema(description = "当前档位连续跌破回落计数 (满2次回落立即止盈)")
+    private Integer retraceCount;
+
+    @Schema(description = "持仓状态: OPEN, CLOSING, CLOSED")
+    private String status;
+
+    @Schema(description = "开仓时间")
+    private LocalDateTime openTime;
+}

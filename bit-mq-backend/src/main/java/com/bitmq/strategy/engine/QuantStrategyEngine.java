@@ -1,0 +1,349 @@
+package com.bitmq.strategy.engine;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.bitmq.brain.dto.LlmDecisionDto;
+import com.bitmq.brain.service.QuantBrainService;
+import com.bitmq.domain.entity.StrategyConfig;
+import com.bitmq.domain.entity.TradeOrder;
+import com.bitmq.domain.entity.TradingPosition;
+import com.bitmq.exchange.factory.ExchangeGatewayFactory;
+import com.bitmq.exchange.gateway.ExchangeGateway;
+import com.bitmq.exchange.model.ExchangeOrderParam;
+import com.bitmq.exchange.model.ExchangeOrderResult;
+import com.bitmq.exchange.model.ExchangePositionInfo;
+import com.bitmq.mapper.StrategyConfigMapper;
+import com.bitmq.mapper.TradeOrderMapper;
+import com.bitmq.mapper.TradingPositionMapper;
+import com.bitmq.market.service.MarketDataService;
+import com.bitmq.strategy.risk.BlackSwanRiskGuard;
+import com.bitmq.strategy.rule.HardStopLossRule;
+import com.bitmq.strategy.rule.LadderRetraceProfitRule;
+import com.bitmq.strategy.scanner.CandidateCoinScanner;
+import com.bitmq.strategy.statemachine.StrategyState;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDateTime;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class QuantStrategyEngine {
+
+    private final StrategyConfigMapper strategyConfigMapper;
+    private final TradingPositionMapper tradingPositionMapper;
+    private final TradeOrderMapper tradeOrderMapper;
+
+    private final ExchangeGatewayFactory gatewayFactory;
+    private final MarketDataService marketDataService;
+    private final LadderRetraceProfitRule ladderRule;
+    private final HardStopLossRule hardStopLossRule;
+    private final BlackSwanRiskGuard riskGuard;
+    private final CandidateCoinScanner coinScanner;
+    private final QuantBrainService quantBrainService;
+
+    private final AtomicReference<StrategyState> currentState = new AtomicReference<>(StrategyState.IDLE);
+
+    public StrategyState getCurrentState() {
+        return currentState.get();
+    }
+
+    public synchronized void startStrategy() {
+        StrategyConfig config = getOrCreateConfig();
+        config.setStatus("RUNNING");
+        strategyConfigMapper.updateById(config);
+        currentState.set(StrategyState.SCANNING);
+        log.info("【策略引擎】BitQuant 合约量化策略已成功启动!");
+    }
+
+    public synchronized void stopStrategy() {
+        StrategyConfig config = getOrCreateConfig();
+        config.setStatus("STOPPED");
+        strategyConfigMapper.updateById(config);
+        currentState.set(StrategyState.STOPPED);
+        log.info("【策略引擎】BitQuant 合约量化策略已暂停/停止");
+    }
+
+    public synchronized void emergencyKillSwitch() {
+        log.warn("【紧急急停 (Kill Switch)】触发全市场紧急一键清仓!");
+        stopStrategy();
+        currentState.set(StrategyState.EMERGENCY_CLOSING);
+
+        List<TradingPosition> activePositions = tradingPositionMapper.selectList(
+                new LambdaQueryWrapper<TradingPosition>().eq(TradingPosition::getStatus, "OPEN")
+        );
+
+        for (TradingPosition pos : activePositions) {
+            closePosition(pos, "MANUAL_KILL_SWITCH");
+        }
+        currentState.set(StrategyState.STOPPED);
+    }
+
+    public synchronized void closePositionManually(String symbol) {
+        TradingPosition pos = tradingPositionMapper.selectOne(
+                new LambdaQueryWrapper<TradingPosition>()
+                        .eq(TradingPosition::getSymbol, symbol)
+                        .eq(TradingPosition::getStatus, "OPEN")
+        );
+        if (pos != null) {
+            closePosition(pos, "MANUAL_CLOSE");
+        }
+    }
+
+    @Scheduled(fixedRate = 1000)
+    public void strategyTickLoop() {
+        StrategyConfig config = getOrCreateConfig();
+        if (!"RUNNING".equalsIgnoreCase(config.getStatus())) {
+            return;
+        }
+
+        ExchangeGateway gateway = gatewayFactory.getGateway(config.getIsPaperMode() == 1 ? "PAPER" : "BINANCE");
+
+        // 1. 检查是否存在活动持仓
+        TradingPosition activePosition = tradingPositionMapper.selectOne(
+                new LambdaQueryWrapper<TradingPosition>().eq(TradingPosition::getStatus, "OPEN").last("LIMIT 1")
+        );
+
+        if (activePosition != null) {
+            // 当前处于持仓监控中
+            monitorActivePosition(activePosition, gateway, config);
+        } else {
+            // 无持仓，切入候选币种扫描与大模型决策
+            scanAndExecuteNewTrade(gateway, config);
+        }
+    }
+
+    private void monitorActivePosition(TradingPosition position, ExchangeGateway gateway, StrategyConfig config) {
+        String symbol = position.getSymbol();
+        BigDecimal currentPrice = marketDataService.getCurrentPrice(symbol);
+        position.setMarkPrice(currentPrice);
+
+        // 计算未实现盈亏与收益率 (ROE)
+        BigDecimal pnl;
+        if ("LONG".equalsIgnoreCase(position.getSide())) {
+            pnl = currentPrice.subtract(position.getEntryPrice()).multiply(position.getQuantity());
+        } else {
+            pnl = position.getEntryPrice().subtract(currentPrice).multiply(position.getQuantity());
+        }
+        position.setUnrealizedPnl(pnl.setScale(4, RoundingMode.HALF_UP));
+
+        BigDecimal currentRoi = BigDecimal.ZERO;
+        if (position.getMarginAmount() != null && position.getMarginAmount().compareTo(BigDecimal.ZERO) > 0) {
+            currentRoi = pnl.divide(position.getMarginAmount(), 4, RoundingMode.HALF_UP);
+            position.setUnrealizedPnlPct(currentRoi);
+        }
+
+        if (position.getPeakPnlPct() == null || currentRoi.compareTo(position.getPeakPnlPct()) > 0) {
+            position.setPeakPnlPct(currentRoi);
+        }
+
+        // 2. 检查严格硬止损 (-10% 立即平仓)
+        if (hardStopLossRule.shouldStopLoss(position, currentRoi)) {
+            closePosition(position, "STOP_LOSS_10PCT");
+            coinScanner.putCooldown(symbol, 15 * 60 * 1000L); // 冷却15分钟
+            currentState.set(StrategyState.SCANNING);
+            return;
+        }
+
+        // 3. 检查阶梯移动止盈 (10%/20%/30%... 连续2次回落即刻止盈)
+        LadderRetraceProfitRule.EvaluationResult ladderResult = ladderRule.evaluate(position, currentRoi);
+        position.setHighestLadderTier(ladderResult.newTier);
+        position.setRetraceCount(ladderResult.newRetraceCount);
+
+        if (ladderResult.shouldClose) {
+            closePosition(position, ladderResult.triggerReason);
+            coinScanner.putCooldown(symbol, 10 * 60 * 1000L); // 止盈后冷却10分钟
+            currentState.set(StrategyState.SCANNING);
+            return;
+        }
+
+        if (position.getHighestLadderTier().compareTo(BigDecimal.ZERO) > 0) {
+            currentState.set(StrategyState.PROFIT_LADDER_LOCKED);
+        } else {
+            currentState.set(StrategyState.MONITORING_NORMAL);
+        }
+
+        tradingPositionMapper.updateById(position);
+    }
+
+    private void scanAndExecuteNewTrade(ExchangeGateway gateway, StrategyConfig config) {
+        currentState.set(StrategyState.SCANNING);
+        List<String> candidates = Arrays.asList(config.getTargetSymbols().split(","));
+        String selectedSymbol = coinScanner.selectBestCandidate(candidates);
+
+        // 调用大模型量化大脑进行综合技术面研判
+        LlmDecisionDto decision = quantBrainService.evaluateSymbol(selectedSymbol);
+        if ("BUY_LONG".equalsIgnoreCase(decision.getDecision()) || "SELL_SHORT".equalsIgnoreCase(decision.getDecision())) {
+            log.info("【大模型量化决策触发】币种: {}, 动作: {}, 置信度: {}, 理由: {}",
+                    selectedSymbol, decision.getDecision(), decision.getConfidence(), decision.getReasoning());
+
+            currentState.set(StrategyState.POSITION_OPENING);
+            executeOpenPosition(gateway, selectedSymbol, decision, config);
+        }
+    }
+
+    private void executeOpenPosition(ExchangeGateway gateway, String symbol, LlmDecisionDto decision, StrategyConfig config) {
+        BigDecimal price = marketDataService.getCurrentPrice(symbol);
+        BigDecimal availableUsdt = gateway.getAvailableBalanceUsdt();
+        if (availableUsdt == null || availableUsdt.compareTo(new BigDecimal("100.00")) < 0) {
+            log.warn("可用资金不足，无法开仓: {} USDT", availableUsdt);
+            return;
+        }
+
+        int leverage = decision.getSuggestedLeverage() > 0 ? decision.getSuggestedLeverage() : config.getLeverage();
+        // 单笔开仓占用总资金的 10% 作为保证金 (风控防穿仓)
+        BigDecimal marginToUse = availableUsdt.multiply(new BigDecimal("0.10")).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal totalQuote = marginToUse.multiply(BigDecimal.valueOf(leverage));
+        BigDecimal quantity = totalQuote.divide(price, 4, RoundingMode.HALF_UP);
+
+        if (quantity.compareTo(BigDecimal.ZERO) <= 0) return;
+
+        String side = "BUY_LONG".equalsIgnoreCase(decision.getDecision()) ? "BUY" : "SELL";
+        String posSide = "BUY".equals(side) ? "LONG" : "SHORT";
+
+        ExchangeOrderParam param = ExchangeOrderParam.builder()
+                .symbol(symbol)
+                .side(side)
+                .positionSide(posSide)
+                .action("OPEN")
+                .orderType("MARKET")
+                .quantity(quantity)
+                .clientOrderId("OPEN_" + System.currentTimeMillis())
+                .triggerReason("AI_DECISION_" + decision.getConfidence())
+                .build();
+
+        ExchangeOrderResult result = gateway.placeOrder(param);
+        if (result.isSuccess()) {
+            TradingPosition newPos = new TradingPosition();
+            newPos.setExchangeType(gateway.getExchangeType());
+            newPos.setSymbol(symbol);
+            newPos.setSide(posSide);
+            newPos.setEntryPrice(result.getAvgPrice() != null ? result.getAvgPrice() : price);
+            newPos.setMarkPrice(price);
+            newPos.setQuantity(quantity);
+            newPos.setMarginAmount(marginToUse);
+            newPos.setLeverage(leverage);
+            newPos.setLiquidationPrice(calculateLiqPrice(newPos.getEntryPrice(), posSide, leverage));
+            newPos.setUnrealizedPnl(BigDecimal.ZERO);
+            newPos.setUnrealizedPnlPct(BigDecimal.ZERO);
+            newPos.setPeakPnlPct(BigDecimal.ZERO);
+            newPos.setHighestLadderTier(BigDecimal.ZERO);
+            newPos.setRetraceCount(0);
+            newPos.setStatus("OPEN");
+            newPos.setOpenTime(LocalDateTime.now());
+            newPos.setCreateTime(LocalDateTime.now());
+            tradingPositionMapper.insert(newPos);
+
+            TradeOrder orderRecord = new TradeOrder();
+            orderRecord.setExchangeType(gateway.getExchangeType());
+            orderRecord.setSymbol(symbol);
+            orderRecord.setOrderId(result.getOrderId());
+            orderRecord.setClientOrderId(result.getClientOrderId());
+            orderRecord.setSide(side);
+            orderRecord.setPositionSide(posSide);
+            orderRecord.setAction("OPEN");
+            orderRecord.setOrderType("MARKET");
+            orderRecord.setPrice(newPos.getEntryPrice());
+            orderRecord.setQuantity(quantity);
+            orderRecord.setFee(result.getFee() != null ? result.getFee() : BigDecimal.ZERO);
+            orderRecord.setTriggerReason("AI_DECISION_" + decision.getConfidence());
+            orderRecord.setStatus("FILLED");
+            orderRecord.setIsPaper(config.getIsPaperMode());
+            orderRecord.setCreateTime(LocalDateTime.now());
+            tradeOrderMapper.insert(orderRecord);
+
+            currentState.set(StrategyState.MONITORING_NORMAL);
+            log.info("【开仓成功】交易对: {}, 方向: {}, 开仓价: {}, 数量: {}, 杠杆: {}x",
+                    symbol, posSide, newPos.getEntryPrice(), quantity, leverage);
+        } else {
+            log.warn("开仓下单未成功: {}", result.getErrorMessage());
+            currentState.set(StrategyState.SCANNING);
+        }
+    }
+
+    private void closePosition(TradingPosition position, String reason) {
+        String exchangeType = position.getExchangeType() != null ? position.getExchangeType() : "PAPER";
+        ExchangeGateway gateway = gatewayFactory.getGateway(exchangeType);
+
+        String closeSide = "LONG".equalsIgnoreCase(position.getSide()) ? "SELL" : "BUY";
+        ExchangeOrderParam param = ExchangeOrderParam.builder()
+                .symbol(position.getSymbol())
+                .side(closeSide)
+                .positionSide(position.getSide())
+                .action("CLOSE")
+                .orderType("MARKET")
+                .quantity(position.getQuantity())
+                .clientOrderId("CLOSE_" + System.currentTimeMillis())
+                .triggerReason(reason)
+                .build();
+
+        ExchangeOrderResult result = gateway.placeOrder(param);
+
+        position.setStatus("CLOSED");
+        position.setCloseTime(LocalDateTime.now());
+        tradingPositionMapper.updateById(position);
+
+        TradeOrder orderRecord = new TradeOrder();
+        orderRecord.setExchangeType(exchangeType);
+        orderRecord.setSymbol(position.getSymbol());
+        orderRecord.setOrderId(result.getOrderId() != null ? result.getOrderId() : "CLS_" + System.currentTimeMillis());
+        orderRecord.setClientOrderId(result.getClientOrderId());
+        orderRecord.setSide(closeSide);
+        orderRecord.setPositionSide(position.getSide());
+        orderRecord.setAction("CLOSE");
+        orderRecord.setOrderType("MARKET");
+        orderRecord.setPrice(result.getAvgPrice() != null ? result.getAvgPrice() : position.getMarkPrice());
+        orderRecord.setQuantity(position.getQuantity());
+        orderRecord.setFee(result.getFee() != null ? result.getFee() : BigDecimal.ZERO);
+        orderRecord.setRealizedPnl(result.getRealizedPnl() != null ? result.getRealizedPnl() : position.getUnrealizedPnl());
+        orderRecord.setRealizedPnlPct(position.getUnrealizedPnlPct());
+        orderRecord.setTriggerReason(reason);
+        orderRecord.setStatus("FILLED");
+        orderRecord.setIsPaper("PAPER".equalsIgnoreCase(exchangeType) ? 1 : 0);
+        orderRecord.setCreateTime(LocalDateTime.now());
+        tradeOrderMapper.insert(orderRecord);
+
+        log.info("【平仓成功】交易对: {}, 平仓原因: {}, 实现盈亏: {} USDT, 收益率: {}%",
+                position.getSymbol(), reason, orderRecord.getRealizedPnl(),
+                orderRecord.getRealizedPnlPct().multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP));
+    }
+
+    private BigDecimal calculateLiqPrice(BigDecimal entryPrice, String side, int leverage) {
+        BigDecimal mmr = new BigDecimal("0.005");
+        BigDecimal levRatio = BigDecimal.ONE.divide(BigDecimal.valueOf(leverage), 4, RoundingMode.HALF_UP);
+        if ("LONG".equalsIgnoreCase(side)) {
+            return entryPrice.multiply(BigDecimal.ONE.subtract(levRatio).add(mmr)).setScale(4, RoundingMode.HALF_UP);
+        } else {
+            return entryPrice.multiply(BigDecimal.ONE.add(levRatio).subtract(mmr)).setScale(4, RoundingMode.HALF_UP);
+        }
+    }
+
+    public StrategyConfig getOrCreateConfig() {
+        StrategyConfig config = strategyConfigMapper.selectById(1L);
+        if (config == null) {
+            config = new StrategyConfig();
+            config.setId(1L);
+            config.setStrategyName("BitQuant 动量与大模型阶梯保盈策略");
+            config.setStatus("STOPPED");
+            config.setTargetSymbols("BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,DOGEUSDT");
+            config.setActiveSymbol("BTCUSDT");
+            config.setLeverage(5);
+            config.setMarginMode("ISOLATED");
+            config.setLadderStepPct(new BigDecimal("0.1000"));
+            config.setRetraceCountLimit(2);
+            config.setHardStopLossPct(new BigDecimal("0.1000"));
+            config.setLlmProvider("DEEPSEEK");
+            config.setIsPaperMode(1);
+            config.setCircuitBreakerActive(0);
+            strategyConfigMapper.insert(config);
+        }
+        return config;
+    }
+}

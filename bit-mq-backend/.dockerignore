@@ -1,0 +1,35 @@
+# Git
+.git
+.gitignore
+
+# Gradle
+.gradle
+build
+!build/libs/*.jar
+
+# IDE
+.idea
+.vscode
+*.iml
+.DS_Store
+
+# Docker
+docker-compose*.yml
+Dockerfile*
+.dockerignore
+
+# Docs
+docs
+*.md
+
+# Test
+src/test
+
+# Logs
+*.log
+logs
+
+# Temp
+*.tmp
+*.bak
+*.swp

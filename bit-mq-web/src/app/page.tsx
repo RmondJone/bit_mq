@@ -1,0 +1,85 @@
+'use client';
+
+import React, { useState } from 'react';
+import { useQuantTelemetry } from '@/hooks/useQuantTelemetry';
+import { OverviewHeader } from '@/components/dashboard/OverviewHeader';
+import { LivePositionCard } from '@/components/dashboard/LivePositionCard';
+import { StrategyControlPanel } from '@/components/dashboard/StrategyControlPanel';
+import { LlmBrainTerminal } from '@/components/dashboard/LlmBrainTerminal';
+import { TradeHistoryTable } from '@/components/dashboard/TradeHistoryTable';
+import { SystemSettingsModal } from '@/components/dashboard/SystemSettingsModal';
+import { NetWorkController } from '@/lib/axios/NetWorkController';
+
+// 注释：量化控制面板主控制台页面
+// 时间：2026/11/6
+// 作者：BitQuant
+export default function DashboardPage() {
+  const telemetry = useQuantTelemetry();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [refreshTrigger, setRefreshTrigger] = useState(0);
+
+  // 注释：手动刷新数据触发器
+  function handleManualRefresh() {
+    setRefreshTrigger((prev) => prev + 1);
+  }
+
+  // 注释：打开配置弹窗
+  function handleOpenSettings() {
+    setSettingsOpen(true);
+  }
+
+  // 注释：关闭配置弹窗
+  function handleCloseSettings() {
+    setSettingsOpen(false);
+  }
+
+  return (
+    <div className="min-h-screen bg-[#0b0e11] text-[#eaecef] flex flex-col">
+      {/* 顶部总览 */}
+      <OverviewHeader
+        status={telemetry.status}
+        isConnected={telemetry.isConnected}
+        onOpenSettings={handleOpenSettings}
+        onRefresh={handleManualRefresh}
+      />
+
+      {/* 主工作区 */}
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
+        {/* 实时持仓卡片 (重点展示阶梯保盈与跌破计数) */}
+        <LivePositionCard
+          position={telemetry.position}
+          onRefresh={handleManualRefresh}
+        />
+
+        {/* 策略运行面板与大模型大脑终端并排 */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <StrategyControlPanel
+            status={telemetry.status}
+            onRefresh={handleManualRefresh}
+          />
+          <LlmBrainTerminal
+            currentProvider={telemetry.status?.llmProvider}
+            latestDecision={telemetry.latestLlmDecision}
+            latestConfidence={telemetry.llmConfidence}
+            onRefresh={handleManualRefresh}
+          />
+        </div>
+
+        {/* 历史开仓交易记录表格 */}
+        <TradeHistoryTable key={refreshTrigger} />
+      </main>
+
+      {/* 底部版权 */}
+      <footer className="text-center py-4 text-xs text-gray-500 border-t border-crypto-border">
+        BitQuant Brain © 2026 · 比特币合约智能量化交易系统 · 严格风控止盈止损 · 抗黑天鹅
+      </footer>
+
+      {/* 环境变量与密钥配置弹窗 */}
+      <SystemSettingsModal
+        isOpen={settingsOpen}
+        onClose={handleCloseSettings}
+        onRefresh={handleManualRefresh}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,162 @@
+package com.bitmq.websocket;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.bitmq.domain.dto.LivePositionResponseDto;
+import com.bitmq.domain.dto.StrategyStatusResponseDto;
+import com.bitmq.domain.dto.TelemetryMessageDto;
+import com.bitmq.domain.entity.LlmDecisionLog;
+import com.bitmq.domain.entity.StrategyConfig;
+import com.bitmq.domain.entity.TradingPosition;
+import com.bitmq.exchange.factory.ExchangeGatewayFactory;
+import com.bitmq.exchange.gateway.ExchangeGateway;
+import com.bitmq.mapper.LlmDecisionLogMapper;
+import com.bitmq.mapper.TradingPositionMapper;
+import com.bitmq.market.model.MarketSnapshot;
+import com.bitmq.market.service.MarketDataService;
+import com.bitmq.strategy.engine.QuantStrategyEngine;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
+
+    private final QuantStrategyEngine strategyEngine;
+    private final TradingPositionMapper tradingPositionMapper;
+    private final MarketDataService marketDataService;
+    private final ExchangeGatewayFactory gatewayFactory;
+    private final LlmDecisionLogMapper decisionLogMapper;
+    private final ObjectMapper objectMapper;
+
+    private final Set<WebSocketSession> sessions = ConcurrentHashMap.newKeySet();
+
+    @Override
+    public void afterConnectionEstablished(WebSocketSession session) {
+        sessions.add(session);
+        log.info("前端 WebSocket 客户端连入实时遥测流: sessionId={}", session.getId());
+    }
+
+    @Override
+    public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        sessions.remove(session);
+        log.info("前端 WebSocket 客户端断开连接: sessionId={}", session.getId());
+    }
+
+    @Scheduled(fixedRate = 500)
+    public void broadcastTelemetryTick() {
+        if (sessions.isEmpty()) {
+            return;
+        }
+
+        try {
+            StrategyConfig config = strategyEngine.getOrCreateConfig();
+            String gatewayType = config.getIsPaperMode() == 1 ? "PAPER" : "BINANCE";
+            ExchangeGateway gateway = gatewayFactory.getGateway(gatewayType);
+
+            BigDecimal totalBalance = gateway.getAccountBalanceUsdt();
+            BigDecimal availableBalance = gateway.getAvailableBalanceUsdt();
+
+            StrategyStatusResponseDto statusDto = StrategyStatusResponseDto.builder()
+                    .strategyStatus(config.getStatus())
+                    .currentState(strategyEngine.getCurrentState().name())
+                    .stateDescription(strategyEngine.getCurrentState().getDescription())
+                    .activeSymbol(config.getActiveSymbol())
+                    .targetSymbols(config.getTargetSymbols())
+                    .leverage(config.getLeverage())
+                    .isPaperMode(config.getIsPaperMode())
+                    .llmProvider(config.getLlmProvider())
+                    .totalBalance(totalBalance != null ? totalBalance : BigDecimal.ZERO)
+                    .availableBalance(availableBalance != null ? availableBalance : BigDecimal.ZERO)
+                    .todayPnl(BigDecimal.ZERO)
+                    .todayPnlPct(BigDecimal.ZERO)
+                    .circuitBreakerActive(config.getCircuitBreakerActive())
+                    .build();
+
+            // 当前持仓
+            TradingPosition pos = tradingPositionMapper.selectOne(
+                    new LambdaQueryWrapper<TradingPosition>().eq(TradingPosition::getStatus, "OPEN").last("LIMIT 1")
+            );
+
+            LivePositionResponseDto posDto = null;
+            String currentSymbol = config.getActiveSymbol();
+
+            if (pos != null) {
+                currentSymbol = pos.getSymbol();
+                BigDecimal currentPrice = marketDataService.getCurrentPrice(currentSymbol);
+                pos.setMarkPrice(currentPrice);
+
+                BigDecimal pnl;
+                if ("LONG".equalsIgnoreCase(pos.getSide())) {
+                    pnl = currentPrice.subtract(pos.getEntryPrice()).multiply(pos.getQuantity());
+                } else {
+                    pnl = pos.getEntryPrice().subtract(currentPrice).multiply(pos.getQuantity());
+                }
+                pos.setUnrealizedPnl(pnl.setScale(4, RoundingMode.HALF_UP));
+                if (pos.getMarginAmount() != null && pos.getMarginAmount().compareTo(BigDecimal.ZERO) > 0) {
+                    pos.setUnrealizedPnlPct(pnl.divide(pos.getMarginAmount(), 4, RoundingMode.HALF_UP));
+                }
+
+                posDto = LivePositionResponseDto.builder()
+                        .id(pos.getId())
+                        .exchangeType(pos.getExchangeType())
+                        .symbol(pos.getSymbol())
+                        .side(pos.getSide())
+                        .entryPrice(pos.getEntryPrice())
+                        .markPrice(pos.getMarkPrice())
+                        .quantity(pos.getQuantity())
+                        .marginAmount(pos.getMarginAmount())
+                        .leverage(pos.getLeverage())
+                        .liquidationPrice(pos.getLiquidationPrice())
+                        .unrealizedPnl(pos.getUnrealizedPnl())
+                        .unrealizedPnlPct(pos.getUnrealizedPnlPct())
+                        .peakPnlPct(pos.getPeakPnlPct())
+                        .highestLadderTier(pos.getHighestLadderTier())
+                        .retraceCount(pos.getRetraceCount())
+                        .status(pos.getStatus())
+                        .openTime(pos.getOpenTime())
+                        .build();
+            }
+
+            MarketSnapshot snapshot = marketDataService.getSnapshot(currentSymbol);
+
+            // 获取最新一条大模型决策
+            LlmDecisionLog lastLog = decisionLogMapper.selectOne(
+                    new LambdaQueryWrapper<LlmDecisionLog>().orderByDesc(LlmDecisionLog::getCreateTime).last("LIMIT 1")
+            );
+
+            TelemetryMessageDto message = TelemetryMessageDto.builder()
+                    .type("TELEMETRY_TICK")
+                    .timestamp(System.currentTimeMillis())
+                    .status(statusDto)
+                    .position(posDto)
+                    .marketSnapshot(snapshot)
+                    .latestLlmDecision(lastLog != null ? lastLog.getDecision() : "HOLD")
+                    .llmConfidence(lastLog != null ? lastLog.getConfidence() : 80)
+                    .build();
+
+            String payload = objectMapper.writeValueAsString(message);
+            TextMessage textMessage = new TextMessage(payload);
+
+            for (WebSocketSession session : sessions) {
+                if (session.isOpen()) {
+                    session.sendMessage(textMessage);
+                }
+            }
+        } catch (Exception e) {
+            log.trace("广播遥测消息异常: {}", e.getMessage());
+        }
+    }
+}

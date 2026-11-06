@@ -1,0 +1,16 @@
+export interface StrategyStatusResponse {
+  strategyStatus: string;
+  currentState: string;
+  stateDescription: string;
+  activeSymbol: string;
+  targetSymbols: string;
+  leverage: number;
+  isPaperMode: number;
+  llmProvider: string;
+  totalBalance: number;
+  availableBalance: number;
+  todayPnl: number;
+  todayPnlPct: number;
+  activePositionsCount: number;
+  circuitBreakerActive: number;
+}
