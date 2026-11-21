@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   mysql:
     image: mysql:8.0
@@ -13,8 +11,7 @@ services:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
       - --default-authentication-plugin=mysql_native_password
-    ports:
-      - "${DB_PORT:-3306}:3306"
+    # 遵循最小特权与内部安全隔离原则：无需对外暴露宿主机端口，仅容器网络内部通信
     volumes:
       - mysql_data:/var/lib/mysql
       - ./init-db:/docker-entrypoint-initdb.d
@@ -26,8 +23,7 @@ services:
     container_name: bitmq-redis
     restart: unless-stopped
     command: redis-server --appendonly yes
-    ports:
-      - "${REDIS_PORT:-6379}:6379"
+    # 遵循最小特权与内部安全隔离原则：无需对外暴露宿主机端口，仅容器网络内部通信
     volumes:
       - redis_data:/data
     networks:
@@ -40,9 +36,7 @@ services:
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-guest}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
-    ports:
-      - "${RABBITMQ_PORT:-3357}:5672"
-      - "3358:15672"
+    # 遵循最小特权与内部安全隔离原则：无需对外暴露宿主机端口，仅容器网络内部通信
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     networks:
@@ -67,8 +61,7 @@ services:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       BITMQ_AES_KEY: ${BITMQ_AES_KEY:-U2FS1a-fPNtskj24gtbcUy5RfxGyEDA4cTLpBThkZFg}
-    ports:
-      - "3301:3301"
+    # 遵循最小特权与内部安全隔离原则：后端端口无需对外暴露，统一由前端 Web 网关反向代理
     depends_on:
       - mysql
       - redis
@@ -84,10 +77,13 @@ services:
     restart: unless-stopped
     environment:
       PORT: 3300
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:3301}
-      NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-ws://localhost:3301/ws/telemetry}
+      BACKEND_HOST: backend
+      BACKEND_PORT: 3301
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-}
+      NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-}
+    # 核心对外唯一入口：暴露前端面板大屏端口，统一承载页面、REST API 与 WebSocket 遥测通信
     ports:
-      - "3300:3300"
+      - "${WEB_PORT:-3300}:3300"
     depends_on:
       - backend
     networks:

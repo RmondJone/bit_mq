@@ -2,7 +2,7 @@ import axios, { AxiosRequestConfig } from 'axios';
 import { ApiResponse } from './types';
 
 const instance = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3301',
+  baseURL: process.env.NEXT_PUBLIC_API_URL || '',
   timeout: 10000,
   headers: {
     'Content-Type': 'application/json',
