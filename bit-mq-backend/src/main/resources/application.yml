@@ -1,5 +1,6 @@
 server:
   port: ${PORT:3301}
+  forward-headers-strategy: framework
 
 spring:
   application:

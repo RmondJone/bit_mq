@@ -55,7 +55,10 @@ function isBackendHttpRoute(url) {
   return (
     url.startsWith('/api/') ||
     url.startsWith('/swagger-ui') ||
-    url.startsWith('/v3/api-docs')
+    url.startsWith('/v3/api-docs') ||
+    url.startsWith('/swagger-resources') ||
+    url.startsWith('/webjars') ||
+    url.startsWith('/actuator')
   );
 }
 
@@ -79,7 +82,12 @@ const server = http.createServer((req, res) => {
       headers: headers,
     },
     (proxyRes) => {
-      res.writeHead(proxyRes.statusCode || 500, proxyRes.headers);
+      const respHeaders = { ...proxyRes.headers };
+      // 若后端重定向携带内部地址或端口 (例如 swagger-ui.html 302 -> /swagger-ui/index.html)，自动重写为相对路径
+      if (respHeaders.location) {
+        respHeaders.location = respHeaders.location.replace(/^https?:\/\/[^\/]+/, '');
+      }
+      res.writeHead(proxyRes.statusCode || 500, respHeaders);
       proxyRes.pipe(res, { end: true });
     }
   );
