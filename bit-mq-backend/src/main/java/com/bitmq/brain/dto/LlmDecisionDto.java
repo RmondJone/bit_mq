@@ -34,6 +34,18 @@ public class LlmDecisionDto {
     @Schema(description = "市场体制分类: TRENDING_UP, TRENDING_DOWN, CHOPPY, EXTREME_VOLATILE")
     private String marketRegime;
 
+    @Schema(description = "主决策模型或引擎标识")
+    private String primaryProvider;
+
+    @Schema(description = "副决策模型或引擎标识 (双模型交叉验证)")
+    private String secondaryProvider;
+
+    @Schema(description = "是否已进行双模型交叉验证: 1-是, 0-否")
+    private Integer isCrossValidated;
+
+    @Schema(description = "交叉验证详情说明与各模型分歧/共识记录")
+    private String crossValidationDetail;
+
     @Schema(description = "大模型原始响应文本")
     private String rawResponse;
 }

@@ -1,6 +1,14 @@
 package com.bitmq.brain.service;
 
-import com.bitmq.brain.client.*;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.bitmq.brain.client.ClaudeLlmClient;
+import com.bitmq.brain.client.DeepSeekLlmClient;
+import com.bitmq.brain.client.GeminiLlmClient;
+import com.bitmq.brain.client.GlmLlmClient;
+import com.bitmq.brain.client.KimiLlmClient;
+import com.bitmq.brain.client.LlmClient;
+import com.bitmq.brain.client.MinimaxLlmClient;
+import com.bitmq.brain.client.OpenAiLlmClient;
 import com.bitmq.brain.dto.LlmDecisionDto;
 import com.bitmq.brain.prompt.QuantPromptBuilder;
 import com.bitmq.domain.entity.LlmDecisionLog;
@@ -13,9 +21,14 @@ import com.bitmq.strategy.risk.BlackSwanRiskGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Slf4j
 @Service
@@ -26,6 +39,9 @@ public class QuantBrainService {
     private final OpenAiLlmClient openAiLlmClient;
     private final ClaudeLlmClient claudeLlmClient;
     private final GeminiLlmClient geminiLlmClient;
+    private final MinimaxLlmClient minimaxLlmClient;
+    private final KimiLlmClient kimiLlmClient;
+    private final GlmLlmClient glmLlmClient;
 
     private final QuantPromptBuilder promptBuilder;
     private final MarketDataService marketDataService;
@@ -34,16 +50,82 @@ public class QuantBrainService {
     private final StrategyConfigMapper strategyConfigMapper;
     private final ObjectMapper objectMapper;
 
+    // 内存中缓存最新一次推演结果，供 WebSocket 实时遥测流毫秒级获取
+    private final AtomicReference<LlmDecisionDto> latestDecisionCache = new AtomicReference<>();
+
+    public LlmDecisionDto getLatestDecision() {
+        return latestDecisionCache.get();
+    }
+
+    /**
+     * 后台自主连续决策推演调度
+     * 每 12 秒自动对当前活跃币种进行多模型量化技术推演，保证终端无需人工触发即可实时显示决策原因
+     */
+    @Scheduled(fixedRate = 12000)
+    public void backgroundAutonomousDecisionLoop() {
+        try {
+            StrategyConfig config = strategyConfigMapper.selectById(1L);
+            String symbol = "BTCUSDT";
+            if (config != null && config.getActiveSymbol() != null && !config.getActiveSymbol().trim().isEmpty()) {
+                symbol = config.getActiveSymbol().trim();
+            }
+            evaluateSymbol(symbol);
+        } catch (Exception e) {
+            log.trace("后台大模型自主推演循环心跳: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 对指定交易对进行大模型研判，支持 1~2 个大模型，2 个大模型时启用交叉验证
+     */
     public LlmDecisionDto evaluateSymbol(String symbol) {
         long startTime = System.currentTimeMillis();
         MarketSnapshot snapshot = marketDataService.getSnapshot(symbol);
 
-        String provider = "DEEPSEEK";
+        String providerStr = "DEEPSEEK";
         StrategyConfig config = strategyConfigMapper.selectById(1L);
-        if (config != null && config.getLlmProvider() != null) {
-            provider = config.getLlmProvider();
+        if (config != null && config.getLlmProvider() != null && !config.getLlmProvider().trim().isEmpty()) {
+            providerStr = config.getLlmProvider().trim();
         }
 
+        List<String> providers = parseProviders(providerStr);
+
+        LlmDecisionDto finalDecision;
+        if (providers.size() >= 2) {
+            finalDecision = executeDualLlmCrossValidation(providers.get(0), providers.get(1), symbol, snapshot, startTime);
+        } else {
+            finalDecision = executeSingleLlmEvaluation(providers.get(0), symbol, snapshot, startTime);
+        }
+
+        latestDecisionCache.set(finalDecision);
+        return finalDecision;
+    }
+
+    /**
+     * 解析配置中的大模型清单，最多支持 2 个用于交叉验证
+     */
+    public List<String> parseProviders(String providerStr) {
+        if (providerStr == null || providerStr.trim().isEmpty()) {
+            return List.of("DEEPSEEK");
+        }
+        String[] parts = providerStr.split(",");
+        List<String> list = new ArrayList<>();
+        for (String part : parts) {
+            String p = part.trim().toUpperCase();
+            if (!p.isEmpty() && !list.contains(p)) {
+                list.add(p);
+                if (list.size() == 2) {
+                    break;
+                }
+            }
+        }
+        return list.isEmpty() ? List.of("DEEPSEEK") : list;
+    }
+
+    /**
+     * 单大模型量化决策推演
+     */
+    private LlmDecisionDto executeSingleLlmEvaluation(String provider, String symbol, MarketSnapshot snapshot, long startTime) {
         LlmClient client = getClient(provider);
         String systemPrompt = promptBuilder.buildSystemPrompt();
         String userPrompt = promptBuilder.buildUserPrompt(snapshot, symbol);
@@ -51,23 +133,125 @@ public class QuantBrainService {
         LlmDecisionDto decision = client.generateDecision(systemPrompt, userPrompt);
         long latency = System.currentTimeMillis() - startTime;
 
-        // 安全风控门禁校验
         boolean passed = true;
         String interceptReason = null;
 
-        if (decision.getConfidence() < 70) {
+        // 80% 置信度红线门禁
+        if (decision.getConfidence() < 80) {
             passed = false;
-            interceptReason = "置信度低于 70 分红线，风控门禁拦截开仓";
+            interceptReason = String.format("模型置信度 %d%% 低于 80%% 决策红线，拦截开仓操作", decision.getConfidence());
         } else if (!riskGuard.isSafeToOpen(snapshot, decision.getSuggestedLeverage())) {
             passed = false;
-            interceptReason = "黑天鹅风控守卫(点差或波动率)检测异常，拦截开仓";
+            interceptReason = "黑天鹅风控守卫(点差或波动率)检测异常，拦截开仓操作";
         }
 
-        // 保存决策审计日志
+        String originalDecision = decision.getDecision();
+        String originalReasoning = decision.getReasoning();
+
+        if (!passed) {
+            decision.setDecision("HOLD");
+            decision.setReasoning("【80%风控门禁拦截】" + interceptReason + " | 原研判: " + originalReasoning);
+        } else {
+            decision.setReasoning("【" + provider + " 研判达成】" + originalReasoning);
+        }
+
+        decision.setPrimaryProvider(provider);
+        decision.setIsCrossValidated(0);
+        decision.setCrossValidationDetail("单模型运行模式 (80%置信度门禁)");
+
+        saveDecisionLog(provider, provider, symbol, snapshot, decision, passed, interceptReason, latency);
+        return decision;
+    }
+
+    /**
+     * 双大模型交叉验证决策推演
+     * 规则:
+     * 1. 2种LLM交叉验证，方向必须一致 (同为 BUY_LONG 或 同为 SELL_SHORT)；
+     * 2. 两者置信度均需在 80% 以上，综合平均置信度 >= 80%；
+     * 3. 任一条件不满足则判定交叉验证未通过，综合决策强制降级为 HOLD，不进行仓位操作。
+     */
+    private LlmDecisionDto executeDualLlmCrossValidation(String providerA, String providerB, String symbol,
+                                                         MarketSnapshot snapshot, long startTime) {
+        String systemPrompt = promptBuilder.buildSystemPrompt();
+        String userPrompt = promptBuilder.buildUserPrompt(snapshot, symbol);
+
+        LlmClient clientA = getClient(providerA);
+        LlmClient clientB = getClient(providerB);
+
+        LlmDecisionDto decisionA = clientA.generateDecision(systemPrompt, userPrompt);
+        LlmDecisionDto decisionB = clientB.generateDecision(systemPrompt, userPrompt);
+        long latency = System.currentTimeMillis() - startTime;
+
+        boolean directionAgreed = decisionA.getDecision().equalsIgnoreCase(decisionB.getDecision());
+        int avgConfidence = (decisionA.getConfidence() + decisionB.getConfidence()) / 2;
+        int minConfidence = Math.min(decisionA.getConfidence(), decisionB.getConfidence());
+        int suggestedLeverage = Math.min(decisionA.getSuggestedLeverage(), decisionB.getSuggestedLeverage());
+
+        boolean passed = true;
+        String interceptReason = null;
+        String finalDecision = "HOLD";
+
+        if (!directionAgreed) {
+            passed = false;
+            interceptReason = String.format("双模型交叉验证分歧: %s判定为[%s], %s判定为[%s]，观点未达成共识",
+                    providerA, decisionA.getDecision(), providerB, decisionB.getDecision());
+        } else if (avgConfidence < 80 || minConfidence < 80) {
+            passed = false;
+            interceptReason = String.format("双模型置信度未达 80%% 门槛 (综合均值: %d%%, %s: %d%%, %s: %d%%)",
+                    avgConfidence, providerA, decisionA.getConfidence(), providerB, decisionB.getConfidence());
+        } else if (!riskGuard.isSafeToOpen(snapshot, suggestedLeverage)) {
+            passed = false;
+            interceptReason = "黑天鹅风控守卫(点差或波动率)检测异常，拦截开仓操作";
+        } else {
+            finalDecision = decisionA.getDecision();
+        }
+
+        String combinedReasoning;
+        if (passed) {
+            combinedReasoning = String.format("【双LLM交叉验证达成共识 | 综合置信度 %d%%】\n• %s 观点: %s\n• %s 观点: %s",
+                    avgConfidence, providerA, decisionA.getReasoning(), providerB, decisionB.getReasoning());
+        } else {
+            combinedReasoning = String.format("【交叉验证门禁拦截: %s】\n• %s 判定: %s (置信度 %d%%) - %s\n• %s 判定: %s (置信度 %d%%) - %s",
+                    interceptReason,
+                    providerA, decisionA.getDecision(), decisionA.getConfidence(), decisionA.getReasoning(),
+                    providerB, decisionB.getDecision(), decisionB.getConfidence(), decisionB.getReasoning());
+        }
+
+        String combinedRisk = String.format("%s风险: %s | %s风险: %s",
+                providerA, decisionA.getRiskWarning() != null ? decisionA.getRiskWarning() : "无",
+                providerB, decisionB.getRiskWarning() != null ? decisionB.getRiskWarning() : "无");
+
+        LlmDecisionDto finalResult = LlmDecisionDto.builder()
+                .decision(finalDecision)
+                .targetSymbol(symbol)
+                .confidence(avgConfidence)
+                .suggestedLeverage(suggestedLeverage > 0 ? suggestedLeverage : 5)
+                .marketRegime(decisionA.getMarketRegime())
+                .reasoning(combinedReasoning)
+                .riskWarning(combinedRisk)
+                .primaryProvider(providerA)
+                .secondaryProvider(providerB)
+                .isCrossValidated(1)
+                .crossValidationDetail(directionAgreed && avgConfidence >= 80 ? "双模型达成80%+强共识" : "模型观点分歧或置信度不足")
+                .build();
+
+        String providerLabel = providerA + "+" + providerB;
+        if (providerLabel.length() > 32) {
+            providerLabel = providerLabel.substring(0, 32);
+        }
+
+        saveDecisionLog(providerLabel, "Dual-CrossValidate(" + providerA + "," + providerB + ")",
+                symbol, snapshot, finalResult, passed, interceptReason, latency);
+
+        return finalResult;
+    }
+
+    private void saveDecisionLog(String provider, String modelName, String symbol, MarketSnapshot snapshot,
+                                 LlmDecisionDto decision, boolean passed, String interceptReason, long latency) {
         try {
             LlmDecisionLog logEntity = new LlmDecisionLog();
             logEntity.setProvider(provider);
-            logEntity.setModelName(provider);
+            logEntity.setModelName(modelName);
             logEntity.setSymbol(symbol);
             logEntity.setMarketContextJson(objectMapper.writeValueAsString(snapshot));
             logEntity.setDecision(decision.getDecision());
@@ -80,23 +264,21 @@ public class QuantBrainService {
             logEntity.setCreateTime(LocalDateTime.now());
             decisionLogMapper.insert(logEntity);
         } catch (Exception e) {
-            log.warn("保存大模型决策日志异常: {}", e.getMessage());
+            log.warn("保存大模型量化决策日志异常: {}", e.getMessage());
         }
-
-        if (!passed) {
-            decision.setDecision("HOLD");
-            decision.setReasoning("【风控守卫拦截】" + interceptReason + " | 原分析: " + decision.getReasoning());
-        }
-
-        return decision;
     }
 
-    private LlmClient getClient(String provider) {
-        if (provider == null) return deepSeekLlmClient;
+    public LlmClient getClient(String provider) {
+        if (provider == null) {
+            return deepSeekLlmClient;
+        }
         return switch (provider.toUpperCase()) {
             case "OPENAI" -> openAiLlmClient;
             case "CLAUDE" -> claudeLlmClient;
             case "GEMINI" -> geminiLlmClient;
+            case "MINIMAX" -> minimaxLlmClient;
+            case "KIMI" -> kimiLlmClient;
+            case "GLM" -> glmLlmClient;
             default -> deepSeekLlmClient;
         };
     }

@@ -61,6 +61,11 @@ export default function DashboardPage() {
             currentProvider={telemetry.status?.llmProvider}
             latestDecision={telemetry.latestLlmDecision}
             latestConfidence={telemetry.llmConfidence}
+            latestReasoning={telemetry.latestLlmReasoning}
+            latestModelName={telemetry.latestLlmModelName}
+            latestTime={telemetry.latestLlmTime}
+            latestRiskWarning={telemetry.latestLlmRiskWarning}
+            latestPassed={telemetry.latestLlmPassed}
             onRefresh={handleManualRefresh}
           />
         </div>

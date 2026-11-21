@@ -36,4 +36,25 @@ public class TelemetryMessageDto {
 
     @Schema(description = "大模型决策置信度")
     private Integer llmConfidence;
+
+    @Schema(description = "最新大模型推演核心原因与思维链")
+    private String latestLlmReasoning;
+
+    @Schema(description = "当前驱动的大模型提供商或组合标识")
+    private String latestLlmProvider;
+
+    @Schema(description = "当前决策模型名称")
+    private String latestLlmModelName;
+
+    @Schema(description = "最新决策分析币种")
+    private String latestLlmSymbol;
+
+    @Schema(description = "最新决策是否通过风控门禁: 1-放行, 0-拦截")
+    private Integer latestLlmPassed;
+
+    @Schema(description = "最新决策风险提示")
+    private String latestLlmRiskWarning;
+
+    @Schema(description = "最新决策生成时间 (格式化字符串)")
+    private String latestLlmTime;
 }

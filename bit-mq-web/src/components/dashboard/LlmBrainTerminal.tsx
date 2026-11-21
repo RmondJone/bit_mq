@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Cpu, Sparkles, RefreshCw, CheckCircle2, AlertOctagon } from 'lucide-react';
+import { Cpu, Sparkles, RefreshCw, CheckCircle2, AlertOctagon, ShieldCheck, Activity, Layers } from 'lucide-react';
 import { LlmDecisionLogItem } from '@/lib/modules/quant/models/response/llmDecision.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 
@@ -9,50 +9,96 @@ interface Props {
   currentProvider?: string;
   latestDecision?: string;
   latestConfidence?: number;
+  latestReasoning?: string;
+  latestModelName?: string;
+  latestTime?: string;
+  latestRiskWarning?: string;
+  latestPassed?: number;
   onRefresh: () => void;
 }
 
-const PROVIDERS = ['DEEPSEEK', 'OPENAI', 'CLAUDE', 'GEMINI'];
-
-// 注释：大模型量化决策思维终端
-// 时间：2026/11/6
+// 注释：大模型量化决策思维终端 - 实时展示决策原因与占用驱动模型
+// 时间：2026/11/21
 // 作者：BitQuant
-export function LlmBrainTerminal({ currentProvider = 'DEEPSEEK', latestDecision = 'HOLD', latestConfidence = 80, onRefresh }: Props) {
+export function LlmBrainTerminal({
+  currentProvider = 'DEEPSEEK',
+  latestDecision = 'HOLD',
+  latestConfidence = 80,
+  latestReasoning,
+  latestModelName,
+  latestTime,
+  latestRiskWarning,
+  latestPassed = 1,
+  onRefresh,
+}: Props) {
   const [logs, setLogs] = useState<LlmDecisionLogItem[]>([]);
   const [testing, setTesting] = useState(false);
 
+  // 本地实时决策状态，支持 WebSocket 遥测与轮询自动回填
+  const [activeDecision, setActiveDecision] = useState({
+    decision: latestDecision,
+    confidence: latestConfidence,
+    reasoning: latestReasoning || '量化大脑自主感知市场行情中，正在对盘口进行连续推演...',
+    modelName: latestModelName || 'Autonomous-Quant-Engine',
+    time: latestTime || '实时',
+    riskWarning: latestRiskWarning || '',
+    passed: latestPassed,
+  });
+
   useEffect(() => {
     fetchHistory();
+    // 启动 5 秒静默轮询，实时同步后台自动推演结果
+    const timer = setInterval(function silentPoll() {
+      fetchHistory();
+    }, 5000);
+    return function cleanup() {
+      clearInterval(timer);
+    };
   }, []);
 
+  useEffect(() => {
+    if (latestReasoning) {
+      setActiveDecision({
+        decision: latestDecision,
+        confidence: latestConfidence,
+        reasoning: latestReasoning,
+        modelName: latestModelName || 'Autonomous-Quant-Engine',
+        time: latestTime || '实时',
+        riskWarning: latestRiskWarning || '',
+        passed: latestPassed,
+      });
+    }
+  }, [latestDecision, latestConfidence, latestReasoning, latestModelName, latestTime, latestRiskWarning, latestPassed]);
+
+  // 注释：获取历史推演日志
   async function fetchHistory() {
     try {
       const res = await NetWorkController.getLlmDecisionHistory();
-      if (res?.data?.list) {
+      if (res?.data?.list && res.data.list.length > 0) {
         setLogs(res.data.list.slice(0, 10));
+        // 若外部未传入 reasoning，则用日志首条回填当前实时卡片
+        const first = res.data.list[0];
+        setActiveDecision((prev) => ({
+          decision: first.decision || prev.decision,
+          confidence: first.confidence ?? prev.confidence,
+          reasoning: first.reasoning || prev.reasoning,
+          modelName: first.modelName || prev.modelName,
+          time: first.createTime?.replace('T', ' ') || prev.time,
+          riskWarning: first.riskWarning || prev.riskWarning,
+          passed: first.passedRiskGuard ?? prev.passed,
+        }));
       }
     } catch (e) {
-      console.warn('获取大模型日志失败:', e);
+      console.warn('获取大模型决策日志失败:', e);
     }
   }
 
-  // 注释：切换选用的大模型服务商
-  async function handleSwitchProvider(provider: string) {
-    try {
-      await NetWorkController.updateStrategyConfig({ llmProvider: provider });
-      onRefresh();
-    } catch (e: any) {
-      alert('切换大模型失败: ' + e.message);
-    }
-  }
-
-  // 注释：手动触发一次大模型评估推演
+  // 注释：手动触发一次即时感知推演
   async function handleTriggerEvaluate() {
     setTesting(true);
     try {
       const res = await NetWorkController.evaluateSymbol({ symbol: 'BTCUSDT' });
-      alert(`【${res.data.decision}】置信度 ${res.data.confidence}%\n理由: ${res.data.reasoning}`);
-      fetchHistory();
+      await fetchHistory();
       onRefresh();
     } catch (e: any) {
       alert('评估异常: ' + e.message);
@@ -61,70 +107,173 @@ export function LlmBrainTerminal({ currentProvider = 'DEEPSEEK', latestDecision 
     }
   }
 
-  // 注释：绘制头部与模型切换器
+  // 注释：渲染头部与当前占用的模型标签
   function renderHeader() {
+    const isDual = currentProvider.includes(',');
+    const providerList = currentProvider.split(',').map((s) => s.trim()).filter(Boolean);
+
     return (
       <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-crypto-border gap-2">
-        <div className="flex items-center gap-2">
-          <Cpu className="w-4 h-4 text-purple-400" />
-          <span className="text-sm font-bold text-gray-200">LLM 量化决策大脑终端</span>
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5">
+            <Cpu className="w-4 h-4 text-purple-400" />
+            <span className="text-sm font-bold text-gray-200">LLM 量化决策大脑终端</span>
+          </div>
+
+          {/* 展示当前占用的模型驱动标识 */}
+          <div className="flex items-center gap-1">
+            <span className="text-[10px] text-gray-400">驱动占用:</span>
+            {providerList.map((p) => (
+              <span
+                key={p}
+                className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-purple-900/60 border border-purple-500/50 text-purple-300 shadow-sm"
+              >
+                {p}
+              </span>
+            ))}
+            {isDual ? (
+              <span className="px-1.5 py-0.5 rounded text-[10px] bg-blue-950 text-blue-300 border border-blue-800 font-semibold flex items-center gap-1">
+                <Layers className="w-2.5 h-2.5" />
+                双LLM交叉验证
+              </span>
+            ) : (
+              <span className="px-1.5 py-0.5 rounded text-[10px] bg-gray-800 text-gray-400 border border-gray-700">
+                单模型驱动
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="flex rounded border border-crypto-border overflow-hidden text-[11px]">
-            {PROVIDERS.map((p) => (
-              <button
-                key={p}
-                onClick={() => handleSwitchProvider(p)}
-                className={`px-2.5 py-1 font-medium transition-all ${currentProvider === p ? 'bg-purple-900/60 text-purple-300 font-bold' : 'bg-gray-800 text-gray-400 hover:text-white'}`}
-              >
-                {p}
-              </button>
-            ))}
+          <div className="flex items-center gap-1 text-[11px] text-green-400 font-mono">
+            <span className="relative flex h-2 w-2">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500" />
+            </span>
+            <span>自主推演已开启</span>
           </div>
 
           <button
             onClick={handleTriggerEvaluate}
             disabled={testing}
-            className="flex items-center gap-1 px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold rounded shadow transition-all"
+            title="强制触发一次即时深度推演"
+            className="flex items-center gap-1 px-2.5 py-1 bg-purple-600/80 hover:bg-purple-600 text-white text-xs font-semibold rounded shadow transition-all border border-purple-500/30"
           >
             {testing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-            即时推演
+            即时感知
           </button>
         </div>
       </div>
     );
   }
 
-  // 注释：绘制最新决策快照与思维链流水
+  // 注释：渲染实时大模型决策与推演原因高亮大屏
+  function renderRealtimeDecisionCard() {
+    const isBuy = activeDecision.decision === 'BUY_LONG';
+    const isSell = activeDecision.decision === 'SELL_SHORT';
+    const isHold = activeDecision.decision === 'HOLD';
+    const confidenceMet = activeDecision.confidence >= 80;
+
+    return (
+      <div className="mt-3 p-3.5 rounded-lg bg-gradient-to-br from-gray-900/90 via-[#131722] to-gray-900/80 border border-purple-900/40 shadow-inner">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 border-b border-gray-800/80 pb-2">
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-gray-400">实时推演动作:</span>
+            <span
+              className={`px-2.5 py-0.5 rounded text-xs font-bold font-mono tracking-wide ${
+                isBuy
+                  ? 'bg-crypto-green/20 text-crypto-green border border-crypto-green/40'
+                  : isSell
+                  ? 'bg-crypto-red/20 text-crypto-red border border-crypto-red/40'
+                  : 'bg-yellow-500/20 text-yellow-300 border border-yellow-500/40'
+              }`}
+            >
+              {activeDecision.decision}
+            </span>
+          </div>
+
+          {/* 置信度条 */}
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-gray-400">置信度:</span>
+            <span className={`text-xs font-mono font-bold ${confidenceMet ? 'text-crypto-green' : 'text-amber-400'}`}>
+              {activeDecision.confidence}%
+            </span>
+            <span
+              className={`text-[10px] px-1.5 py-0.2 rounded border font-sans ${
+                confidenceMet
+                  ? 'bg-green-950/60 border-green-700 text-green-300'
+                  : 'bg-amber-950/60 border-amber-700 text-amber-300'
+              }`}
+            >
+              {confidenceMet ? '≥80% 满足开仓' : '<80% 门禁拦截'}
+            </span>
+            <span className="text-[10px] text-gray-500 font-mono">{activeDecision.time}</span>
+          </div>
+        </div>
+
+        {/* 核心原因大文本高亮区域 */}
+        <div className="space-y-2">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-purple-300">
+            <Activity className="w-3.5 h-3.5 text-purple-400" />
+            <span>实时研判思维与决策原因:</span>
+          </div>
+          <div className="p-3 rounded bg-black/40 border border-gray-800 text-xs text-gray-200 font-mono leading-relaxed whitespace-pre-wrap">
+            {activeDecision.reasoning}
+          </div>
+        </div>
+
+        {/* 风险预警提示 */}
+        {activeDecision.riskWarning && (
+          <div className="mt-2 text-[11px] text-amber-400/95 flex items-start gap-1.5 bg-amber-950/20 p-2 rounded border border-amber-900/40">
+            <AlertOctagon className="w-3.5 h-3.5 flex-shrink-0 mt-0.5 text-amber-400" />
+            <span>风险预警: {activeDecision.riskWarning}</span>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // 注释：渲染历史推演日志流水
   function renderDecisionLogs() {
     return (
-      <div className="mt-3 space-y-2 max-h-64 overflow-y-auto pr-1">
+      <div className="mt-3 space-y-2 max-h-48 overflow-y-auto pr-1">
+        <div className="flex items-center justify-between text-[11px] text-gray-400 px-1 font-mono">
+          <span>历史推演思维链流水 (实时滚动):</span>
+          <span>最近 10 条</span>
+        </div>
         {logs.length === 0 ? (
-          <div className="text-xs text-gray-400 text-center py-6">暂无决策日志，点击上方【即时推演】启动测试</div>
+          <div className="text-xs text-gray-500 text-center py-4 font-mono">
+            量化感知引擎已接入后台，正在持续产生推演日志...
+          </div>
         ) : (
           logs.map((item) => {
             const isBuy = item.decision === 'BUY_LONG';
             const isSell = item.decision === 'SELL_SHORT';
             return (
-              <div key={item.id} className="p-2.5 rounded bg-gray-900/70 border border-gray-800 text-xs font-mono">
+              <div
+                key={item.id}
+                className="p-2 rounded bg-gray-900/60 hover:bg-gray-900 border border-gray-800/80 text-xs font-mono transition-colors"
+              >
                 <div className="flex items-center justify-between mb-1">
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-white">{item.symbol}</span>
-                    <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${isBuy ? 'bg-crypto-green/20 text-crypto-green' : isSell ? 'bg-crypto-red/20 text-crypto-red' : 'bg-gray-700 text-gray-300'}`}>
+                    <span
+                      className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                        isBuy
+                          ? 'bg-crypto-green/20 text-crypto-green'
+                          : isSell
+                          ? 'bg-crypto-red/20 text-crypto-red'
+                          : 'bg-gray-800 text-gray-300'
+                      }`}
+                    >
                       {item.decision}
                     </span>
                     <span className="text-gray-400">置信度: {item.confidence}%</span>
+                    <span className="text-purple-400/90 text-[10px]">[{item.provider}]</span>
                   </div>
-                  <span className="text-[11px] text-gray-400">{item.createTime?.replace('T', ' ')}</span>
+                  <span className="text-[10px] text-gray-500">{item.createTime?.replace('T', ' ')}</span>
                 </div>
-                <p className="text-gray-300 text-[11px] leading-relaxed">{item.reasoning}</p>
-                {item.riskWarning && (
-                  <p className="text-amber-400/90 text-[10px] mt-1 flex items-center gap-1">
-                    <AlertOctagon className="w-3 h-3 flex-shrink-0" />
-                    {item.riskWarning}
-                  </p>
-                )}
+                <p className="text-gray-300 text-[11px] leading-relaxed line-clamp-2">{item.reasoning}</p>
               </div>
             );
           })
@@ -134,8 +283,11 @@ export function LlmBrainTerminal({ currentProvider = 'DEEPSEEK', latestDecision 
   }
 
   return (
-    <div className="bg-crypto-card border border-crypto-border rounded-xl p-5 shadow-lg">
-      {renderHeader()}
+    <div className="bg-crypto-card border border-crypto-border rounded-xl p-5 shadow-lg flex flex-col justify-between">
+      <div>
+        {renderHeader()}
+        {renderRealtimeDecisionCard()}
+      </div>
       {renderDecisionLogs()}
     </div>
   );

@@ -6,6 +6,10 @@ export interface LlmDecisionResponse {
   reasoning: string;
   riskWarning: string;
   marketRegime: string;
+  primaryProvider?: string;
+  secondaryProvider?: string;
+  isCrossValidated?: number;
+  crossValidationDetail?: string;
   rawResponse?: string;
 }
 

@@ -11,6 +11,13 @@ export interface TelemetryData {
   currentPrice: number;
   latestLlmDecision: string;
   llmConfidence: number;
+  latestLlmReasoning?: string;
+  latestLlmProvider?: string;
+  latestLlmModelName?: string;
+  latestLlmSymbol?: string;
+  latestLlmPassed?: number;
+  latestLlmRiskWarning?: string;
+  latestLlmTime?: string;
   isConnected: boolean;
 }
 
@@ -21,6 +28,11 @@ export function useQuantTelemetry() {
     currentPrice: 67500.0,
     latestLlmDecision: 'HOLD',
     llmConfidence: 80,
+    latestLlmReasoning: '量化大脑自主感知市场行情中...',
+    latestLlmProvider: 'DEEPSEEK',
+    latestLlmModelName: 'deepseek-chat',
+    latestLlmSymbol: 'BTCUSDT',
+    latestLlmPassed: 1,
     isConnected: false,
   });
 
@@ -31,15 +43,26 @@ export function useQuantTelemetry() {
 
     async function fetchInitialData() {
       try {
-        const [statusRes, posRes] = await Promise.all([
+        const [statusRes, posRes, historyRes] = await Promise.all([
           NetWorkController.getStrategyStatus(),
           NetWorkController.getCurrentPosition(),
+          NetWorkController.getLlmDecisionHistory(),
         ]);
         if (active && statusRes?.data) {
+          const firstLog = historyRes?.data?.list?.[0];
           setData((prev) => ({
             ...prev,
             status: statusRes.data,
             position: posRes?.data || null,
+            latestLlmDecision: firstLog?.decision || prev.latestLlmDecision,
+            llmConfidence: firstLog?.confidence ?? prev.llmConfidence,
+            latestLlmReasoning: firstLog?.reasoning || prev.latestLlmReasoning,
+            latestLlmProvider: firstLog?.provider || prev.latestLlmProvider,
+            latestLlmModelName: firstLog?.modelName || prev.latestLlmModelName,
+            latestLlmSymbol: firstLog?.symbol || prev.latestLlmSymbol,
+            latestLlmPassed: firstLog?.passedRiskGuard ?? prev.latestLlmPassed,
+            latestLlmRiskWarning: firstLog?.riskWarning || prev.latestLlmRiskWarning,
+            latestLlmTime: firstLog?.createTime?.replace('T', ' ') || prev.latestLlmTime,
           }));
         }
       } catch (err) {
@@ -66,11 +89,11 @@ export function useQuantTelemetry() {
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
 
-        ws.onopen = () => {
+        ws.onopen = function handleWsOpen() {
           if (active) setData((prev) => ({ ...prev, isConnected: true }));
         };
 
-        ws.onmessage = (event) => {
+        ws.onmessage = function handleWsMessage(event) {
           if (!active) return;
           try {
             const msg = JSON.parse(event.data);
@@ -82,6 +105,13 @@ export function useQuantTelemetry() {
                 currentPrice: msg.marketSnapshot?.currentPrice || prev.currentPrice,
                 latestLlmDecision: msg.latestLlmDecision || prev.latestLlmDecision,
                 llmConfidence: msg.llmConfidence || prev.llmConfidence,
+                latestLlmReasoning: msg.latestLlmReasoning || prev.latestLlmReasoning,
+                latestLlmProvider: msg.latestLlmProvider || prev.latestLlmProvider,
+                latestLlmModelName: msg.latestLlmModelName || prev.latestLlmModelName,
+                latestLlmSymbol: msg.latestLlmSymbol || prev.latestLlmSymbol,
+                latestLlmPassed: msg.latestLlmPassed ?? prev.latestLlmPassed,
+                latestLlmRiskWarning: msg.latestLlmRiskWarning || prev.latestLlmRiskWarning,
+                latestLlmTime: msg.latestLlmTime || prev.latestLlmTime,
                 isConnected: true,
               }));
             }
@@ -90,14 +120,14 @@ export function useQuantTelemetry() {
           }
         };
 
-        ws.onclose = () => {
+        ws.onclose = function handleWsClose() {
           if (active) {
             setData((prev) => ({ ...prev, isConnected: false }));
             setTimeout(connectWs, 3000);
           }
         };
 
-        ws.onerror = () => {
+        ws.onerror = function handleWsError() {
           ws.close();
         };
       } catch (e) {
@@ -107,7 +137,7 @@ export function useQuantTelemetry() {
 
     connectWs();
 
-    return () => {
+    return function cleanup() {
       active = false;
       if (wsRef.current) wsRef.current.close();
     };

@@ -125,7 +125,16 @@ INSERT INTO `t_system_config` (`config_group`, `config_key`, `config_value`, `is
 ('LLM', 'CLAUDE_MODEL_NAME', 'claude-3-5-sonnet-20241022', 0, 'Claude 选用模型'),
 ('LLM', 'GEMINI_API_KEY', '', 0, 'Google Gemini API Key'),
 ('LLM', 'GEMINI_BASE_URL', 'https://generativelanguage.googleapis.com', 0, 'Gemini 基础地址'),
-('LLM', 'GEMINI_MODEL_NAME', 'gemini-1.5-pro', 0, 'Gemini 选用模型')
+('LLM', 'GEMINI_MODEL_NAME', 'gemini-1.5-pro', 0, 'Gemini 选用模型'),
+('LLM', 'MINIMAX_API_KEY', '', 0, 'Minimax API Key'),
+('LLM', 'MINIMAX_BASE_URL', 'https://api.minimax.chat/v1', 0, 'Minimax API 基础地址'),
+('LLM', 'MINIMAX_MODEL_NAME', 'MiniMax-Text-01', 0, 'Minimax 选用模型'),
+('LLM', 'KIMI_API_KEY', '', 0, 'Kimi (Moonshot) API Key'),
+('LLM', 'KIMI_BASE_URL', 'https://api.moonshot.cn/v1', 0, 'Kimi API 基础地址'),
+('LLM', 'KIMI_MODEL_NAME', 'moonshot-v1-8k', 0, 'Kimi 选用模型'),
+('LLM', 'GLM_API_KEY', '', 0, '智谱 GLM API Key'),
+('LLM', 'GLM_BASE_URL', 'https://open.bigmodel.cn/api/paas/v4', 0, 'GLM API 基础地址'),
+('LLM', 'GLM_MODEL_NAME', 'glm-4-flash', 0, 'GLM 选用模型')
 ON DUPLICATE KEY UPDATE `config_key` = `config_key`;
 
 -- 插入默认策略配置

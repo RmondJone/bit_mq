@@ -145,6 +145,13 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
                     .marketSnapshot(snapshot)
                     .latestLlmDecision(lastLog != null ? lastLog.getDecision() : "HOLD")
                     .llmConfidence(lastLog != null ? lastLog.getConfidence() : 80)
+                    .latestLlmReasoning(lastLog != null ? lastLog.getReasoning() : "量化感知引擎持续监控市场盘口中...")
+                    .latestLlmProvider(lastLog != null ? lastLog.getProvider() : config.getLlmProvider())
+                    .latestLlmModelName(lastLog != null ? lastLog.getModelName() : "Autonomous-Quant-Engine")
+                    .latestLlmSymbol(lastLog != null ? lastLog.getSymbol() : currentSymbol)
+                    .latestLlmPassed(lastLog != null ? lastLog.getPassedRiskGuard() : 1)
+                    .latestLlmRiskWarning(lastLog != null ? lastLog.getRiskWarning() : null)
+                    .latestLlmTime(lastLog != null && lastLog.getCreateTime() != null ? lastLog.getCreateTime().toString().replace("T", " ") : null)
                     .build();
 
             String payload = objectMapper.writeValueAsString(message);

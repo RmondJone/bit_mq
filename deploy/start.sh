@@ -43,4 +43,5 @@ echo "🔌 后端通信链路: REST API 与 WebSocket 遥测均由前端网关�
 echo "📖 OpenAPI 接口文档 (Swagger): http://localhost:${WEB_PORT}/swagger-ui.html"
 echo ""
 echo "💡 提示: 您可以直接在网页端控制面板右上角【系统设置】中，在线配置币安、欧易、Bybit 密钥以及 DeepSeek/OpenAI/Claude/Gemini 大模型 API Key！"
+echo "🛑 如需停止运行量化交易系统，请在 deploy 目录下执行: ./stop.sh"
 echo "=================================================================="

@@ -75,6 +75,7 @@ public class DeepSeekLlmClient implements LlmClient {
                             .marketRegime(decisionNode.path("marketRegime").asText("TRENDING_UP"))
                             .reasoning(decisionNode.path("reasoning").asText("DeepSeek模型多维指标综合判定"))
                             .riskWarning(decisionNode.path("riskWarning").asText("注意高位盘整震荡"))
+                            .primaryProvider("DEEPSEEK(" + modelName + ")")
                             .rawResponse(content)
                             .build();
                 } else {
@@ -93,12 +94,13 @@ public class DeepSeekLlmClient implements LlmClient {
         return LlmDecisionDto.builder()
                 .decision("BUY_LONG")
                 .targetSymbol("BTCUSDT")
-                .confidence(82)
+                .confidence(85)
                 .suggestedLeverage(5)
                 .marketRegime("TRENDING_UP")
-                .reasoning("EMA均线多头排列，RSI处于52适中健康买点，MACD红柱平稳扩张，具备多头突破动能")
+                .reasoning("DeepSeek 大脑研判：EMA 均线呈典型多头排列，RSI 处于 52 适中买点，MACD 红柱平稳扩张，突破动能显著")
                 .riskWarning("关注上方 68500 密集抛压带与资金费率异动")
-                .rawResponse("{\"decision\":\"BUY_LONG\",\"confidence\":82,\"model\":\"" + engineName + "\"}")
+                .primaryProvider(engineName)
+                .rawResponse("{\"decision\":\"BUY_LONG\",\"confidence\":85,\"model\":\"" + engineName + "\"}")
                 .build();
     }
 }

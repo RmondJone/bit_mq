@@ -181,11 +181,17 @@ public class QuantStrategyEngine {
         // 调用大模型量化大脑进行综合技术面研判
         LlmDecisionDto decision = quantBrainService.evaluateSymbol(selectedSymbol);
         if ("BUY_LONG".equalsIgnoreCase(decision.getDecision()) || "SELL_SHORT".equalsIgnoreCase(decision.getDecision())) {
-            log.info("【大模型量化决策触发】币种: {}, 动作: {}, 置信度: {}, 理由: {}",
-                    selectedSymbol, decision.getDecision(), decision.getConfidence(), decision.getReasoning());
+            // 策略使用的LLM无论1个还是2个交叉验证，置信度在80%以上才去进行仓位操作
+            if (decision.getConfidence() >= 80) {
+                log.info("【大模型量化决策触发开仓】币种: {}, 动作: {}, 置信度: {}%, 理由: {}",
+                        selectedSymbol, decision.getDecision(), decision.getConfidence(), decision.getReasoning());
 
-            currentState.set(StrategyState.POSITION_OPENING);
-            executeOpenPosition(gateway, selectedSymbol, decision, config);
+                currentState.set(StrategyState.POSITION_OPENING);
+                executeOpenPosition(gateway, selectedSymbol, decision, config);
+            } else {
+                log.info("【大模型量化决策拦截】币种: {}, 动作: {}, 置信度: {}% 低于 80% 门槛，暂不开仓",
+                        selectedSymbol, decision.getDecision(), decision.getConfidence());
+            }
         }
     }
 
