@@ -27,14 +27,26 @@ public class MarketDataService {
     private final Map<String, BigDecimal> markPrices = new ConcurrentHashMap<>();
     private final Map<String, List<KlineBar>> klineHistory = new ConcurrentHashMap<>();
 
+    private static final Map<String, BigDecimal> DEFAULT_BASE_PRICES = Map.of(
+            "BTCUSDT", new BigDecimal("60000.00"),
+            "ETHUSDT", new BigDecimal("2500.00"),
+            "SOLUSDT", new BigDecimal("68.00"),
+            "BNBUSDT", new BigDecimal("600.00"),
+            "DOGEUSDT", new BigDecimal("0.1500")
+    );
+
     @PostConstruct
     public void init() {
         // 初始化基准预设价格
-        initSymbol("BTCUSDT", new BigDecimal("67500.00"));
-        initSymbol("ETHUSDT", new BigDecimal("3500.00"));
-        initSymbol("SOLUSDT", new BigDecimal("185.00"));
-        initSymbol("BNBUSDT", new BigDecimal("590.00"));
-        initSymbol("DOGEUSDT", new BigDecimal("0.1650"));
+        DEFAULT_BASE_PRICES.forEach(this::initSymbol);
+    }
+
+    public synchronized void resetSymbolWithRealPrice(String symbol, BigDecimal realPrice) {
+        if (realPrice == null || realPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        initSymbol(symbol, realPrice);
+        log.info("币种 {} 市场基准行情已更新为真实价格: {}", symbol, realPrice);
     }
 
     private void initSymbol(String symbol, BigDecimal basePrice) {
@@ -70,11 +82,13 @@ public class MarketDataService {
             last.setClose(price);
             if (price.compareTo(last.getHigh()) > 0) last.setHigh(price);
             if (price.compareTo(last.getLow()) < 0) last.setLow(price);
+        } else {
+            initSymbol(symbol, price);
         }
     }
 
     public BigDecimal getCurrentPrice(String symbol) {
-        return currentPrices.getOrDefault(symbol, new BigDecimal("67500.00"));
+        return currentPrices.getOrDefault(symbol, DEFAULT_BASE_PRICES.getOrDefault(symbol, new BigDecimal("60000.00")));
     }
 
     public BigDecimal getMarkPrice(String symbol) {

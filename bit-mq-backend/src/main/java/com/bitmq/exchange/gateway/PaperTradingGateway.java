@@ -92,7 +92,7 @@ public class PaperTradingGateway implements ExchangeGateway {
         String symbol = param.getSymbol();
         BigDecimal marketPrice = getLatestPrice(symbol);
         if (marketPrice == null || marketPrice.compareTo(BigDecimal.ZERO) <= 0) {
-            marketPrice = new BigDecimal("65000.00"); // 兜底价格
+            return ExchangeOrderResult.builder().success(false).errorMessage("无法获取币种 " + symbol + " 的最新市场行情").build();
         }
 
         boolean isBuy = "BUY".equalsIgnoreCase(param.getSide());
@@ -219,7 +219,7 @@ public class PaperTradingGateway implements ExchangeGateway {
             }
         } catch (Exception ignored) {
         }
-        return new BigDecimal("65000.00");
+        return BigDecimal.ZERO;
     }
 
     private void updatePositionPnL(ExchangePositionInfo pos, BigDecimal currentPrice) {
