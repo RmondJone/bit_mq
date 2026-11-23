@@ -1,6 +1,7 @@
 package com.bitmq.brain.client;
 
 import com.bitmq.brain.dto.LlmDecisionDto;
+import com.bitmq.brain.util.LlmModelUtil;
 import com.bitmq.config.dynamic.DynamicConfigService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -37,7 +38,8 @@ public class KimiLlmClient implements LlmClient {
     public LlmDecisionDto generateDecision(String systemPrompt, String userPrompt) {
         String apiKey = configService.getConfig("KIMI_API_KEY", "");
         String baseUrl = configService.getConfig("KIMI_BASE_URL", "https://api.moonshot.cn/v1");
-        String modelName = configService.getConfig("KIMI_MODEL_NAME", "moonshot-v1-8k");
+        String rawModel = configService.getConfig("KIMI_MODEL_NAME", "kimi-k3.1-pro");
+        String modelName = LlmModelUtil.sanitizeModelName(rawModel);
 
         if (apiKey == null || apiKey.trim().isEmpty()) {
             log.debug("Kimi (Moonshot) API Key 未配置，启用内建量化算法决策");

@@ -1,6 +1,7 @@
 package com.bitmq.brain.client;
 
 import com.bitmq.brain.dto.LlmDecisionDto;
+import com.bitmq.brain.util.LlmModelUtil;
 import com.bitmq.config.dynamic.DynamicConfigService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -33,7 +34,8 @@ public class DeepSeekLlmClient implements LlmClient {
     public LlmDecisionDto generateDecision(String systemPrompt, String userPrompt) {
         String apiKey = configService.getConfig("DEEPSEEK_API_KEY", "");
         String baseUrl = configService.getConfig("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1");
-        String modelName = configService.getConfig("DEEPSEEK_MODEL_NAME", "deepseek-chat");
+        String rawModel = configService.getConfig("DEEPSEEK_MODEL_NAME", "deepseek-chat");
+        String modelName = LlmModelUtil.sanitizeModelName(rawModel);
 
         if (apiKey == null || apiKey.trim().isEmpty()) {
             log.debug("DeepSeek API Key 未配置，启用内建高精量化推演算法模拟决策");

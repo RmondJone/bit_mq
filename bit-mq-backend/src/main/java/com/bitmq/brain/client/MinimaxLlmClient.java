@@ -1,6 +1,7 @@
 package com.bitmq.brain.client;
 
 import com.bitmq.brain.dto.LlmDecisionDto;
+import com.bitmq.brain.util.LlmModelUtil;
 import com.bitmq.config.dynamic.DynamicConfigService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -23,6 +24,8 @@ public class MinimaxLlmClient implements LlmClient {
     private final DynamicConfigService configService;
     private final ObjectMapper objectMapper;
 
+    private static final MediaType JSON_MEDIA_TYPE = MediaType.parse("application/json; charset=utf-8");
+
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
@@ -36,8 +39,9 @@ public class MinimaxLlmClient implements LlmClient {
     @Override
     public LlmDecisionDto generateDecision(String systemPrompt, String userPrompt) {
         String apiKey = configService.getConfig("MINIMAX_API_KEY", "");
-        String baseUrl = configService.getConfig("MINIMAX_BASE_URL", "https://api.minimax.chat/v1");
-        String modelName = configService.getConfig("MINIMAX_MODEL_NAME", "MiniMax-Text-01");
+        String baseUrl = configService.getConfig("MINIMAX_BASE_URL", "https://api.minimax.cn/anthropic");
+        String rawModelName = configService.getConfig("MINIMAX_MODEL_NAME", "MiniMax-M3");
+        String modelName = LlmModelUtil.sanitizeModelName(rawModelName);
 
         if (apiKey == null || apiKey.trim().isEmpty()) {
             log.debug("Minimax API Key 未配置，启用内建量化算法决策");
@@ -45,30 +49,70 @@ public class MinimaxLlmClient implements LlmClient {
         }
 
         try {
-            String jsonBody = String.format("""
-                {
-                  "model": "%s",
-                  "messages": [
-                    {"role": "system", "content": %s},
-                    {"role": "user", "content": %s}
-                  ],
-                  "temperature": 0.2
-                }
-                """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt));
+            boolean isAnthropicFormat = baseUrl.toLowerCase().contains("anthropic");
+            Request request;
 
-            RequestBody body = RequestBody.create(jsonBody, MediaType.parse("application/json; charset=utf-8"));
-            Request request = new Request.Builder()
-                    .url(baseUrl + "/chat/completions")
-                    .addHeader("Authorization", "Bearer " + apiKey)
-                    .post(body)
-                    .build();
+            if (isAnthropicFormat) {
+                String targetUrl = LlmModelUtil.buildAnthropicMessagesUrl(baseUrl);
+                String jsonBody = String.format("""
+                    {
+                      "model": "%s",
+                      "system": %s,
+                      "messages": [
+                        {"role": "user", "content": %s}
+                      ],
+                      "max_tokens": 1024,
+                      "temperature": 0.2
+                    }
+                    """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt));
+
+                RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
+                request = new Request.Builder()
+                        .url(targetUrl)
+                        .addHeader("x-api-key", apiKey)
+                        .addHeader("Authorization", "Bearer " + apiKey)
+                        .addHeader("anthropic-version", "2023-06-01")
+                        .post(body)
+                        .build();
+            } else {
+                String jsonBody = String.format("""
+                    {
+                      "model": "%s",
+                      "messages": [
+                        {"role": "system", "content": %s},
+                        {"role": "user", "content": %s}
+                      ],
+                      "temperature": 0.2
+                    }
+                    """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt));
+
+                RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
+                request = new Request.Builder()
+                        .url(baseUrl.replaceAll("/+$", "") + "/chat/completions")
+                        .addHeader("Authorization", "Bearer " + apiKey)
+                        .post(body)
+                        .build();
+            }
 
             try (Response response = httpClient.newCall(request).execute()) {
                 if (response.isSuccessful() && response.body() != null) {
                     String respStr = response.body().string();
                     JsonNode root = objectMapper.readTree(respStr);
-                    String content = root.path("choices").get(0).path("message").path("content").asText();
-                    return parseDecisionJson(content, "MINIMAX", modelName);
+                    StringBuilder content = new StringBuilder();
+
+                    if (isAnthropicFormat && root.has("content") && root.path("content").isArray()) {
+                        for (JsonNode block : root.path("content")) {
+                            if ("text".equals(block.path("type").asText())) {
+                                content.append(block.path("text").asText());
+                            }
+                        }
+                    } else if (root.has("choices")) {
+                        content.append(root.path("choices").get(0).path("message").path("content").asText());
+                    }
+
+                    if (content.length() > 0) {
+                        return parseDecisionJson(content.toString(), "MINIMAX", modelName);
+                    }
                 } else {
                     String err = response.body() != null ? response.body().string() : "HTTP " + response.code();
                     log.warn("Minimax 接口请求返回错误: {}", err);

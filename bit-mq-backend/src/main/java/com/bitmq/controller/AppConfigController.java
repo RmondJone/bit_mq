@@ -1,8 +1,12 @@
 package com.bitmq.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.bitmq.brain.service.LlmHealthCheckService;
 import com.bitmq.common.response.Result;
 import com.bitmq.config.dynamic.DynamicConfigService;
+import com.bitmq.domain.dto.CheckLlmConfigParamDto;
+import com.bitmq.domain.dto.CodePlanQuotaInfoDto;
+import com.bitmq.domain.dto.LlmCheckResultResponseDto;
 import com.bitmq.domain.dto.SaveSystemConfigParamDto;
 import com.bitmq.domain.dto.SystemConfigListResponseDto;
 import com.bitmq.domain.entity.SystemConfig;
@@ -29,6 +33,7 @@ public class AppConfigController {
 
     private final DynamicConfigService configService;
     private final SystemConfigMapper systemConfigMapper;
+    private final LlmHealthCheckService llmHealthCheckService;
 
     @Operation(summary = "查询所有运行时配置(敏感信息已脱敏)")
     @GetMapping("/list")
@@ -63,5 +68,19 @@ public class AppConfigController {
                 param.getDescription()
         );
         return Result.success();
+    }
+
+    @Operation(summary = "检测大模型是否可用及查询Code Plan额度")
+    @PostMapping("/check-llm")
+    public Result<LlmCheckResultResponseDto> checkLlm(@Valid @RequestBody CheckLlmConfigParamDto param) {
+        LlmCheckResultResponseDto result = llmHealthCheckService.checkLlmHealth(param);
+        return Result.success(result);
+    }
+
+    @Operation(summary = "单独查询大模型额度与配额使用情况 (Code Plan 或账户余额)")
+    @PostMapping("/check-quota")
+    public Result<CodePlanQuotaInfoDto> checkQuota(@Valid @RequestBody CheckLlmConfigParamDto param) {
+        CodePlanQuotaInfoDto quota = llmHealthCheckService.checkLlmQuota(param);
+        return Result.success(quota);
     }
 }

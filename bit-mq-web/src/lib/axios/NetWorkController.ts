@@ -6,6 +6,7 @@ import { OrderHistoryRequest } from '../modules/quant/models/request/orderHistor
 import { SaveExchangeAccountRequest } from '../modules/quant/models/request/saveExchangeAccount.request';
 import { SaveSystemConfigRequest } from '../modules/quant/models/request/saveSystemConfig.request';
 import { ResetPaperRequest } from '../modules/quant/models/request/resetPaper.request';
+import { CheckLlmRequest } from '../modules/quant/models/request/checkLlm.request';
 
 import { StrategyStatusResponse } from '../modules/quant/models/response/strategyStatus.response';
 import { LivePositionResponse } from '../modules/quant/models/response/livePosition.response';
@@ -13,6 +14,7 @@ import { ExchangeAccountResponse } from '../modules/quant/models/response/exchan
 import { OrderHistoryResponse } from '../modules/quant/models/response/orderHistory.response';
 import { SystemConfigListResponse } from '../modules/quant/models/response/systemConfig.response';
 import { LlmDecisionResponse, LlmDecisionLogListResponse } from '../modules/quant/models/response/llmDecision.response';
+import { CheckLlmResponse, CodePlanQuotaInfo } from '../modules/quant/models/response/checkLlm.response';
 
 export class NetWorkController {
 
@@ -89,5 +91,15 @@ export class NetWorkController {
   /// 注释：获取大模型思考日志
   static async getLlmDecisionHistory(): Promise<ApiResponse<LlmDecisionLogListResponse>> {
     return get<LlmDecisionLogListResponse>('/api/brain/history');
+  }
+
+  /// 注释：检测大模型是否可用及查询Code Plan额度
+  static async checkLlmConfig(request: CheckLlmRequest): Promise<ApiResponse<CheckLlmResponse>> {
+    return post<CheckLlmResponse>('/api/config/check-llm', request);
+  }
+
+  /// 注释：单独查询大模型额度与配额使用情况
+  static async checkLlmQuota(request: CheckLlmRequest): Promise<ApiResponse<CodePlanQuotaInfo>> {
+    return post<CodePlanQuotaInfo>('/api/config/check-quota', request);
   }
 }

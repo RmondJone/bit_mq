@@ -1,6 +1,7 @@
 package com.bitmq.brain.client;
 
 import com.bitmq.brain.dto.LlmDecisionDto;
+import com.bitmq.brain.util.LlmModelUtil;
 import com.bitmq.config.dynamic.DynamicConfigService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -23,6 +24,8 @@ public class GlmLlmClient implements LlmClient {
     private final DynamicConfigService configService;
     private final ObjectMapper objectMapper;
 
+    private static final MediaType JSON_MEDIA_TYPE = MediaType.parse("application/json; charset=utf-8");
+
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
@@ -36,39 +39,89 @@ public class GlmLlmClient implements LlmClient {
     @Override
     public LlmDecisionDto generateDecision(String systemPrompt, String userPrompt) {
         String apiKey = configService.getConfig("GLM_API_KEY", "");
-        String baseUrl = configService.getConfig("GLM_BASE_URL", "https://open.bigmodel.cn/api/paas/v4");
-        String modelName = configService.getConfig("GLM_MODEL_NAME", "glm-4-flash");
+        String baseUrl = configService.getConfig("GLM_BASE_URL", "https://open.bigmodel.cn/api/anthropic");
+        String rawModel = configService.getConfig("GLM_MODEL_NAME", "glm-5.3");
+        String modelName = LlmModelUtil.sanitizeModelName(rawModel);
 
         if (apiKey == null || apiKey.trim().isEmpty()) {
             log.debug("GLM (智谱) API Key 未配置，启用内建量化算法决策");
-            return buildLocalQuantDecision("GLM-4-Quant-Engine");
+            return buildLocalQuantDecision("GLM-Quant-Engine");
         }
 
         try {
-            String jsonBody = String.format("""
-                {
-                  "model": "%s",
-                  "messages": [
-                    {"role": "system", "content": %s},
-                    {"role": "user", "content": %s}
-                  ],
-                  "temperature": 0.2
-                }
-                """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt));
+            boolean isAnthropicFormat = baseUrl.toLowerCase().contains("anthropic");
+            Request request;
 
-            RequestBody body = RequestBody.create(jsonBody, MediaType.parse("application/json; charset=utf-8"));
-            Request request = new Request.Builder()
-                    .url(baseUrl + "/chat/completions")
-                    .addHeader("Authorization", "Bearer " + apiKey)
-                    .post(body)
-                    .build();
+            if (isAnthropicFormat) {
+                // Anthropic Messages 协议请求
+                String cleanBase = baseUrl.replaceAll("/+$", "");
+                String targetUrl = cleanBase.endsWith("/v1/messages") ? cleanBase
+                        : (cleanBase.endsWith("/v1") ? cleanBase + "/messages" : cleanBase + "/v1/messages");
+                while (targetUrl.contains("/v1/v1")) {
+                    targetUrl = targetUrl.replace("/v1/v1", "/v1");
+                }
+
+                String jsonBody = String.format("""
+                    {
+                      "model": "%s",
+                      "system": %s,
+                      "messages": [
+                        {"role": "user", "content": %s}
+                      ],
+                      "max_tokens": 1024,
+                      "temperature": 0.2
+                    }
+                    """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt));
+
+                RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
+                request = new Request.Builder()
+                        .url(targetUrl)
+                        .addHeader("x-api-key", apiKey)
+                        .addHeader("Authorization", "Bearer " + apiKey)
+                        .addHeader("anthropic-version", "2023-06-01")
+                        .post(body)
+                        .build();
+            } else {
+                // OpenAI 兼容协议
+                String jsonBody = String.format("""
+                    {
+                      "model": "%s",
+                      "messages": [
+                        {"role": "system", "content": %s},
+                        {"role": "user", "content": %s}
+                      ],
+                      "temperature": 0.2
+                    }
+                    """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt));
+
+                RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
+                request = new Request.Builder()
+                        .url(baseUrl.replaceAll("/+$", "") + "/chat/completions")
+                        .addHeader("Authorization", "Bearer " + apiKey)
+                        .post(body)
+                        .build();
+            }
 
             try (Response response = httpClient.newCall(request).execute()) {
                 if (response.isSuccessful() && response.body() != null) {
                     String respStr = response.body().string();
                     JsonNode root = objectMapper.readTree(respStr);
-                    String content = root.path("choices").get(0).path("message").path("content").asText();
-                    return parseDecisionJson(content, "GLM", modelName);
+                    String content = "";
+
+                    if (isAnthropicFormat && root.has("content") && root.path("content").isArray()) {
+                        // Anthropic content array
+                        for (JsonNode block : root.path("content")) {
+                            if ("text".equals(block.path("type").asText())) {
+                                content += block.path("text").asText();
+                            }
+                        }
+                    } else if (root.has("choices")) {
+                        content = root.path("choices").get(0).path("message").path("content").asText();
+                    }
+
+                    if (!content.isEmpty()) {
+                        return parseDecisionJson(content, "GLM", modelName);
+                    }
                 } else {
                     String err = response.body() != null ? response.body().string() : "HTTP " + response.code();
                     log.warn("GLM 接口请求返回错误: {}", err);
@@ -78,7 +131,7 @@ public class GlmLlmClient implements LlmClient {
             log.warn("GLM 接口调用异常: {}", e.getMessage());
         }
 
-        return buildLocalQuantDecision("GLM-4-Quant-Engine(Fallback)");
+        return buildLocalQuantDecision("GLM-" + modelName + "(Fallback)");
     }
 
     private LlmDecisionDto parseDecisionJson(String content, String provider, String modelName) {

@@ -1,8 +1,25 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { X, Key, Cpu, RotateCcw, Save, ShieldCheck, Check, Edit2, AlertCircle } from 'lucide-react';
+import {
+  X,
+  Key,
+  Cpu,
+  RotateCcw,
+  Save,
+  ShieldCheck,
+  Check,
+  Edit2,
+  AlertCircle,
+  Activity,
+  Sparkles,
+  Clock,
+  Calendar,
+  CheckCircle2,
+  RefreshCw,
+} from 'lucide-react';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
+import type { CheckLlmResponse, CodePlanQuotaInfo } from '@/lib/modules/quant/models/response/checkLlm.response';
 
 interface Props {
   isOpen: boolean;
@@ -21,52 +38,52 @@ interface ProviderMeta {
 
 const LLM_PROVIDERS: ProviderMeta[] = [
   {
-    id: 'DEEPSEEK',
-    name: 'DeepSeek',
-    tag: '性价比最高 / 深度推理',
-    defaultBaseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-chat',
-    recommendedModels: ['deepseek-chat', 'deepseek-reasoner'],
-  },
-  {
-    id: 'MINIMAX',
-    name: 'Minimax (名之梦)',
-    tag: '万亿 MoE / 高性能',
-    defaultBaseUrl: 'https://api.minimax.chat/v1',
-    defaultModel: 'MiniMax-Text-01',
-    recommendedModels: ['MiniMax-Text-01', 'abab6.5s-chat', 'abab5.5-chat'],
-  },
-  {
-    id: 'KIMI',
-    name: 'Moonshot Kimi',
-    tag: '长文本长上下文 / 细致洞察',
-    defaultBaseUrl: 'https://api.moonshot.cn/v1',
-    defaultModel: 'moonshot-v1-8k',
-    recommendedModels: ['moonshot-v1-8k', 'moonshot-v1-32k', 'moonshot-v1-128k'],
-  },
-  {
     id: 'GLM',
     name: '智谱 GLM',
-    tag: '数理逻辑强 / 毫秒级响应',
-    defaultBaseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    defaultModel: 'glm-4-flash',
-    recommendedModels: ['glm-4-flash', 'glm-4', 'glm-4-plus', 'glm-4-air'],
-  },
-  {
-    id: 'OPENAI',
-    name: 'OpenAI GPT',
-    tag: '行业标杆 / 综合稳健',
-    defaultBaseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4o',
-    recommendedModels: ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo'],
+    tag: 'GLM Coding Plan / Anthropic Messages 协议',
+    defaultBaseUrl: 'https://open.bigmodel.cn/api/anthropic',
+    defaultModel: 'glm-5.3',
+    recommendedModels: ['glm-5.3', 'glm-4-flash', 'glm-4-plus'],
   },
   {
     id: 'CLAUDE',
     name: 'Anthropic Claude',
-    tag: '极高安全风控 / 精准逻辑',
-    defaultBaseUrl: 'https://api.anthropic.com/v1',
+    tag: 'Anthropic 官方原生协议',
+    defaultBaseUrl: 'https://api.anthropic.com',
     defaultModel: 'claude-3-5-sonnet-20241022',
-    recommendedModels: ['claude-3-5-sonnet-20241022', 'claude-3-haiku-20240307'],
+    recommendedModels: ['claude-3-7-sonnet-20250219', 'claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022'],
+  },
+  {
+    id: 'DEEPSEEK',
+    name: 'DeepSeek',
+    tag: '官方 Anthropic 兼容端点 / 深度推理',
+    defaultBaseUrl: 'https://api.deepseek.com/anthropic',
+    defaultModel: 'deepseek-chat',
+    recommendedModels: ['deepseek-chat', 'deepseek-reasoner'],
+  },
+  {
+    id: 'KIMI',
+    name: 'Moonshot Kimi',
+    tag: 'Moonshot 官方 Anthropic 兼容端点',
+    defaultBaseUrl: 'https://api.moonshot.cn/anthropic',
+    defaultModel: 'kimi-k3.1-pro',
+    recommendedModels: ['kimi-k3.1-pro', 'moonshot-v1-8k', 'moonshot-v1-32k'],
+  },
+  {
+    id: 'MINIMAX',
+    name: 'Minimax (名之梦)',
+    tag: 'MiniMax 官方 Anthropic 兼容端点',
+    defaultBaseUrl: 'https://api.minimax.cn/anthropic',
+    defaultModel: 'MiniMax-M3',
+    recommendedModels: ['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-Text-01'],
+  },
+  {
+    id: 'OPENAI',
+    name: 'OpenAI / 聚合中转',
+    tag: '中转聚合站 Anthropic 兼容协议',
+    defaultBaseUrl: 'https://api.tokenplus.cn',
+    defaultModel: 'gpt-4o',
+    recommendedModels: ['gpt-4o', 'gpt-4o-mini', 'claude-3-5-sonnet-20241022'],
   },
   {
     id: 'GEMINI',
@@ -102,6 +119,10 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
   const [providerConfigMap, setProviderConfigMap] = useState<Record<string, { key: string; model: string; baseUrl: string; hasKey: boolean }>>({});
 
   const [saving, setSaving] = useState(false);
+  const [testingLlm, setTestingLlm] = useState(false);
+  const [checkingQuota, setCheckingQuota] = useState(false);
+  const [testResultMap, setTestResultMap] = useState<Record<string, CheckLlmResponse | null>>({});
+  const [quotaResultMap, setQuotaResultMap] = useState<Record<string, CodePlanQuotaInfo | null>>({});
 
   useEffect(() => {
     if (isOpen) {
@@ -221,15 +242,17 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
           description: `${p} API Key`,
         });
       }
-      // 2. 保存选用模型名称
-      if (llmFormModel) {
+      // 2. 保存选用模型名称 (自动去除客户端 [1m] 等标记)
+      const cleanModel = (llmFormModel || '').replace(/\[.*?\]/g, '').trim();
+      if (cleanModel) {
         await NetWorkController.saveSystemConfig({
           configKey: `${p}_MODEL_NAME`,
           configGroup: 'LLM',
-          configValue: llmFormModel.trim(),
+          configValue: cleanModel,
           isEncrypted: 0,
           description: `${p} 选用模型`,
         });
+        setLlmFormModel(cleanModel);
       }
       // 3. 保存 Base URL
       if (llmFormBaseUrl) {
@@ -259,6 +282,86 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
       alert('保存大模型配置失败: ' + e.message);
     } finally {
       setSaving(false);
+    }
+  }
+
+  // 注释：处理大模型可用性及 Code Plan 套餐额度检测
+  // 时间：2026/11/23
+  // 作者：BitQuant
+  async function handleCheckLlmHealth() {
+    const p = editingProvider;
+    setTestingLlm(true);
+    try {
+      const res = await NetWorkController.checkLlmConfig({
+        provider: p,
+        apiKey: llmFormKey,
+        modelName: llmFormModel,
+        baseUrl: llmFormBaseUrl,
+      });
+      if (res?.data) {
+        setTestResultMap((prev) => ({
+          ...prev,
+          [p]: res.data,
+        }));
+        if (res.data.codePlanInfo) {
+          setQuotaResultMap((prev) => ({
+            ...prev,
+            [p]: res.data.codePlanInfo || null,
+          }));
+        }
+      }
+    } catch (e: any) {
+      setTestResultMap((prev) => ({
+        ...prev,
+        [p]: {
+          available: false,
+          provider: p,
+          modelName: llmFormModel,
+          baseUrl: llmFormBaseUrl,
+          responseTimeMs: 0,
+          message: e?.message || '请求检测失败，请检查网络或后端服务',
+          isCodePlan: false,
+          codePlanInfo: null,
+        },
+      }));
+    } finally {
+      setTestingLlm(false);
+    }
+  }
+
+  // 注释：单独查询当前大模型额度与配额使用情况
+  // 时间：2026/11/23
+  // 作者：BitQuant
+  async function handleCheckQuota() {
+    const p = editingProvider;
+    setCheckingQuota(true);
+    try {
+      const res = await NetWorkController.checkLlmQuota({
+        provider: p,
+        apiKey: llmFormKey,
+        modelName: llmFormModel,
+        baseUrl: llmFormBaseUrl,
+      });
+      if (res?.data) {
+        setQuotaResultMap((prev) => ({
+          ...prev,
+          [p]: res.data,
+        }));
+      }
+    } catch (e: any) {
+      setQuotaResultMap((prev) => ({
+        ...prev,
+        [p]: {
+          planLevel: '查询失败',
+          quotaType: 'UNSUPPORTED',
+          querySuccess: false,
+          message: e?.message || '额度查询请求异常，请检查网络或后端服务',
+          fiveHourPercentage: 0,
+          weeklyPercentage: 0,
+        },
+      }));
+    } finally {
+      setCheckingQuota(false);
     }
   }
 
@@ -455,9 +558,182 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
     );
   }
 
+  // 注释：渲染 Code Plan 套餐 5小时与周额度监控卡片 (兼顾余额模式)
+  // 时间：2026/11/23
+  // 作者：BitQuant
+  function renderCodePlanQuotaCard(info: CodePlanQuotaInfo) {
+    if (info.quotaType === 'BALANCE' || info.balanceInfo) {
+      return (
+        <div className="p-3.5 rounded-lg bg-gray-950/80 border border-emerald-800/60 space-y-2 font-sans">
+          <div className="flex items-center justify-between border-b border-gray-800 pb-2">
+            <div className="flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 text-emerald-400" />
+              <span className="text-xs font-bold text-emerald-200">
+                账户额度与资金余额看板
+              </span>
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-700 font-mono font-bold">
+                {info.planLevel || '按量计费'}
+              </span>
+            </div>
+            <span className="text-[10px] text-gray-400">实时账户余额</span>
+          </div>
+          <div className="p-2.5 rounded bg-gray-900/90 border border-gray-800 flex items-center justify-between">
+            <span className="text-xs text-gray-300">当前可用总余额</span>
+            <span className="text-sm font-bold font-mono text-emerald-400">
+              {info.balanceInfo || '正常'}
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    if (info.querySuccess === false) {
+      return (
+        <div className="p-3 rounded-lg bg-gray-950/80 border border-gray-800 flex items-start gap-2.5 text-xs font-sans text-gray-400">
+          <AlertCircle className="w-4 h-4 text-gray-400 flex-shrink-0 mt-0.5" />
+          <div className="flex-1 space-y-0.5">
+            <div className="font-bold text-gray-300">配额查询提示</div>
+            <div className="text-[11px] leading-relaxed text-gray-400">
+              {info.message || '当前厂商暂未开放公网配额查询端点，或该 Key 未开通 Coding Plan 专属订阅'}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const fivePct = Math.min(100, Math.max(0, info.fiveHourPercentage || 0));
+    const weekPct = Math.min(100, Math.max(0, info.weeklyPercentage || 0));
+    const fiveRemain = Math.max(0, 100 - fivePct);
+    const weekRemain = Math.max(0, 100 - weekPct);
+
+    function getBarColor(pct: number) {
+      if (pct >= 90) return 'bg-rose-500';
+      if (pct >= 70) return 'bg-amber-400';
+      return 'bg-emerald-400';
+    }
+
+    function getTextColor(pct: number) {
+      if (pct >= 90) return 'text-rose-400';
+      if (pct >= 70) return 'text-amber-300';
+      return 'text-emerald-300';
+    }
+
+    return (
+      <div className="p-3.5 rounded-lg bg-gray-950/80 border border-purple-800/50 space-y-3 font-sans">
+        <div className="flex items-center justify-between border-b border-gray-800 pb-2">
+          <div className="flex items-center gap-1.5">
+            <Sparkles className="w-4 h-4 text-purple-400" />
+            <span className="text-xs font-bold text-purple-200">
+              Code Plan 专属订阅额度看板
+            </span>
+            {info.planLevel && (
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-900/60 text-purple-300 border border-purple-600 font-mono font-bold">
+                {info.planLevel}
+              </span>
+            )}
+          </div>
+          <span className="text-[10px] text-gray-400">双层周期滚动限额已同步</span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* 5小时滚动额度 */}
+          <div className="p-2.5 rounded bg-gray-900/90 border border-gray-800 space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-gray-300 flex items-center gap-1 font-sans">
+                <Clock className="w-3.5 h-3.5 text-cyan-400" />
+                5 小时滚动额度
+              </span>
+              <span className={`font-mono font-bold ${getTextColor(fivePct)}`}>
+                已用 {fivePct.toFixed(1)}% (余 {fiveRemain.toFixed(1)}%)
+              </span>
+            </div>
+
+            <div className="w-full bg-gray-950 h-2 rounded-full overflow-hidden border border-gray-800">
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${getBarColor(fivePct)}`}
+                style={{ width: `${fivePct}%` }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between text-[10px] text-gray-400 font-mono pt-0.5">
+              <span>已用: {fivePct.toFixed(1)}%</span>
+              <span>刷新倒计时: {info.fiveHourResetCountdown || '—'}</span>
+            </div>
+          </div>
+
+          {/* 周额度 */}
+          <div className="p-2.5 rounded bg-gray-900/90 border border-gray-800 space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-gray-300 flex items-center gap-1 font-sans">
+                <Calendar className="w-3.5 h-3.5 text-indigo-400" />
+                每周累计限额
+              </span>
+              <span className={`font-mono font-bold ${getTextColor(weekPct)}`}>
+                已用 {weekPct.toFixed(1)}% (余 {weekRemain.toFixed(1)}%)
+              </span>
+            </div>
+
+            <div className="w-full bg-gray-950 h-2 rounded-full overflow-hidden border border-gray-800">
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${getBarColor(weekPct)}`}
+                style={{ width: `${weekPct}%` }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between text-[10px] text-gray-400 font-mono pt-0.5">
+              <span>已用: {weekPct.toFixed(1)}%</span>
+              <span>重置倒计时: {info.weeklyResetCountdown || '—'}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 注释：渲染检测结果卡片
+  // 时间：2026/11/23
+  // 作者：BitQuant
+  function renderLlmCheckResult(result: CheckLlmResponse) {
+    return (
+      <div className="space-y-2.5">
+        <div
+          className={`p-3 rounded-lg border text-xs flex items-start gap-2.5 ${
+            result.available
+              ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-200'
+              : 'bg-rose-950/40 border-rose-500/50 text-rose-200'
+          }`}
+        >
+          {result.available ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
+          )}
+          <div className="flex-1 space-y-1">
+            <div className="flex items-center justify-between font-bold">
+              <span>
+                {result.available ? '大模型连通正常 (可用)' : '大模型连通异常 / 暂不可用'}
+              </span>
+              {result.responseTimeMs > 0 && (
+                <span className="text-[10px] font-mono text-gray-400">
+                  耗时: {result.responseTimeMs}ms
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-gray-300 font-sans leading-relaxed">
+              {result.message}
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // 注释：渲染当前编辑厂商的输入表单
   function renderEditingProviderForm() {
     const meta = LLM_PROVIDERS.find((p) => p.id === editingProvider) || LLM_PROVIDERS[0];
+    const currentCheckResult = testResultMap[editingProvider];
+    const currentQuotaInfo = quotaResultMap[editingProvider] || currentCheckResult?.codePlanInfo;
+
     return (
       <div className="p-4 rounded-lg bg-gray-900 border border-gray-800 space-y-3">
         <div className="flex items-center justify-between border-b border-gray-800 pb-2">
@@ -509,10 +785,24 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
             placeholder={meta.defaultModel}
             className="w-full bg-gray-950 border border-gray-700 rounded p-2 text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 font-mono text-xs"
           />
+          <p className="text-[10px] text-gray-400 mt-1 font-sans">
+            说明：请填写真实模型名（如 MiniMax-M3、glm-5.3）。若输入带有 [1m] 等客户端上下文窗口标记，系统在请求时会自动智能剥离清洗。
+          </p>
         </div>
 
         <div>
-          <label className="block text-gray-300 mb-1 font-sans text-xs">API 基础地址 (Base URL)</label>
+          <div className="flex items-center justify-between mb-1">
+            <label className="text-gray-300 font-sans text-xs">
+              API 基础地址 (Base URL - 统一走 Anthropic Messages 协议)
+            </label>
+            <button
+              type="button"
+              onClick={() => setLlmFormBaseUrl(meta.defaultBaseUrl)}
+              className="text-[10px] text-purple-400 hover:text-purple-300 underline font-sans"
+            >
+              填入预设地址
+            </button>
+          </div>
           <input
             type="text"
             value={llmFormBaseUrl}
@@ -520,12 +810,51 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
             placeholder={meta.defaultBaseUrl}
             className="w-full bg-gray-950 border border-gray-700 rounded p-2 text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 font-mono text-xs"
           />
+          <p className="text-[10px] text-gray-500 mt-1 font-sans">
+            注：将自动规范化补齐 /v1/messages 端点，如智谱 Coding Plan 端点为 https://open.bigmodel.cn/api/anthropic
+          </p>
         </div>
 
-        <div className="flex justify-end pt-2">
+        {/* 1. 大模型额度与配额监控看板 */}
+        {currentQuotaInfo && renderCodePlanQuotaCard(currentQuotaInfo)}
+
+        {/* 2. 连通性测试返回结果卡片 */}
+        {currentCheckResult && renderLlmCheckResult(currentCheckResult)}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-gray-800">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCheckQuota}
+              disabled={checkingQuota || testingLlm || saving}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-950/70 hover:bg-purple-900 text-purple-200 text-xs font-bold rounded font-sans border border-purple-700/80 hover:border-purple-500 shadow transition-all disabled:opacity-50"
+            >
+              {checkingQuota ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-purple-400" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+              )}
+              {checkingQuota ? '正在查询额度...' : '⚡ 查询当前额度'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCheckLlmHealth}
+              disabled={testingLlm || checkingQuota || saving}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 text-xs font-bold rounded font-sans border border-gray-700 hover:border-gray-600 shadow transition-all disabled:opacity-50"
+            >
+              {testingLlm ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+              ) : (
+                <Activity className="w-3.5 h-3.5 text-cyan-400" />
+              )}
+              {testingLlm ? '正在连通测试...' : '测试模型连通性'}
+            </button>
+          </div>
+
           <button
             onClick={handleSaveCurrentLlmConfig}
-            disabled={saving}
+            disabled={saving || testingLlm || checkingQuota}
             className="flex items-center gap-1.5 px-4 py-1.5 bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold rounded font-sans shadow"
           >
             <Save className="w-3.5 h-3.5" />
@@ -550,6 +879,8 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
             {LLM_PROVIDERS.map((p) => {
               const isEditing = editingProvider === p.id;
               const conf = providerConfigMap[p.id];
+              const testRes = testResultMap[p.id];
+
               return (
                 <button
                   key={p.id}
@@ -562,7 +893,19 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
                 >
                   <Edit2 className="w-3 h-3" />
                   <span>{p.name}</span>
-                  {conf?.hasKey && <span className="w-1.5 h-1.5 rounded-full bg-green-400" />}
+                  {testRes ? (
+                    testRes.available ? (
+                      testRes.isCodePlan ? (
+                        <span className="w-2 h-2 rounded-full bg-purple-400 ring-2 ring-purple-500/40" title="Code Plan 可用" />
+                      ) : (
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-emerald-500/40" title="握手正常可用" />
+                      )
+                    ) : (
+                      <span className="w-2 h-2 rounded-full bg-rose-400 ring-2 ring-rose-500/40" title="连通异常不可用" />
+                    )
+                  ) : conf?.hasKey ? (
+                    <span className="w-1.5 h-1.5 rounded-full bg-green-400" title="已配置 API Key" />
+                  ) : null}
                 </button>
               );
             })}
