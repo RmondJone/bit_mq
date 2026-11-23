@@ -54,11 +54,20 @@ public class TradeOrder implements Serializable {
     @Schema(description = "手续费 USDT")
     private BigDecimal fee;
 
+    @Schema(description = "累计结算资金费用 USDT")
+    private BigDecimal fundingFee;
+
     @Schema(description = "平仓实现盈亏 USDT")
     private BigDecimal realizedPnl;
 
     @Schema(description = "平仓实现收益率")
     private BigDecimal realizedPnlPct;
+
+    @Schema(description = "平仓净实现盈亏 USDT (扣除手续费与资金费)")
+    private BigDecimal netRealizedPnl;
+
+    @Schema(description = "平仓净实现收益率")
+    private BigDecimal netRealizedPnlPct;
 
     @Schema(description = "触发平仓原因")
     private String triggerReason;

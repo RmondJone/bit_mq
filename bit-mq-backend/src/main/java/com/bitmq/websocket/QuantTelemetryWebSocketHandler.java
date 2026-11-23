@@ -13,6 +13,7 @@ import com.bitmq.mapper.LlmDecisionLogMapper;
 import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.service.MarketDataService;
+import com.bitmq.strategy.calculator.PositionPnLCalculator;
 import com.bitmq.strategy.engine.QuantStrategyEngine;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -39,6 +40,7 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
     private final MarketDataService marketDataService;
     private final ExchangeGatewayFactory gatewayFactory;
     private final LlmDecisionLogMapper decisionLogMapper;
+    private final PositionPnLCalculator pnlCalculator;
     private final ObjectMapper objectMapper;
 
     private final Set<WebSocketSession> sessions = ConcurrentHashMap.newKeySet();
@@ -98,16 +100,14 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
                 BigDecimal currentPrice = marketDataService.getCurrentPrice(currentSymbol);
                 pos.setMarkPrice(currentPrice);
 
-                BigDecimal pnl;
-                if ("LONG".equalsIgnoreCase(pos.getSide())) {
-                    pnl = currentPrice.subtract(pos.getEntryPrice()).multiply(pos.getQuantity());
-                } else {
-                    pnl = pos.getEntryPrice().subtract(currentPrice).multiply(pos.getQuantity());
-                }
-                pos.setUnrealizedPnl(pnl.setScale(4, RoundingMode.HALF_UP));
-                if (pos.getMarginAmount() != null && pos.getMarginAmount().compareTo(BigDecimal.ZERO) > 0) {
-                    pos.setUnrealizedPnlPct(pnl.divide(pos.getMarginAmount(), 4, RoundingMode.HALF_UP));
-                }
+                MarketSnapshot snapshot = marketDataService.getSnapshot(currentSymbol);
+                BigDecimal fundingRate = (snapshot != null && snapshot.getFundingRate() != null) ? snapshot.getFundingRate() : BigDecimal.ZERO;
+                PositionPnLCalculator.EvaluationResult eval = pnlCalculator.evaluatePosition(pos, currentPrice, fundingRate);
+
+                pos.setUnrealizedPnl(eval.getGrossPnl());
+                pos.setUnrealizedPnlPct(eval.getGrossPnlPct());
+                pos.setNetUnrealizedPnl(eval.getNetPnl());
+                pos.setNetUnrealizedPnlPct(eval.getNetPnlPct());
 
                 posDto = LivePositionResponseDto.builder()
                         .id(pos.getId())
@@ -118,10 +118,15 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
                         .markPrice(pos.getMarkPrice())
                         .quantity(pos.getQuantity())
                         .marginAmount(pos.getMarginAmount())
+                        .openFee(eval.getOpenFee())
+                        .estimatedCloseFee(eval.getEstimatedCloseFee())
+                        .accumulatedFundingFee(eval.getAccumulatedFundingFee())
                         .leverage(pos.getLeverage())
                         .liquidationPrice(pos.getLiquidationPrice())
-                        .unrealizedPnl(pos.getUnrealizedPnl())
-                        .unrealizedPnlPct(pos.getUnrealizedPnlPct())
+                        .unrealizedPnl(eval.getGrossPnl())
+                        .unrealizedPnlPct(eval.getGrossPnlPct())
+                        .netUnrealizedPnl(eval.getNetPnl())
+                        .netUnrealizedPnlPct(eval.getNetPnlPct())
                         .peakPnlPct(pos.getPeakPnlPct())
                         .highestLadderTier(pos.getHighestLadderTier())
                         .retraceCount(pos.getRetraceCount())

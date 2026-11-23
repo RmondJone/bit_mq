@@ -42,6 +42,15 @@ public class TradingPosition implements Serializable {
     @Schema(description = "占用保证金 USDT")
     private BigDecimal marginAmount;
 
+    @Schema(description = "开仓手续费 USDT")
+    private BigDecimal openFee;
+
+    @Schema(description = "累计资金费用 USDT (正数表示支出扣款，负数表示收入补贴)")
+    private BigDecimal accumulatedFundingFee;
+
+    @Schema(description = "最近一次资金费结算时间")
+    private LocalDateTime lastFundingTime;
+
     @Schema(description = "杠杆倍数")
     private Integer leverage;
 
@@ -53,6 +62,12 @@ public class TradingPosition implements Serializable {
 
     @Schema(description = "未实现收益率 (如 0.1500 代表 15.0%)")
     private BigDecimal unrealizedPnlPct;
+
+    @Schema(description = "净未实现盈亏 USDT (扣除双边手续费与资金费)")
+    private BigDecimal netUnrealizedPnl;
+
+    @Schema(description = "净未实现收益率 (扣费净值，用于严格止盈止损)")
+    private BigDecimal netUnrealizedPnlPct;
 
     @Schema(description = "历史最高未实现收益率")
     private BigDecimal peakPnlPct;

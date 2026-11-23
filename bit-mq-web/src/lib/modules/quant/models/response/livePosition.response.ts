@@ -11,6 +11,11 @@ export interface LivePositionResponse {
   liquidationPrice?: number;
   unrealizedPnl: number;
   unrealizedPnlPct: number;
+  openFee?: number;
+  estimatedCloseFee?: number;
+  accumulatedFundingFee?: number;
+  netUnrealizedPnl?: number;
+  netUnrealizedPnlPct?: number;
   peakPnlPct: number;
   highestLadderTier: number;
   retraceCount: number;

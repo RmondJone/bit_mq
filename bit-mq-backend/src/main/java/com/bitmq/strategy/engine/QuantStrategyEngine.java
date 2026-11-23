@@ -14,7 +14,9 @@ import com.bitmq.exchange.model.ExchangePositionInfo;
 import com.bitmq.mapper.StrategyConfigMapper;
 import com.bitmq.mapper.TradeOrderMapper;
 import com.bitmq.mapper.TradingPositionMapper;
+import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.service.MarketDataService;
+import com.bitmq.strategy.calculator.PositionPnLCalculator;
 import com.bitmq.strategy.risk.BlackSwanRiskGuard;
 import com.bitmq.strategy.rule.HardStopLossRule;
 import com.bitmq.strategy.rule.LadderRetraceProfitRule;
@@ -48,6 +50,7 @@ public class QuantStrategyEngine {
     private final BlackSwanRiskGuard riskGuard;
     private final CandidateCoinScanner coinScanner;
     private final QuantBrainService quantBrainService;
+    private final PositionPnLCalculator pnlCalculator;
 
     private final AtomicReference<StrategyState> currentState = new AtomicReference<>(StrategyState.IDLE);
 
@@ -125,35 +128,48 @@ public class QuantStrategyEngine {
         BigDecimal currentPrice = marketDataService.getCurrentPrice(symbol);
         position.setMarkPrice(currentPrice);
 
-        // 计算未实现盈亏与收益率 (ROE)
-        BigDecimal pnl;
-        if ("LONG".equalsIgnoreCase(position.getSide())) {
-            pnl = currentPrice.subtract(position.getEntryPrice()).multiply(position.getQuantity());
-        } else {
-            pnl = position.getEntryPrice().subtract(currentPrice).multiply(position.getQuantity());
-        }
-        position.setUnrealizedPnl(pnl.setScale(4, RoundingMode.HALF_UP));
+        // 获取当前币种资金费率
+        MarketSnapshot snapshot = marketDataService.getSnapshot(symbol);
+        BigDecimal fundingRate = (snapshot != null && snapshot.getFundingRate() != null) ? snapshot.getFundingRate() : BigDecimal.ZERO;
 
-        BigDecimal currentRoi = BigDecimal.ZERO;
-        if (position.getMarginAmount() != null && position.getMarginAmount().compareTo(BigDecimal.ZERO) > 0) {
-            currentRoi = pnl.divide(position.getMarginAmount(), 4, RoundingMode.HALF_UP);
-            position.setUnrealizedPnlPct(currentRoi);
+        // 资金费率 8 小时周期性结算检查
+        LocalDateTime now = LocalDateTime.now();
+        if (position.getLastFundingTime() == null) {
+            position.setLastFundingTime(position.getOpenTime() != null ? position.getOpenTime() : now);
+        } else if (position.getLastFundingTime().plusHours(8).isBefore(now)) {
+            BigDecimal singleFundingFee = pnlCalculator.calculateSingleFundingSettlement(
+                    position.getSide(), currentPrice, position.getQuantity(), fundingRate
+            );
+            BigDecimal currentAccumulated = position.getAccumulatedFundingFee() != null ? position.getAccumulatedFundingFee() : BigDecimal.ZERO;
+            position.setAccumulatedFundingFee(currentAccumulated.add(singleFundingFee));
+            position.setLastFundingTime(now);
+            log.info("【资金费率周期结算】交易对: {}, 费率: {}%, 本次结算金额: {} USDT, 累计资金费: {} USDT",
+                    symbol, fundingRate.multiply(BigDecimal.valueOf(100)), singleFundingFee, position.getAccumulatedFundingFee());
         }
 
-        if (position.getPeakPnlPct() == null || currentRoi.compareTo(position.getPeakPnlPct()) > 0) {
-            position.setPeakPnlPct(currentRoi);
+        // 计算毛利、预估平仓手续费、累计资金费及真实净收益率
+        PositionPnLCalculator.EvaluationResult evalResult = pnlCalculator.evaluatePosition(position, currentPrice, fundingRate);
+        position.setUnrealizedPnl(evalResult.getGrossPnl());
+        position.setUnrealizedPnlPct(evalResult.getGrossPnlPct());
+        position.setNetUnrealizedPnl(evalResult.getNetPnl());
+        position.setNetUnrealizedPnlPct(evalResult.getNetPnlPct());
+
+        BigDecimal currentNetRoi = evalResult.getNetPnlPct();
+
+        if (position.getPeakPnlPct() == null || currentNetRoi.compareTo(position.getPeakPnlPct()) > 0) {
+            position.setPeakPnlPct(currentNetRoi);
         }
 
-        // 2. 检查严格硬止损 (-10% 立即平仓)
-        if (hardStopLossRule.shouldStopLoss(position, currentRoi)) {
+        // 2. 检查严格硬止损 (基于扣费后的净收益率: -10% 净值立即平仓)
+        if (hardStopLossRule.shouldStopLoss(position, currentNetRoi)) {
             closePosition(position, "STOP_LOSS_10PCT");
             coinScanner.putCooldown(symbol, 15 * 60 * 1000L); // 冷却15分钟
             currentState.set(StrategyState.SCANNING);
             return;
         }
 
-        // 3. 检查阶梯移动止盈 (10%/20%/30%... 连续2次回落即刻止盈)
-        LadderRetraceProfitRule.EvaluationResult ladderResult = ladderRule.evaluate(position, currentRoi);
+        // 3. 检查阶梯移动止盈 (基于净收益率 10%/20%/30%... 连续2次回落即刻止盈)
+        LadderRetraceProfitRule.EvaluationResult ladderResult = ladderRule.evaluate(position, currentNetRoi);
         position.setHighestLadderTier(ladderResult.newTier);
         position.setRetraceCount(ladderResult.newRetraceCount);
 
@@ -227,18 +243,33 @@ public class QuantStrategyEngine {
 
         ExchangeOrderResult result = gateway.placeOrder(param);
         if (result.isSuccess()) {
+            BigDecimal entryPrice = result.getAvgPrice() != null ? result.getAvgPrice() : price;
+            BigDecimal openFee = (result.getFee() != null && result.getFee().compareTo(BigDecimal.ZERO) > 0)
+                    ? result.getFee()
+                    : pnlCalculator.calculateTakerFee(entryPrice, quantity);
+
             TradingPosition newPos = new TradingPosition();
             newPos.setExchangeType(gateway.getExchangeType());
             newPos.setSymbol(symbol);
             newPos.setSide(posSide);
-            newPos.setEntryPrice(result.getAvgPrice() != null ? result.getAvgPrice() : price);
+            newPos.setEntryPrice(entryPrice);
             newPos.setMarkPrice(price);
             newPos.setQuantity(quantity);
             newPos.setMarginAmount(marginToUse);
+            newPos.setOpenFee(openFee);
+            newPos.setAccumulatedFundingFee(BigDecimal.ZERO);
+            newPos.setLastFundingTime(LocalDateTime.now());
             newPos.setLeverage(leverage);
             newPos.setLiquidationPrice(calculateLiqPrice(newPos.getEntryPrice(), posSide, leverage));
             newPos.setUnrealizedPnl(BigDecimal.ZERO);
             newPos.setUnrealizedPnlPct(BigDecimal.ZERO);
+
+            // 开仓初始净盈亏: 扣除开仓手续费与预估平仓手续费
+            BigDecimal estCloseFee = pnlCalculator.calculateTakerFee(entryPrice, quantity);
+            BigDecimal initialNetPnl = openFee.add(estCloseFee).negate();
+            newPos.setNetUnrealizedPnl(initialNetPnl);
+            newPos.setNetUnrealizedPnlPct(initialNetPnl.divide(marginToUse, 4, RoundingMode.HALF_UP));
+
             newPos.setPeakPnlPct(BigDecimal.ZERO);
             newPos.setHighestLadderTier(BigDecimal.ZERO);
             newPos.setRetraceCount(0);
@@ -258,7 +289,12 @@ public class QuantStrategyEngine {
             orderRecord.setOrderType("MARKET");
             orderRecord.setPrice(newPos.getEntryPrice());
             orderRecord.setQuantity(quantity);
-            orderRecord.setFee(result.getFee() != null ? result.getFee() : BigDecimal.ZERO);
+            orderRecord.setFee(openFee);
+            orderRecord.setFundingFee(BigDecimal.ZERO);
+            orderRecord.setRealizedPnl(BigDecimal.ZERO);
+            orderRecord.setRealizedPnlPct(BigDecimal.ZERO);
+            orderRecord.setNetRealizedPnl(openFee.negate());
+            orderRecord.setNetRealizedPnlPct(openFee.negate().divide(marginToUse, 4, RoundingMode.HALF_UP));
             orderRecord.setTriggerReason("AI_DECISION_" + decision.getConfidence());
             orderRecord.setStatus("FILLED");
             orderRecord.setIsPaper(config.getIsPaperMode());
@@ -266,8 +302,8 @@ public class QuantStrategyEngine {
             tradeOrderMapper.insert(orderRecord);
 
             currentState.set(StrategyState.MONITORING_NORMAL);
-            log.info("【开仓成功】交易对: {}, 方向: {}, 开仓价: {}, 数量: {}, 杠杆: {}x",
-                    symbol, posSide, newPos.getEntryPrice(), quantity, leverage);
+            log.info("【开仓成功】交易对: {}, 方向: {}, 开仓价: {}, 数量: {}, 杠杆: {}x, 开仓手续费: {} USDT",
+                    symbol, posSide, newPos.getEntryPrice(), quantity, leverage, openFee);
         } else {
             log.warn("开仓下单未成功: {}", result.getErrorMessage());
             currentState.set(StrategyState.SCANNING);
@@ -296,6 +332,23 @@ public class QuantStrategyEngine {
         position.setCloseTime(LocalDateTime.now());
         tradingPositionMapper.updateById(position);
 
+        BigDecimal closePrice = result.getAvgPrice() != null ? result.getAvgPrice() : position.getMarkPrice();
+        BigDecimal actualCloseFee = (result.getFee() != null && result.getFee().compareTo(BigDecimal.ZERO) > 0)
+                ? result.getFee()
+                : pnlCalculator.calculateTakerFee(closePrice, position.getQuantity());
+
+        BigDecimal openFee = position.getOpenFee() != null ? position.getOpenFee() : BigDecimal.ZERO;
+        BigDecimal totalFee = openFee.add(actualCloseFee);
+        BigDecimal accumulatedFunding = position.getAccumulatedFundingFee() != null ? position.getAccumulatedFundingFee() : BigDecimal.ZERO;
+
+        BigDecimal grossRealizedPnl = result.getRealizedPnl() != null ? result.getRealizedPnl() : position.getUnrealizedPnl();
+        BigDecimal grossRealizedPnlPct = position.getUnrealizedPnlPct() != null ? position.getUnrealizedPnlPct() : BigDecimal.ZERO;
+
+        BigDecimal netRealizedPnl = grossRealizedPnl.subtract(totalFee).subtract(accumulatedFunding).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal netRealizedPnlPct = (position.getMarginAmount() != null && position.getMarginAmount().compareTo(BigDecimal.ZERO) > 0)
+                ? netRealizedPnl.divide(position.getMarginAmount(), 4, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO;
+
         TradeOrder orderRecord = new TradeOrder();
         orderRecord.setExchangeType(exchangeType);
         orderRecord.setSymbol(position.getSymbol());
@@ -305,20 +358,24 @@ public class QuantStrategyEngine {
         orderRecord.setPositionSide(position.getSide());
         orderRecord.setAction("CLOSE");
         orderRecord.setOrderType("MARKET");
-        orderRecord.setPrice(result.getAvgPrice() != null ? result.getAvgPrice() : position.getMarkPrice());
+        orderRecord.setPrice(closePrice);
         orderRecord.setQuantity(position.getQuantity());
-        orderRecord.setFee(result.getFee() != null ? result.getFee() : BigDecimal.ZERO);
-        orderRecord.setRealizedPnl(result.getRealizedPnl() != null ? result.getRealizedPnl() : position.getUnrealizedPnl());
-        orderRecord.setRealizedPnlPct(position.getUnrealizedPnlPct());
+        orderRecord.setFee(totalFee);
+        orderRecord.setFundingFee(accumulatedFunding);
+        orderRecord.setRealizedPnl(grossRealizedPnl);
+        orderRecord.setRealizedPnlPct(grossRealizedPnlPct);
+        orderRecord.setNetRealizedPnl(netRealizedPnl);
+        orderRecord.setNetRealizedPnlPct(netRealizedPnlPct);
         orderRecord.setTriggerReason(reason);
         orderRecord.setStatus("FILLED");
         orderRecord.setIsPaper("PAPER".equalsIgnoreCase(exchangeType) ? 1 : 0);
         orderRecord.setCreateTime(LocalDateTime.now());
         tradeOrderMapper.insert(orderRecord);
 
-        log.info("【平仓成功】交易对: {}, 平仓原因: {}, 实现盈亏: {} USDT, 收益率: {}%",
-                position.getSymbol(), reason, orderRecord.getRealizedPnl(),
-                orderRecord.getRealizedPnlPct().multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP));
+        log.info("【平仓成功】交易对: {}, 原因: {}, 毛盈亏: {} USDT, 净盈亏: {} USDT, 净收益率: {}% (双边手续费: {} USDT, 累计资金费: {} USDT)",
+                position.getSymbol(), reason, grossRealizedPnl, netRealizedPnl,
+                netRealizedPnlPct.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP),
+                totalFee, accumulatedFunding);
     }
 
     private BigDecimal calculateLiqPrice(BigDecimal entryPrice, String side, int leverage) {

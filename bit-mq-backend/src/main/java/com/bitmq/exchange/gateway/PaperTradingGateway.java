@@ -162,21 +162,23 @@ public class PaperTradingGateway implements ExchangeGateway {
                 return ExchangeOrderResult.builder().success(false).errorMessage("无此币种持仓，无法平仓").build();
             }
 
-            BigDecimal pnl;
+            BigDecimal grossPnl;
             if ("LONG".equalsIgnoreCase(existing.getSide())) {
-                pnl = executedPrice.subtract(existing.getEntryPrice()).multiply(existing.getQuantity());
+                grossPnl = executedPrice.subtract(existing.getEntryPrice()).multiply(existing.getQuantity());
             } else {
-                pnl = existing.getEntryPrice().subtract(executedPrice).multiply(existing.getQuantity());
+                grossPnl = existing.getEntryPrice().subtract(executedPrice).multiply(existing.getQuantity());
             }
-            pnl = pnl.subtract(fee).setScale(4, RoundingMode.HALF_UP);
+            grossPnl = grossPnl.setScale(4, RoundingMode.HALF_UP);
+            BigDecimal netPnl = grossPnl.subtract(fee).setScale(4, RoundingMode.HALF_UP);
 
             // 归还保证金并结算盈亏
-            acc.setAvailableBalanceUsdt(acc.getAvailableBalanceUsdt().add(existing.getMarginAmount()).add(pnl));
-            acc.setBalanceUsdt(acc.getBalanceUsdt().add(pnl));
+            acc.setAvailableBalanceUsdt(acc.getAvailableBalanceUsdt().add(existing.getMarginAmount()).add(netPnl));
+            acc.setBalanceUsdt(acc.getBalanceUsdt().add(netPnl));
             exchangeAccountMapper.updateById(acc);
 
             virtualPositions.remove(symbol);
-            log.info("模拟仓成功平仓: symbol={}, exitPrice={}, realizedPnl={}", symbol, executedPrice, pnl);
+            log.info("模拟仓成功平仓: symbol={}, exitPrice={}, grossPnl={}, closeFee={}, netPnl={}",
+                    symbol, executedPrice, grossPnl, fee, netPnl);
 
             return ExchangeOrderResult.builder()
                     .orderId(orderId)
@@ -186,7 +188,8 @@ public class PaperTradingGateway implements ExchangeGateway {
                     .executedQty(executedQty)
                     .cumQuote(cumQuote)
                     .fee(fee)
-                    .realizedPnl(pnl)
+                    .realizedPnl(grossPnl)
+                    .netRealizedPnl(netPnl)
                     .status("FILLED")
                     .success(true)
                     .build();

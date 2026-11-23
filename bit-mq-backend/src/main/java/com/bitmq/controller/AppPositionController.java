@@ -6,7 +6,9 @@ import com.bitmq.domain.dto.ClosePositionParamDto;
 import com.bitmq.domain.dto.LivePositionResponseDto;
 import com.bitmq.domain.entity.TradingPosition;
 import com.bitmq.mapper.TradingPositionMapper;
+import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.service.MarketDataService;
+import com.bitmq.strategy.calculator.PositionPnLCalculator;
 import com.bitmq.strategy.engine.QuantStrategyEngine;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -30,6 +32,7 @@ public class AppPositionController {
     private final TradingPositionMapper tradingPositionMapper;
     private final MarketDataService marketDataService;
     private final QuantStrategyEngine strategyEngine;
+    private final PositionPnLCalculator pnlCalculator;
 
     @Operation(summary = "获取当前实时活动持仓快照")
     @GetMapping("/current")
@@ -45,17 +48,14 @@ public class AppPositionController {
         BigDecimal currentPrice = marketDataService.getCurrentPrice(pos.getSymbol());
         pos.setMarkPrice(currentPrice);
 
-        BigDecimal pnl;
-        if ("LONG".equalsIgnoreCase(pos.getSide())) {
-            pnl = currentPrice.subtract(pos.getEntryPrice()).multiply(pos.getQuantity());
-        } else {
-            pnl = pos.getEntryPrice().subtract(currentPrice).multiply(pos.getQuantity());
-        }
-        pos.setUnrealizedPnl(pnl.setScale(4, RoundingMode.HALF_UP));
+        MarketSnapshot snapshot = marketDataService.getSnapshot(pos.getSymbol());
+        BigDecimal fundingRate = (snapshot != null && snapshot.getFundingRate() != null) ? snapshot.getFundingRate() : BigDecimal.ZERO;
+        PositionPnLCalculator.EvaluationResult eval = pnlCalculator.evaluatePosition(pos, currentPrice, fundingRate);
 
-        if (pos.getMarginAmount() != null && pos.getMarginAmount().compareTo(BigDecimal.ZERO) > 0) {
-            pos.setUnrealizedPnlPct(pnl.divide(pos.getMarginAmount(), 4, RoundingMode.HALF_UP));
-        }
+        pos.setUnrealizedPnl(eval.getGrossPnl());
+        pos.setUnrealizedPnlPct(eval.getGrossPnlPct());
+        pos.setNetUnrealizedPnl(eval.getNetPnl());
+        pos.setNetUnrealizedPnlPct(eval.getNetPnlPct());
 
         LivePositionResponseDto dto = LivePositionResponseDto.builder()
                 .id(pos.getId())
@@ -66,10 +66,15 @@ public class AppPositionController {
                 .markPrice(pos.getMarkPrice())
                 .quantity(pos.getQuantity())
                 .marginAmount(pos.getMarginAmount())
+                .openFee(eval.getOpenFee())
+                .estimatedCloseFee(eval.getEstimatedCloseFee())
+                .accumulatedFundingFee(eval.getAccumulatedFundingFee())
                 .leverage(pos.getLeverage())
                 .liquidationPrice(pos.getLiquidationPrice())
-                .unrealizedPnl(pos.getUnrealizedPnl())
-                .unrealizedPnlPct(pos.getUnrealizedPnlPct())
+                .unrealizedPnl(eval.getGrossPnl())
+                .unrealizedPnlPct(eval.getGrossPnlPct())
+                .netUnrealizedPnl(eval.getNetPnl())
+                .netUnrealizedPnlPct(eval.getNetPnlPct())
                 .peakPnlPct(pos.getPeakPnlPct())
                 .highestLadderTier(pos.getHighestLadderTier())
                 .retraceCount(pos.getRetraceCount())

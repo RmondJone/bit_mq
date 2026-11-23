@@ -1,6 +1,7 @@
 package com.bitmq.strategy;
 
 import com.bitmq.domain.entity.TradingPosition;
+import com.bitmq.strategy.calculator.PositionPnLCalculator;
 import com.bitmq.strategy.rule.LadderRetraceProfitRule;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -80,5 +81,33 @@ public class LadderRetraceProfitRuleTest {
         LadderRetraceProfitRule.EvaluationResult res5 = ladderRule.evaluate(position, new BigDecimal("0.1900"));
         Assertions.assertTrue(res5.shouldClose);
         Assertions.assertEquals("LADDER_TAKE_PROFIT_20PCT", res5.triggerReason);
+    }
+
+    @Test
+    @DisplayName("测试结合PositionPnLCalculator：毛利10.2%但净利因手续费仅9.6%时，阻止虚假阶梯锁定")
+    public void testNetRoiPreventsFalseLadderLock() {
+        PositionPnLCalculator calculator = new PositionPnLCalculator();
+        position.setSide("LONG");
+        position.setEntryPrice(new BigDecimal("50000.00"));
+        position.setQuantity(new BigDecimal("0.1000"));
+        position.setMarginAmount(new BigDecimal("1000.00"));
+        position.setOpenFee(new BigDecimal("2.5000"));
+        position.setAccumulatedFundingFee(new BigDecimal("1.0000"));
+
+        // 现价 51020 (毛利: 102 USDT, 毛收益率: 10.2%)
+        BigDecimal currentPrice = new BigDecimal("51020.00");
+        PositionPnLCalculator.EvaluationResult eval = calculator.evaluatePosition(position, currentPrice, BigDecimal.ZERO);
+
+        // 如果按毛收益率评估，会错误判定晋升为 10% 阶梯档位
+        LadderRetraceProfitRule.EvaluationResult grossEval = ladderRule.evaluate(position, eval.getGrossPnlPct());
+        Assertions.assertEquals(new BigDecimal("0.10"), grossEval.newTier);
+
+        // 但真实净利润为 102 - 2.5 - 2.551 - 1.0 = 95.949 USDT (净收益率 9.59%)
+        Assertions.assertTrue(eval.getNetPnlPct().compareTo(new BigDecimal("0.1000")) < 0);
+
+        // 按真实净收益率评估，不应虚假锁盈，保护真实利润
+        LadderRetraceProfitRule.EvaluationResult netEval = ladderRule.evaluate(position, eval.getNetPnlPct());
+        Assertions.assertEquals(BigDecimal.ZERO, netEval.newTier);
+        Assertions.assertFalse(netEval.shouldClose);
     }
 }

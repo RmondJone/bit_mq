@@ -39,6 +39,12 @@ public class ExchangeOrderResult {
     @Schema(description = "平仓产生的已实现盈亏 (USDT)")
     private BigDecimal realizedPnl;
 
+    @Schema(description = "累计结算资金费用 (USDT)")
+    private BigDecimal fundingFee;
+
+    @Schema(description = "净实现盈亏 (USDT)")
+    private BigDecimal netRealizedPnl;
+
     @Schema(description = "订单状态: FILLED, PARTIALLY_FILLED, CANCELLED, REJECTED")
     private String status;
 
