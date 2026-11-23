@@ -140,6 +140,11 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
                         .retraceCount(pos.getRetraceCount())
                         .status(pos.getStatus())
                         .openTime(pos.getOpenTime())
+                        .openReason(pos.getOpenReason())
+                        .llmProvider(pos.getLlmProvider())
+                        .confidence(pos.getConfidence())
+                        .marketRegime(pos.getMarketRegime())
+                        .riskWarning(pos.getRiskWarning())
                         .build();
             }
 

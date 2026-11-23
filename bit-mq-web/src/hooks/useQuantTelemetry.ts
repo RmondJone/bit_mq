@@ -99,22 +99,38 @@ export function useQuantTelemetry() {
           try {
             const msg = JSON.parse(event.data);
             if (msg.type === 'TELEMETRY_TICK') {
-              setData((prev) => ({
-                ...prev,
-                status: msg.status || prev.status,
-                position: msg.position || null,
-                currentPrice: msg.marketSnapshot?.currentPrice || prev.currentPrice,
-                latestLlmDecision: msg.latestLlmDecision || prev.latestLlmDecision,
-                llmConfidence: msg.llmConfidence || prev.llmConfidence,
-                latestLlmReasoning: msg.latestLlmReasoning || prev.latestLlmReasoning,
-                latestLlmProvider: msg.latestLlmProvider || prev.latestLlmProvider,
-                latestLlmModelName: msg.latestLlmModelName || prev.latestLlmModelName,
-                latestLlmSymbol: msg.latestLlmSymbol || prev.latestLlmSymbol,
-                latestLlmPassed: msg.latestLlmPassed ?? prev.latestLlmPassed,
-                latestLlmRiskWarning: msg.latestLlmRiskWarning || prev.latestLlmRiskWarning,
-                latestLlmTime: msg.latestLlmTime || prev.latestLlmTime,
-                isConnected: true,
-              }));
+              setData((prev) => {
+                const incomingPos = msg.position;
+                let mergedPosition: LivePositionResponse | null = null;
+                if (incomingPos) {
+                  const isSamePos = prev.position && prev.position.id === incomingPos.id;
+                  mergedPosition = {
+                    ...incomingPos,
+                    openReason: incomingPos.openReason || (isSamePos ? prev.position?.openReason : undefined),
+                    llmProvider: incomingPos.llmProvider || (isSamePos ? prev.position?.llmProvider : undefined),
+                    confidence: incomingPos.confidence ?? (isSamePos ? prev.position?.confidence : undefined),
+                    marketRegime: incomingPos.marketRegime || (isSamePos ? prev.position?.marketRegime : undefined),
+                    riskWarning: incomingPos.riskWarning || (isSamePos ? prev.position?.riskWarning : undefined),
+                  };
+                }
+
+                return {
+                  ...prev,
+                  status: msg.status || prev.status,
+                  position: mergedPosition,
+                  currentPrice: msg.marketSnapshot?.currentPrice || prev.currentPrice,
+                  latestLlmDecision: msg.latestLlmDecision || prev.latestLlmDecision,
+                  llmConfidence: msg.llmConfidence || prev.llmConfidence,
+                  latestLlmReasoning: msg.latestLlmReasoning || prev.latestLlmReasoning,
+                  latestLlmProvider: msg.latestLlmProvider || prev.latestLlmProvider,
+                  latestLlmModelName: msg.latestLlmModelName || prev.latestLlmModelName,
+                  latestLlmSymbol: msg.latestLlmSymbol || prev.latestLlmSymbol,
+                  latestLlmPassed: msg.latestLlmPassed ?? prev.latestLlmPassed,
+                  latestLlmRiskWarning: msg.latestLlmRiskWarning || prev.latestLlmRiskWarning,
+                  latestLlmTime: msg.latestLlmTime || prev.latestLlmTime,
+                  isConnected: true,
+                };
+              });
             }
           } catch (e) {
             console.error('WebSocket 消息解析异常:', e);
