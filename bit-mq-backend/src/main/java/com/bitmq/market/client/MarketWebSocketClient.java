@@ -21,6 +21,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -150,7 +151,32 @@ public class MarketWebSocketClient {
                                 if (!instId.isEmpty() && !lastPrice.isEmpty()) {
                                     String symbol = fromOkxInstId(instId);
                                     BigDecimal price = new BigDecimal(lastPrice);
-                                    marketDataService.updatePrice(symbol, price);
+
+                                    BigDecimal change24h = null;
+                                    String open24hStr = item.path("open24h").asText();
+                                    if (!open24hStr.isEmpty()) {
+                                        BigDecimal open24h = new BigDecimal(open24hStr);
+                                        if (open24h.compareTo(BigDecimal.ZERO) > 0) {
+                                            change24h = price.subtract(open24h).divide(open24h, 6, RoundingMode.HALF_UP);
+                                        }
+                                    }
+                                    BigDecimal volume24h = null;
+                                    String vol24hStr = item.path("vol24h").asText();
+                                    if (!vol24hStr.isEmpty()) {
+                                        volume24h = new BigDecimal(vol24hStr);
+                                    }
+                                    BigDecimal bid1 = null;
+                                    String bidPxStr = item.path("bidPx").asText();
+                                    if (!bidPxStr.isEmpty()) {
+                                        bid1 = new BigDecimal(bidPxStr);
+                                    }
+                                    BigDecimal ask1 = null;
+                                    String askPxStr = item.path("askPx").asText();
+                                    if (!askPxStr.isEmpty()) {
+                                        ask1 = new BigDecimal(askPxStr);
+                                    }
+
+                                    marketDataService.updateTicker(symbol, price, change24h, volume24h, bid1, ask1);
                                 }
                             }
                         }
@@ -235,12 +261,36 @@ public class MarketWebSocketClient {
                         String lastPrice = item.path("last").asText();
                         if (!lastPrice.isEmpty()) {
                             BigDecimal price = new BigDecimal(lastPrice);
-                            if (isInitialSync) {
-                                marketDataService.resetSymbolWithRealPrice(symbol, price);
-                            } else {
-                                marketDataService.updatePrice(symbol, price);
+                            BigDecimal change24h = null;
+                            String open24hStr = item.path("open24h").asText();
+                            if (!open24hStr.isEmpty()) {
+                                BigDecimal open24h = new BigDecimal(open24hStr);
+                                if (open24h.compareTo(BigDecimal.ZERO) > 0) {
+                                    change24h = price.subtract(open24h).divide(open24h, 6, RoundingMode.HALF_UP);
+                                }
                             }
-                            log.info("OKX REST 同步最新价格成功: symbol={}, price={}", symbol, price);
+                            BigDecimal volume24h = null;
+                            String vol24hStr = item.path("vol24h").asText();
+                            if (!vol24hStr.isEmpty()) {
+                                volume24h = new BigDecimal(vol24hStr);
+                            }
+                            BigDecimal bid1 = null;
+                            String bidPxStr = item.path("bidPx").asText();
+                            if (!bidPxStr.isEmpty()) {
+                                bid1 = new BigDecimal(bidPxStr);
+                            }
+                            BigDecimal ask1 = null;
+                            String askPxStr = item.path("askPx").asText();
+                            if (!askPxStr.isEmpty()) {
+                                ask1 = new BigDecimal(askPxStr);
+                            }
+
+                            if (isInitialSync) {
+                                marketDataService.resetSymbolWithRealTicker(symbol, price, change24h, volume24h, bid1, ask1);
+                            } else {
+                                marketDataService.updateTicker(symbol, price, change24h, volume24h, bid1, ask1);
+                            }
+                            log.info("OKX REST 同步最新行情成功: symbol={}, price={}, change24h={}, volume24h={}", symbol, price, change24h, volume24h);
                         }
                     }
                 }

@@ -40,6 +40,10 @@ public class MarketDataService {
     private final Map<String, BigDecimal> markPrices = new ConcurrentHashMap<>();
     private final Map<String, List<KlineBar>> klineHistory = new ConcurrentHashMap<>();
     private final List<MarketSymbolResponseDto> cachedSymbols = new CopyOnWriteArrayList<>();
+    private final Map<String, BigDecimal> change24hMap = new ConcurrentHashMap<>();
+    private final Map<String, BigDecimal> volume24hMap = new ConcurrentHashMap<>();
+    private final Map<String, BigDecimal> bid1Map = new ConcurrentHashMap<>();
+    private final Map<String, BigDecimal> ask1Map = new ConcurrentHashMap<>();
 
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .readTimeout(8, TimeUnit.SECONDS)
@@ -63,12 +67,28 @@ public class MarketDataService {
         DEFAULT_BASE_PRICES.forEach(this::initSymbol);
     }
 
-    public synchronized void resetSymbolWithRealPrice(String symbol, BigDecimal realPrice) {
+    public synchronized void resetSymbolWithRealTicker(String symbol, BigDecimal realPrice, BigDecimal change24h, BigDecimal volume24h, BigDecimal bid1, BigDecimal ask1) {
         if (realPrice == null || realPrice.compareTo(BigDecimal.ZERO) <= 0) {
             return;
         }
         initSymbol(symbol, realPrice);
-        log.info("币种 {} 市场基准行情已更新为真实价格: {}", symbol, realPrice);
+        if (change24h != null) {
+            change24hMap.put(symbol, change24h);
+        }
+        if (volume24h != null) {
+            volume24hMap.put(symbol, volume24h);
+        }
+        if (bid1 != null && bid1.compareTo(BigDecimal.ZERO) > 0) {
+            bid1Map.put(symbol, bid1);
+        }
+        if (ask1 != null && ask1.compareTo(BigDecimal.ZERO) > 0) {
+            ask1Map.put(symbol, ask1);
+        }
+        log.info("币种 {} 市场基准行情已更新为真实行情: price={}, change24h={}, volume24h={}", symbol, realPrice, change24h, volume24h);
+    }
+
+    public synchronized void resetSymbolWithRealPrice(String symbol, BigDecimal realPrice) {
+        resetSymbolWithRealTicker(symbol, realPrice, null, null, null, null);
     }
 
     private void initSymbol(String symbol, BigDecimal basePrice) {
@@ -107,6 +127,32 @@ public class MarketDataService {
         } else {
             initSymbol(symbol, price);
         }
+    }
+
+    public void updateTicker(String symbol, BigDecimal price, BigDecimal change24h, BigDecimal volume24h, BigDecimal bid1, BigDecimal ask1) {
+        if (symbol == null || symbol.trim().isEmpty()) {
+            return;
+        }
+        String sym = symbol.trim().toUpperCase();
+        if (price != null && price.compareTo(BigDecimal.ZERO) > 0) {
+            updatePrice(sym, price);
+        }
+        if (change24h != null) {
+            change24hMap.put(sym, change24h);
+        }
+        if (volume24h != null) {
+            volume24hMap.put(sym, volume24h);
+        }
+        if (bid1 != null && bid1.compareTo(BigDecimal.ZERO) > 0) {
+            bid1Map.put(sym, bid1);
+        }
+        if (ask1 != null && ask1.compareTo(BigDecimal.ZERO) > 0) {
+            ask1Map.put(sym, ask1);
+        }
+    }
+
+    public void updateTicker(String symbol, BigDecimal price, BigDecimal change24h, BigDecimal volume24h) {
+        updateTicker(symbol, price, change24h, volume24h, null, null);
     }
 
     public BigDecimal getCurrentPrice(String symbol) {
@@ -176,7 +222,32 @@ public class MarketDataService {
                         String lastPrice = item.path("last").asText();
                         if (!lastPrice.isEmpty()) {
                             BigDecimal price = new BigDecimal(lastPrice);
-                            log.info("【OKX REST 即时对齐成功】币种: {}, 真实市场价格: {}", symbol, price);
+                            BigDecimal change24h = null;
+                            String open24hStr = item.path("open24h").asText();
+                            if (!open24hStr.isEmpty()) {
+                                BigDecimal open24h = new BigDecimal(open24hStr);
+                                if (open24h.compareTo(BigDecimal.ZERO) > 0) {
+                                    change24h = price.subtract(open24h).divide(open24h, 6, RoundingMode.HALF_UP);
+                                }
+                            }
+                            BigDecimal volume24h = null;
+                            String vol24hStr = item.path("vol24h").asText();
+                            if (!vol24hStr.isEmpty()) {
+                                volume24h = new BigDecimal(vol24hStr);
+                            }
+                            BigDecimal bid1 = null;
+                            String bidPxStr = item.path("bidPx").asText();
+                            if (!bidPxStr.isEmpty()) {
+                                bid1 = new BigDecimal(bidPxStr);
+                            }
+                            BigDecimal ask1 = null;
+                            String askPxStr = item.path("askPx").asText();
+                            if (!askPxStr.isEmpty()) {
+                                ask1 = new BigDecimal(askPxStr);
+                            }
+
+                            updateTicker(symbol, price, change24h, volume24h, bid1, ask1);
+                            log.info("【OKX REST 即时对齐成功】币种: {}, 真实市场价格: {}, 24h涨跌幅: {}, 24h成交量: {}", symbol, price, change24h, volume24h);
                             return price;
                         }
                     }
@@ -233,8 +304,14 @@ public class MarketDataService {
         BigDecimal mark = getMarkPrice(symbol);
         List<KlineBar> bars = getKlineHistory(symbol);
 
-        BigDecimal bid1 = price.multiply(new BigDecimal("0.9999")).setScale(4, RoundingMode.HALF_UP);
-        BigDecimal ask1 = price.multiply(new BigDecimal("1.0001")).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal bid1 = bid1Map.get(symbol);
+        if (bid1 == null || bid1.compareTo(BigDecimal.ZERO) <= 0) {
+            bid1 = price.multiply(new BigDecimal("0.9999")).setScale(4, RoundingMode.HALF_UP);
+        }
+        BigDecimal ask1 = ask1Map.get(symbol);
+        if (ask1 == null || ask1.compareTo(BigDecimal.ZERO) <= 0) {
+            ask1 = price.multiply(new BigDecimal("1.0001")).setScale(4, RoundingMode.HALF_UP);
+        }
         BigDecimal spreadPct = ask1.subtract(bid1).divide(bid1, 6, RoundingMode.HALF_UP);
 
         BigDecimal ema20 = indicatorCalculator.calculateEma(bars, 20);
@@ -250,6 +327,31 @@ public class MarketDataService {
         BigDecimal macdDea = macdDif.multiply(new BigDecimal("0.8")).setScale(4, RoundingMode.HALF_UP);
         BigDecimal macdHist = macdDif.subtract(macdDea).multiply(BigDecimal.valueOf(2)).setScale(4, RoundingMode.HALF_UP);
 
+        BigDecimal change24h = change24hMap.get(symbol);
+        if (change24h == null && bars != null && bars.size() >= 2) {
+            BigDecimal firstClose = bars.get(0).getClose();
+            if (firstClose != null && firstClose.compareTo(BigDecimal.ZERO) > 0) {
+                change24h = price.subtract(firstClose).divide(firstClose, 6, RoundingMode.HALF_UP);
+            }
+        }
+        if (change24h == null) {
+            change24h = BigDecimal.ZERO;
+        }
+
+        BigDecimal volume24h = volume24hMap.get(symbol);
+        if (volume24h == null && bars != null && !bars.isEmpty()) {
+            BigDecimal sumVol = BigDecimal.ZERO;
+            for (KlineBar b : bars) {
+                if (b.getVolume() != null) {
+                    sumVol = sumVol.add(b.getVolume());
+                }
+            }
+            volume24h = sumVol.setScale(2, RoundingMode.HALF_UP);
+        }
+        if (volume24h == null) {
+            volume24h = BigDecimal.valueOf(1000);
+        }
+
         return MarketSnapshot.builder()
                 .symbol(symbol)
                 .currentPrice(price)
@@ -257,8 +359,8 @@ public class MarketDataService {
                 .bid1Price(bid1)
                 .ask1Price(ask1)
                 .spreadPct(spreadPct)
-                .change24hPct(new BigDecimal("0.0245")) // +2.45%
-                .volume24h(new BigDecimal("28450.5"))
+                .change24hPct(change24h)
+                .volume24h(volume24h)
                 .fundingRate(new BigDecimal("0.0001"))  // 0.01%
                 .ema20(ema20)
                 .ema50(ema50)
