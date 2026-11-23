@@ -157,7 +157,7 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
                     .position(posDto)
                     .marketSnapshot(snapshot)
                     .latestLlmDecision(lastLog != null ? lastLog.getDecision() : "HOLD")
-                    .llmConfidence(lastLog != null ? lastLog.getConfidence() : 80)
+                    .llmConfidence(lastLog != null ? lastLog.getConfidence() : 75)
                     .latestLlmReasoning(lastLog != null ? lastLog.getReasoning() : "量化感知引擎持续监控市场盘口中...")
                     .latestLlmProvider(lastLog != null ? lastLog.getProvider() : config.getLlmProvider())
                     .latestLlmModelName(lastLog != null ? lastLog.getModelName() : "Autonomous-Quant-Engine")

@@ -27,7 +27,7 @@ export function useQuantTelemetry() {
     position: null,
     currentPrice: 67500.0,
     latestLlmDecision: 'HOLD',
-    llmConfidence: 80,
+    llmConfidence: 75,
     latestLlmReasoning: '量化大脑自主感知市场行情中...',
     latestLlmProvider: 'DEEPSEEK',
     latestLlmModelName: 'deepseek-chat',

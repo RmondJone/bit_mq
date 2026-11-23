@@ -18,10 +18,14 @@ public class CandidateCoinScanner {
     private final MarketDataService marketDataService;
     private final Map<String, Long> cooldownUntilMap = new ConcurrentHashMap<>();
 
-    public void putCooldown(String symbol, long durationMs) {
+    public void putCooldown(String symbol, long durationMs, String reason) {
         long expireTime = System.currentTimeMillis() + durationMs;
         cooldownUntilMap.put(symbol, expireTime);
-        log.info("币种 {} 触发平仓进入冷却观察池，冷却截止: {} 秒后", symbol, durationMs / 1000);
+        log.info("币种 {} {}，进入冷却观察池，冷却截止: {} 秒后", symbol, reason, durationMs / 1000);
+    }
+
+    public void putCooldown(String symbol, long durationMs) {
+        putCooldown(symbol, durationMs, "触发平仓");
     }
 
     public boolean isCooldown(String symbol) {
@@ -36,31 +40,46 @@ public class CandidateCoinScanner {
 
     public String selectBestCandidate(List<String> candidateSymbols) {
         if (candidateSymbols == null || candidateSymbols.isEmpty()) {
-            return "BTCUSDT";
+            return null;
         }
 
         String bestSymbol = null;
+        String firstNonCooldown = null;
         double highestScore = -999.0;
 
-        for (String sym : candidateSymbols) {
+        for (String rawSym : candidateSymbols) {
+            String sym = rawSym != null ? rawSym.trim() : "";
+            if (sym.isEmpty()) continue;
+
             if (isCooldown(sym)) {
                 log.debug("币种 {} 处于冷却期，跳过扫描", sym);
                 continue;
             }
 
-            MarketSnapshot snapshot = marketDataService.getSnapshot(sym);
-            if (snapshot == null) continue;
+            if (firstNonCooldown == null) {
+                firstNonCooldown = sym;
+            }
 
-            double score = evaluateMomentumScore(snapshot);
-            log.debug("候选币种 {} 动量综合评分: {}", sym, score);
+            try {
+                MarketSnapshot snapshot = marketDataService.getSnapshot(sym);
+                if (snapshot == null) continue;
 
-            if (score > highestScore) {
-                highestScore = score;
-                bestSymbol = sym;
+                double score = evaluateMomentumScore(snapshot);
+                log.debug("候选币种 {} 动量综合评分: {}", sym, score);
+
+                if (score > highestScore) {
+                    highestScore = score;
+                    bestSymbol = sym;
+                }
+            } catch (Exception e) {
+                log.warn("候选币种 {} 动量评分计算异常: {}", sym, e.getMessage());
             }
         }
 
-        return bestSymbol != null ? bestSymbol : candidateSymbols.get(0);
+        if (bestSymbol != null) {
+            return bestSymbol;
+        }
+        return firstNonCooldown;
     }
 
     private double evaluateMomentumScore(MarketSnapshot snapshot) {

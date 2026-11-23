@@ -114,10 +114,12 @@ public class MarketDataService {
     }
 
     public List<KlineBar> getKlineHistory(String symbol) {
-        return klineHistory.computeIfAbsent(symbol, s -> {
-            initSymbol(s, getCurrentPrice(s));
-            return klineHistory.get(s);
-        });
+        List<KlineBar> bars = klineHistory.get(symbol);
+        if (bars == null) {
+            initSymbol(symbol, getCurrentPrice(symbol));
+            bars = klineHistory.get(symbol);
+        }
+        return bars;
     }
 
     public MarketSnapshot getSnapshot(String symbol) {

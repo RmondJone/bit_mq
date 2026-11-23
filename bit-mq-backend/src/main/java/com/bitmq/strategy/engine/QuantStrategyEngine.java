@@ -22,6 +22,7 @@ import com.bitmq.strategy.rule.HardStopLossRule;
 import com.bitmq.strategy.rule.LadderRetraceProfitRule;
 import com.bitmq.strategy.scanner.CandidateCoinScanner;
 import com.bitmq.strategy.statemachine.StrategyState;
+import com.bitmq.market.client.MarketWebSocketClient;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -55,8 +56,10 @@ public class QuantStrategyEngine {
     private final CandidateCoinScanner coinScanner;
     private final QuantBrainService quantBrainService;
     private final PositionPnLCalculator pnlCalculator;
+    private final MarketWebSocketClient marketWebSocketClient;
 
     private final AtomicReference<StrategyState> currentState = new AtomicReference<>(StrategyState.IDLE);
+    private volatile long lastTradeScanTime = 0L;
 
     @Getter
     @AllArgsConstructor
@@ -113,6 +116,9 @@ public class QuantStrategyEngine {
         config.setStatus("RUNNING");
         strategyConfigMapper.updateById(config);
         currentState.set(StrategyState.SCANNING);
+        if (config.getTargetSymbols() != null && !config.getTargetSymbols().trim().isEmpty()) {
+            marketWebSocketClient.registerSymbols(Arrays.asList(config.getTargetSymbols().split(",")));
+        }
         log.info("【策略引擎】BitQuant 合约量化策略已成功启动!");
     }
 
@@ -263,20 +269,44 @@ public class QuantStrategyEngine {
         List<String> candidates = Arrays.asList(config.getTargetSymbols().split(","));
         String selectedSymbol = coinScanner.selectBestCandidate(candidates);
 
+        if (selectedSymbol == null) {
+            log.debug("【多币种扫描选币】所有候选币种均处于冷却观察池，等待冷却结束");
+            return;
+        }
+
+        // 动态同步当前最优动量活跃候选币种至 activeSymbol (若发生变动)
+        if (!selectedSymbol.equalsIgnoreCase(config.getActiveSymbol())) {
+            config.setActiveSymbol(selectedSymbol);
+            strategyConfigMapper.updateById(config);
+            log.info("【多币种扫描选币】动量巡检锁定最优候选币种: {}", selectedSymbol);
+        }
+
+        // 开仓大模型研判节流控制：避免无持仓状态下每秒循环重复调用高开销的 LLM API (至少间隔 10 秒)
+        long now = System.currentTimeMillis();
+        if (now - lastTradeScanTime < 10000L) {
+            return;
+        }
+        lastTradeScanTime = now;
+
         // 调用大模型量化大脑进行综合技术面研判
         LlmDecisionDto decision = quantBrainService.evaluateSymbol(selectedSymbol);
         if ("BUY_LONG".equalsIgnoreCase(decision.getDecision()) || "SELL_SHORT".equalsIgnoreCase(decision.getDecision())) {
-            // 策略使用的LLM无论1个还是2个交叉验证，置信度在80%以上才去进行仓位操作
-            if (decision.getConfidence() >= 80) {
+            // 策略使用的LLM无论1个还是2个交叉验证，置信度在 75% 以上才去进行仓位操作
+            if (decision.getConfidence() >= QuantBrainService.CONFIDENCE_THRESHOLD) {
                 log.info("【大模型量化决策触发开仓】币种: {}, 动作: {}, 置信度: {}%, 理由: {}",
                         selectedSymbol, decision.getDecision(), decision.getConfidence(), decision.getReasoning());
 
                 currentState.set(StrategyState.POSITION_OPENING);
                 executeOpenPosition(gateway, selectedSymbol, decision, config);
             } else {
-                log.info("【大模型量化决策拦截】币种: {}, 动作: {}, 置信度: {}% 低于 80% 门槛，暂不开仓",
-                        selectedSymbol, decision.getDecision(), decision.getConfidence());
+                log.info("【大模型量化决策拦截】币种: {}, 动作: {}, 置信度: {}% 低于 {}% 门槛，暂不开仓",
+                        selectedSymbol, decision.getDecision(), decision.getConfidence(), QuantBrainService.CONFIDENCE_THRESHOLD);
+                coinScanner.putCooldown(selectedSymbol, 60 * 1000L, "置信度低于" + QuantBrainService.CONFIDENCE_THRESHOLD + "%");
             }
+        } else {
+            // 研判结果为 HOLD 观望防守，加入 60 秒轮巡观察冷却
+            log.info("【候选币轮巡调度】币种: {} 决策为 HOLD 观望，加入 60 秒冷却，下一轮调度其他候选币", selectedSymbol);
+            coinScanner.putCooldown(selectedSymbol, 60 * 1000L, "研判为观望HOLD");
         }
     }
 

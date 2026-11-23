@@ -19,13 +19,13 @@ interface Props {
 }
 
 // 注释：大模型量化决策思维终端 - 实时展示决策原因与占用驱动模型
-// 时间：2026/11/21
-// 作者：BitQuant
+// 时间：2026/11/23
+// 作者：郭翰林
 export function LlmBrainTerminal({
   strategyStatus = 'STOPPED',
   currentProvider = 'DEEPSEEK',
   latestDecision = 'HOLD',
-  latestConfidence = 80,
+  latestConfidence = 75,
   latestReasoning,
   latestModelName,
   latestTime,
@@ -159,11 +159,15 @@ export function LlmBrainTerminal({
   }
 
   // 注释：渲染实时大模型决策与推演原因高亮大屏
+  // 时间：2026/11/23
+  // 作者：郭翰林
   function renderRealtimeDecisionCard() {
     const isBuy = activeDecision.decision === 'BUY_LONG';
     const isSell = activeDecision.decision === 'SELL_SHORT';
     const isHold = activeDecision.decision === 'HOLD';
-    const confidenceMet = activeDecision.confidence >= 80;
+    const CONFIDENCE_THRESHOLD = 75;
+    const confidenceMet = activeDecision.confidence >= CONFIDENCE_THRESHOLD;
+    const isActionable = (isBuy || isSell) && confidenceMet && activeDecision.passed !== 0;
 
     return (
       <div className="mt-3 p-3.5 rounded-lg bg-gradient-to-br from-gray-900/90 via-[#131722] to-gray-900/80 border border-purple-900/40 shadow-inner">
@@ -197,12 +201,18 @@ export function LlmBrainTerminal({
             </span>
             <span
               className={`text-[10px] px-1.5 py-0.2 rounded border font-sans ${
-                confidenceMet
+                isActionable
                   ? 'bg-green-950/60 border-green-700 text-green-300'
+                  : isHold
+                  ? 'bg-blue-950/60 border-blue-700 text-blue-300'
                   : 'bg-amber-950/60 border-amber-700 text-amber-300'
               }`}
             >
-              {confidenceMet ? '≥80% 满足开仓' : '<80% 门禁拦截'}
+              {isActionable
+                ? `≥${CONFIDENCE_THRESHOLD}% 满足开仓`
+                : isHold
+                ? '观望防守'
+                : `<${CONFIDENCE_THRESHOLD}% 门禁拦截`}
             </span>
             <span className="text-[10px] text-gray-500 font-mono">{activeDecision.time}</span>
           </div>

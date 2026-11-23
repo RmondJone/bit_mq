@@ -20,6 +20,7 @@ import com.bitmq.mapper.StrategyConfigMapper;
 import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.risk.BlackSwanRiskGuard;
+import com.bitmq.strategy.scanner.CandidateCoinScanner;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -30,12 +31,15 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class QuantBrainService {
+
+    public static final int CONFIDENCE_THRESHOLD = 75;
 
     private final DeepSeekLlmClient deepSeekLlmClient;
     private final OpenAiLlmClient openAiLlmClient;
@@ -50,10 +54,13 @@ public class QuantBrainService {
     private final BlackSwanRiskGuard riskGuard;
     private final LlmDecisionLogMapper decisionLogMapper;
     private final StrategyConfigMapper strategyConfigMapper;
+    private final CandidateCoinScanner coinScanner;
     private final ObjectMapper objectMapper;
 
     // 内存中缓存最新一次推演结果，供 WebSocket 实时遥测流毫秒级获取
     private final AtomicReference<LlmDecisionDto> latestDecisionCache = new AtomicReference<>();
+    // 记录最新一次推演时间戳，防止后台定时任务与开仓引擎并发重复推演
+    private final AtomicLong lastEvaluationTime = new AtomicLong(0L);
 
     public LlmDecisionDto getLatestDecision() {
         return latestDecisionCache.get();
@@ -71,8 +78,18 @@ public class QuantBrainService {
             if (config == null || !"RUNNING".equalsIgnoreCase(config.getStatus())) {
                 return;
             }
+            // 避免与实时开仓扫描线程高频并发重复推演 (至少间隔 10 秒)
+            if (System.currentTimeMillis() - lastEvaluationTime.get() < 10000L) {
+                return;
+            }
             String symbol = "BTCUSDT";
-            if (config.getActiveSymbol() != null && !config.getActiveSymbol().trim().isEmpty()) {
+            if (config.getTargetSymbols() != null && !config.getTargetSymbols().trim().isEmpty()) {
+                List<String> candidates = Arrays.asList(config.getTargetSymbols().split(","));
+                symbol = coinScanner.selectBestCandidate(candidates);
+                if (symbol == null) {
+                    return;
+                }
+            } else if (config.getActiveSymbol() != null && !config.getActiveSymbol().trim().isEmpty()) {
                 symbol = config.getActiveSymbol().trim();
             }
             evaluateSymbol(symbol);
@@ -86,6 +103,7 @@ public class QuantBrainService {
      * 严格防守门禁：量化策略未处于 RUNNING 状态时，拒绝任何大模型推演
      */
     public LlmDecisionDto evaluateSymbol(String symbol) {
+        lastEvaluationTime.set(System.currentTimeMillis());
         StrategyConfig config = strategyConfigMapper.selectById(1L);
         if (config == null || !"RUNNING".equalsIgnoreCase(config.getStatus())) {
             String currentStatus = config != null ? config.getStatus() : "null";
@@ -149,10 +167,10 @@ public class QuantBrainService {
         boolean passed = true;
         String interceptReason = null;
 
-        // 80% 置信度红线门禁
-        if (decision.getConfidence() < 80) {
+        // 75% 置信度红线门禁
+        if (decision.getConfidence() < CONFIDENCE_THRESHOLD) {
             passed = false;
-            interceptReason = String.format("模型置信度 %d%% 低于 80%% 决策红线，拦截开仓操作", decision.getConfidence());
+            interceptReason = String.format("模型置信度 %d%% 低于 %d%% 决策红线，拦截开仓操作", decision.getConfidence(), CONFIDENCE_THRESHOLD);
         } else if (!riskGuard.isSafeToOpen(snapshot, decision.getSuggestedLeverage())) {
             passed = false;
             interceptReason = "黑天鹅风控守卫(点差或波动率)检测异常，拦截开仓操作";
@@ -163,14 +181,14 @@ public class QuantBrainService {
 
         if (!passed) {
             decision.setDecision("HOLD");
-            decision.setReasoning("【80%风控门禁拦截】" + interceptReason + " | 原研判: " + originalReasoning);
+            decision.setReasoning("【" + CONFIDENCE_THRESHOLD + "%风控门禁拦截】" + interceptReason + " | 原研判: " + originalReasoning);
         } else {
             decision.setReasoning("【" + provider + " 研判达成】" + originalReasoning);
         }
 
         decision.setPrimaryProvider(provider);
         decision.setIsCrossValidated(0);
-        decision.setCrossValidationDetail("单模型运行模式 (80%置信度门禁)");
+        decision.setCrossValidationDetail("单模型运行模式 (" + CONFIDENCE_THRESHOLD + "%置信度门禁)");
 
         saveDecisionLog(provider, provider, symbol, snapshot, decision, passed, interceptReason, latency);
         return decision;
@@ -180,7 +198,7 @@ public class QuantBrainService {
      * 双大模型交叉验证决策推演
      * 规则:
      * 1. 2种LLM交叉验证，方向必须一致 (同为 BUY_LONG 或 同为 SELL_SHORT)；
-     * 2. 两者置信度均需在 80% 以上，综合平均置信度 >= 80%；
+     * 2. 两者置信度均需在 75% 以上，综合平均置信度 >= 75%；
      * 3. 任一条件不满足则判定交叉验证未通过，综合决策强制降级为 HOLD，不进行仓位操作。
      */
     private LlmDecisionDto executeDualLlmCrossValidation(String providerA, String providerB, String symbol,
@@ -208,10 +226,10 @@ public class QuantBrainService {
             passed = false;
             interceptReason = String.format("双模型交叉验证分歧: %s判定为[%s], %s判定为[%s]，观点未达成共识",
                     providerA, decisionA.getDecision(), providerB, decisionB.getDecision());
-        } else if (avgConfidence < 80 || minConfidence < 80) {
+        } else if (avgConfidence < CONFIDENCE_THRESHOLD || minConfidence < CONFIDENCE_THRESHOLD) {
             passed = false;
-            interceptReason = String.format("双模型置信度未达 80%% 门槛 (综合均值: %d%%, %s: %d%%, %s: %d%%)",
-                    avgConfidence, providerA, decisionA.getConfidence(), providerB, decisionB.getConfidence());
+            interceptReason = String.format("双模型置信度未达 %d%% 门槛 (综合均值: %d%%, %s: %d%%, %s: %d%%)",
+                    CONFIDENCE_THRESHOLD, avgConfidence, providerA, decisionA.getConfidence(), providerB, decisionB.getConfidence());
         } else if (!riskGuard.isSafeToOpen(snapshot, suggestedLeverage)) {
             passed = false;
             interceptReason = "黑天鹅风控守卫(点差或波动率)检测异常，拦截开仓操作";
@@ -245,7 +263,7 @@ public class QuantBrainService {
                 .primaryProvider(providerA)
                 .secondaryProvider(providerB)
                 .isCrossValidated(1)
-                .crossValidationDetail(directionAgreed && avgConfidence >= 80 ? "双模型达成80%+强共识" : "模型观点分歧或置信度不足")
+                .crossValidationDetail(directionAgreed && avgConfidence >= CONFIDENCE_THRESHOLD ? "双模型达成" + CONFIDENCE_THRESHOLD + "%+强共识" : "模型观点分歧或置信度不足")
                 .build();
 
         String providerLabel = providerA + "+" + providerB;
