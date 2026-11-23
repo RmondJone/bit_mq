@@ -9,6 +9,7 @@ import com.bitmq.exchange.model.ExchangePositionInfo;
 import com.bitmq.mapper.ExchangeAccountMapper;
 import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.service.MarketDataService;
+import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Lazy;
@@ -36,6 +37,41 @@ public class PaperTradingGateway implements ExchangeGateway {
 
     private final ConcurrentHashMap<String, ExchangePositionInfo> virtualPositions = new ConcurrentHashMap<>();
 
+    @PostConstruct
+    public void initPositionsFromDb() {
+        try {
+            List<TradingPosition> openPositions = tradingPositionMapper.selectList(
+                    new LambdaQueryWrapper<TradingPosition>()
+                            .eq(TradingPosition::getStatus, "OPEN")
+                            .eq(TradingPosition::getExchangeType, "PAPER")
+            );
+            if (openPositions != null && !openPositions.isEmpty()) {
+                for (TradingPosition pos : openPositions) {
+                    ExchangePositionInfo info = ExchangePositionInfo.builder()
+                            .exchangeType("PAPER")
+                            .symbol(pos.getSymbol())
+                            .side(pos.getSide())
+                            .entryPrice(pos.getEntryPrice())
+                            .markPrice(pos.getMarkPrice() != null ? pos.getMarkPrice() : pos.getEntryPrice())
+                            .quantity(pos.getQuantity())
+                            .marginAmount(pos.getMarginAmount())
+                            .leverage(pos.getLeverage() != null ? pos.getLeverage() : 5)
+                            .liquidationPrice(pos.getLiquidationPrice())
+                            .unrealizedPnl(pos.getUnrealizedPnl() != null ? pos.getUnrealizedPnl() : BigDecimal.ZERO)
+                            .unrealizedPnlPct(pos.getUnrealizedPnlPct() != null ? pos.getUnrealizedPnlPct() : BigDecimal.ZERO)
+                            .build();
+                    virtualPositions.put(pos.getSymbol(), info);
+                    log.info("【PaperTradingGateway】从数据库成功恢复模拟持仓: symbol={}, side={}, qty={}, entryPrice={}",
+                            pos.getSymbol(), pos.getSide(), pos.getQuantity(), pos.getEntryPrice());
+                }
+            } else {
+                log.info("【PaperTradingGateway】数据库中无活动持仓，当前持仓池为空");
+            }
+        } catch (Exception e) {
+            log.error("【PaperTradingGateway】初始化模拟持仓异常: {}", e.getMessage(), e);
+        }
+    }
+
     @Override
     public String getExchangeType() {
         return "PAPER";
@@ -50,7 +86,27 @@ public class PaperTradingGateway implements ExchangeGateway {
     @Override
     public BigDecimal getAvailableBalanceUsdt() {
         ExchangeAccount acc = getPaperAccount();
-        return acc != null ? acc.getAvailableBalanceUsdt() : new BigDecimal("10000.00");
+        if (acc == null) {
+            return new BigDecimal("10000.00");
+        }
+        // 自愈与对齐保障：若无活动持仓且内存无持仓，可用保证金应当严格等于账户总资产
+        if (virtualPositions.isEmpty()) {
+            Long openCount = tradingPositionMapper.selectCount(
+                    new LambdaQueryWrapper<TradingPosition>()
+                            .eq(TradingPosition::getStatus, "OPEN")
+                            .eq(TradingPosition::getExchangeType, "PAPER")
+            );
+            if (openCount == null || openCount == 0) {
+                if (acc.getBalanceUsdt() != null &&
+                        (acc.getAvailableBalanceUsdt() == null || acc.getAvailableBalanceUsdt().compareTo(acc.getBalanceUsdt()) != 0)) {
+                    log.warn("【PaperTradingGateway】检测到当前无活动持仓但可用保证金({})与总资产({})不一致，执行自动对齐",
+                            acc.getAvailableBalanceUsdt(), acc.getBalanceUsdt());
+                    acc.setAvailableBalanceUsdt(acc.getBalanceUsdt());
+                    exchangeAccountMapper.updateById(acc);
+                }
+            }
+        }
+        return acc.getAvailableBalanceUsdt();
     }
 
     public synchronized void resetBalance(BigDecimal amount) {
@@ -68,7 +124,33 @@ public class PaperTradingGateway implements ExchangeGateway {
     public ExchangePositionInfo getPosition(String symbol) {
         ExchangePositionInfo pos = virtualPositions.get(symbol);
         if (pos == null) {
-            return null;
+            // 尝试从数据库加载 OPEN 持仓兜底
+            TradingPosition dbPos = tradingPositionMapper.selectOne(
+                    new LambdaQueryWrapper<TradingPosition>()
+                            .eq(TradingPosition::getSymbol, symbol)
+                            .eq(TradingPosition::getStatus, "OPEN")
+                            .eq(TradingPosition::getExchangeType, "PAPER")
+                            .last("LIMIT 1")
+            );
+            if (dbPos != null) {
+                pos = ExchangePositionInfo.builder()
+                        .exchangeType("PAPER")
+                        .symbol(dbPos.getSymbol())
+                        .side(dbPos.getSide())
+                        .entryPrice(dbPos.getEntryPrice())
+                        .markPrice(dbPos.getMarkPrice() != null ? dbPos.getMarkPrice() : dbPos.getEntryPrice())
+                        .quantity(dbPos.getQuantity())
+                        .marginAmount(dbPos.getMarginAmount())
+                        .leverage(dbPos.getLeverage() != null ? dbPos.getLeverage() : 5)
+                        .liquidationPrice(dbPos.getLiquidationPrice())
+                        .unrealizedPnl(dbPos.getUnrealizedPnl() != null ? dbPos.getUnrealizedPnl() : BigDecimal.ZERO)
+                        .unrealizedPnlPct(dbPos.getUnrealizedPnlPct() != null ? dbPos.getUnrealizedPnlPct() : BigDecimal.ZERO)
+                        .build();
+                virtualPositions.put(symbol, pos);
+                log.info("【PaperTradingGateway】getPosition 成功从数据库回填持仓: symbol={}", symbol);
+            } else {
+                return null;
+            }
         }
         BigDecimal currentPrice = getLatestPrice(symbol);
         updatePositionPnL(pos, currentPrice);
@@ -158,6 +240,34 @@ public class PaperTradingGateway implements ExchangeGateway {
         } else {
             // 平仓
             ExchangePositionInfo existing = virtualPositions.get(symbol);
+            if (existing == null) {
+                // 兜底从数据库读取该币种的 OPEN 持仓，防止服务重启后内存持仓丢失导致平仓失败
+                TradingPosition dbPos = tradingPositionMapper.selectOne(
+                        new LambdaQueryWrapper<TradingPosition>()
+                                .eq(TradingPosition::getSymbol, symbol)
+                                .eq(TradingPosition::getStatus, "OPEN")
+                                .eq(TradingPosition::getExchangeType, "PAPER")
+                                .last("LIMIT 1")
+                );
+                if (dbPos != null) {
+                    existing = ExchangePositionInfo.builder()
+                            .exchangeType("PAPER")
+                            .symbol(dbPos.getSymbol())
+                            .side(dbPos.getSide())
+                            .entryPrice(dbPos.getEntryPrice())
+                            .markPrice(dbPos.getMarkPrice() != null ? dbPos.getMarkPrice() : dbPos.getEntryPrice())
+                            .quantity(dbPos.getQuantity())
+                            .marginAmount(dbPos.getMarginAmount())
+                            .leverage(dbPos.getLeverage() != null ? dbPos.getLeverage() : 5)
+                            .liquidationPrice(dbPos.getLiquidationPrice())
+                            .unrealizedPnl(dbPos.getUnrealizedPnl() != null ? dbPos.getUnrealizedPnl() : BigDecimal.ZERO)
+                            .unrealizedPnlPct(dbPos.getUnrealizedPnlPct() != null ? dbPos.getUnrealizedPnlPct() : BigDecimal.ZERO)
+                            .build();
+                    virtualPositions.put(symbol, existing);
+                    log.info("【PaperTradingGateway】平仓时从数据库成功加载活动持仓: symbol={}, qty={}", symbol, existing.getQuantity());
+                }
+            }
+
             if (existing == null || existing.getQuantity().compareTo(BigDecimal.ZERO) <= 0) {
                 return ExchangeOrderResult.builder().success(false).errorMessage("无此币种持仓，无法平仓").build();
             }

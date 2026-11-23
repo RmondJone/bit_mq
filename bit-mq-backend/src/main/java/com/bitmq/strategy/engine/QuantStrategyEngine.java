@@ -378,6 +378,13 @@ public class QuantStrategyEngine {
 
         ExchangeOrderResult result = gateway.placeOrder(param);
 
+        if (result == null || !result.isSuccess()) {
+            String errMsg = result != null ? result.getErrorMessage() : "未知异常";
+            log.error("【平仓失败】交易所网关平仓下单失败: symbol={}, reason={}, error={}",
+                    position.getSymbol(), reason, errMsg);
+            return;
+        }
+
         position.setStatus("CLOSED");
         position.setCloseTime(LocalDateTime.now());
         tradingPositionMapper.updateById(position);
