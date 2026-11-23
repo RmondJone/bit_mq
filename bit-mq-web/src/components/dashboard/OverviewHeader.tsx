@@ -9,14 +9,15 @@ import { useModal } from '@/components/common/ModalContext';
 interface Props {
   status: StrategyStatusResponse | null;
   isConnected: boolean;
+  onUpdateStatus?: (updater: (prev: StrategyStatusResponse | null) => StrategyStatusResponse | null) => void;
   onOpenSettings: () => void;
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<void>;
 }
 
 // 注释：顶部导航与核心账户资产概览
 // 时间：2026/11/6
 // 作者：BitQuant
-export function OverviewHeader({ status, isConnected, onOpenSettings, onRefresh }: Props) {
+export function OverviewHeader({ status, isConnected, onUpdateStatus, onOpenSettings, onRefresh }: Props) {
   const [loading, setLoading] = React.useState(false);
   const modal = useModal();
 
@@ -34,12 +35,27 @@ export function OverviewHeader({ status, isConnected, onOpenSettings, onRefresh 
     if (!confirmed) {
       return;
     }
+    // 乐观立即切换急停状态
+    if (onUpdateStatus) {
+      onUpdateStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              strategyStatus: 'STOPPED',
+              currentState: 'EMERGENCY_CLOSING',
+              stateDescription: '紧急急停一键平仓中',
+              activePositionsCount: 0,
+            }
+          : null
+      );
+    }
     try {
       await NetWorkController.killSwitch();
       await modal.success('紧急急停指令已下发，持仓正在平仓清算！', '急停已执行');
-      onRefresh();
+      await onRefresh();
     } catch (e: any) {
       await modal.error('急停失败: ' + (e?.message || '未知错误'), '操作异常');
+      await onRefresh();
     }
   }
 
@@ -63,6 +79,10 @@ export function OverviewHeader({ status, isConnected, onOpenSettings, onRefresh 
         return;
       }
     }
+    // 乐观立即切换模式高亮
+    if (onUpdateStatus) {
+      onUpdateStatus((prev) => (prev ? { ...prev, isPaperMode: targetMode } : null));
+    }
     setLoading(true);
     try {
       await NetWorkController.updateStrategyConfig({ isPaperMode: targetMode });
@@ -70,9 +90,10 @@ export function OverviewHeader({ status, isConnected, onOpenSettings, onRefresh 
         targetMode === 0 ? '已切换为交易所实盘交易模式' : '已切换为模拟撮合交易模式',
         '模式切换成功'
       );
-      onRefresh();
+      await onRefresh();
     } catch (e: any) {
       await modal.error('切换模式失败: ' + (e?.message || '未知错误'), '切换异常');
+      await onRefresh();
     } finally {
       setLoading(false);
     }

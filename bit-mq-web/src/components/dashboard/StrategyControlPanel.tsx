@@ -9,7 +9,8 @@ import { useModal } from '@/components/common/ModalContext';
 
 interface Props {
   status: StrategyStatusResponse | null;
-  onRefresh: () => void;
+  onUpdateStatus?: (updater: (prev: StrategyStatusResponse | null) => StrategyStatusResponse | null) => void;
+  onRefresh: () => void | Promise<void>;
 }
 
 const DEFAULT_COINS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'DOGEUSDT'];
@@ -18,7 +19,7 @@ const CANDIDATE_STORAGE_KEY = 'bitmq_candidate_coins';
 // 注释：策略控制与多币种风控参数面板
 // 时间：2026/11/23
 // 作者：BitQuant
-export function StrategyControlPanel({ status, onRefresh }: Props) {
+export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Props) {
   const [loading, setLoading] = useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const modal = useModal();
@@ -76,6 +77,25 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
   // 时间：2026/11/23
   // 作者：郭翰林
   async function handleToggleStatus() {
+    const nextRunning = !isRunning;
+    const targetStatus = nextRunning ? 'RUNNING' : 'STOPPED';
+    const targetState = nextRunning ? 'SCANNING' : 'STOPPED';
+    const targetDesc = nextRunning ? '动量与大模型多币种巡检中' : '策略已暂停/停止';
+
+    // 1. 立即乐观更新 UI 状态，杜绝任何迟钝或假死
+    if (onUpdateStatus) {
+      onUpdateStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              strategyStatus: targetStatus,
+              currentState: targetState,
+              stateDescription: targetDesc,
+            }
+          : null
+      );
+    }
+
     setLoading(true);
     try {
       if (isRunning) {
@@ -83,9 +103,10 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
       } else {
         await NetWorkController.startStrategy();
       }
-      onRefresh();
+      await onRefresh();
     } catch (e: any) {
       await modal.error('操作失败: ' + (e?.message || '未知错误'), '策略状态切换异常');
+      await onRefresh();
     } finally {
       setLoading(false);
     }
@@ -108,6 +129,12 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
         return;
       }
     }
+
+    // 乐观立即切换本地显示
+    if (onUpdateStatus) {
+      onUpdateStatus((prev) => (prev ? { ...prev, isPaperMode: nextMode } : null));
+    }
+
     setLoading(true);
     try {
       await NetWorkController.updateStrategyConfig({ isPaperMode: nextMode });
@@ -115,9 +142,10 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
         nextMode === 0 ? '已成功切换为交易所实盘交易模式' : '已成功切换为模拟交易模式',
         '模式切换成功'
       );
-      onRefresh();
+      await onRefresh();
     } catch (e: any) {
       await modal.error('切换模式失败: ' + (e?.message || '未知错误'), '操作异常');
+      await onRefresh();
     } finally {
       setLoading(false);
     }
@@ -134,13 +162,17 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
   // 作者：郭翰林
   async function handleCommitLeverage(lev: number) {
     if (lev === serverLeverage) return;
+    if (onUpdateStatus) {
+      onUpdateStatus((prev) => (prev ? { ...prev, leverage: lev } : null));
+    }
     setLoading(true);
     try {
       await NetWorkController.updateStrategyConfig({ leverage: lev });
-      onRefresh();
+      await onRefresh();
     } catch (e: any) {
       await modal.error('修改杠杆失败: ' + (e?.message || '未知错误'), '杠杆设置异常');
       setLocalLeverage(serverLeverage);
+      await onRefresh();
     } finally {
       setLoading(false);
     }
@@ -163,7 +195,7 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
     setLoading(true);
     try {
       await NetWorkController.updateStrategyConfig({ targetSymbols: nextList.join(',') });
-      onRefresh();
+      await onRefresh();
     } catch (e: any) {
       await modal.error('修改监控池失败: ' + (e?.message || '未知错误'), '监控池更新异常');
     } finally {
@@ -187,7 +219,7 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
       setLoading(true);
       try {
         await NetWorkController.updateStrategyConfig({ targetSymbols: nextSelected.join(',') });
-        onRefresh();
+        await onRefresh();
       } catch (e: any) {
         await modal.error('加入监控池失败: ' + (e?.message || '未知错误'), '监控池更新异常');
       } finally {
@@ -229,7 +261,7 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
       setLoading(true);
       try {
         await NetWorkController.updateStrategyConfig({ targetSymbols: nextSelected.join(',') });
-        onRefresh();
+        await onRefresh();
       } catch (e: any) {
         await modal.error('更新监控池失败: ' + (e?.message || '未知错误'), '操作异常');
       } finally {

@@ -18,9 +18,12 @@ export default function DashboardPage() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
 
-  // 注释：手动刷新数据触发器
-  function handleManualRefresh() {
+  // 注释：手动刷新数据触发器（重新拉取最新遥测数据与历史订单）
+  // 时间：2026/11/23
+  // 作者：郭翰林
+  async function handleManualRefresh() {
     setRefreshTrigger((prev) => prev + 1);
+    await telemetry.refetch();
   }
 
   // 注释：打开配置弹窗
@@ -39,6 +42,7 @@ export default function DashboardPage() {
       <OverviewHeader
         status={telemetry.status}
         isConnected={telemetry.isConnected}
+        onUpdateStatus={telemetry.updateStatus}
         onOpenSettings={handleOpenSettings}
         onRefresh={handleManualRefresh}
       />
@@ -58,6 +62,7 @@ export default function DashboardPage() {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <StrategyControlPanel
             status={telemetry.status}
+            onUpdateStatus={telemetry.updateStatus}
             onRefresh={handleManualRefresh}
           />
           <LlmBrainTerminal

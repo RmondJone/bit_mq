@@ -5,7 +5,7 @@ import { StrategyStatusResponse } from '@/lib/modules/quant/models/response/stra
 import { LivePositionResponse } from '@/lib/modules/quant/models/response/livePosition.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 
-export interface TelemetryData {
+export interface TelemetryState {
   status: StrategyStatusResponse | null;
   position: LivePositionResponse | null;
   positions: LivePositionResponse[];
@@ -22,8 +22,13 @@ export interface TelemetryData {
   isConnected: boolean;
 }
 
-export function useQuantTelemetry() {
-  const [data, setData] = useState<TelemetryData>({
+export interface TelemetryData extends TelemetryState {
+  refetch: () => Promise<void>;
+  updateStatus: (updater: (prev: StrategyStatusResponse | null) => StrategyStatusResponse | null) => void;
+}
+
+export function useQuantTelemetry(): TelemetryData {
+  const [data, setData] = useState<TelemetryState>({
     status: null,
     position: null,
     positions: [],
@@ -40,43 +45,56 @@ export function useQuantTelemetry() {
 
   const wsRef = useRef<WebSocket | null>(null);
 
+  // 注释：主动拉取最新服务端状态与持仓信息
+  // 时间：2026/11/23
+  // 作者：郭翰林
+  async function refetch() {
+    try {
+      const statusRes = await NetWorkController.getStrategyStatus();
+      const isPaper = statusRes?.data?.isPaperMode;
+      const [posRes, posListRes, historyRes] = await Promise.all([
+        NetWorkController.getCurrentPosition(isPaper),
+        NetWorkController.getCurrentPositions(isPaper),
+        NetWorkController.getLlmDecisionHistory(),
+      ]);
+      if (statusRes?.data) {
+        const firstLog = historyRes?.data?.list?.[0];
+        const fetchedPositions = posListRes?.data || (posRes?.data ? [posRes.data] : []);
+        setData((prev) => ({
+          ...prev,
+          status: statusRes.data,
+          position: posRes?.data || null,
+          positions: fetchedPositions,
+          latestLlmDecision: firstLog?.decision || prev.latestLlmDecision,
+          llmConfidence: firstLog?.confidence ?? prev.llmConfidence,
+          latestLlmReasoning: firstLog?.reasoning || prev.latestLlmReasoning,
+          latestLlmProvider: firstLog?.provider || prev.latestLlmProvider,
+          latestLlmModelName: firstLog?.modelName || prev.latestLlmModelName,
+          latestLlmSymbol: firstLog?.symbol || prev.latestLlmSymbol,
+          latestLlmPassed: firstLog?.passedRiskGuard ?? prev.latestLlmPassed,
+          latestLlmRiskWarning: firstLog?.riskWarning || prev.latestLlmRiskWarning,
+          latestLlmTime: firstLog?.createTime?.replace('T', ' ') || prev.latestLlmTime,
+        }));
+      }
+    } catch (err) {
+      console.warn('拉取最新策略遥测数据异常:', err);
+    }
+  }
+
+  // 注释：乐观更新本地状态
+  // 时间：2026/11/23
+  // 作者：郭翰林
+  function updateStatus(updater: (prev: StrategyStatusResponse | null) => StrategyStatusResponse | null) {
+    setData((prev) => ({
+      ...prev,
+      status: updater(prev.status),
+    }));
+  }
+
   useEffect(() => {
     let active = true;
 
-    async function fetchInitialData() {
-      try {
-        const statusRes = await NetWorkController.getStrategyStatus();
-        const isPaper = statusRes?.data?.isPaperMode;
-        const [posRes, posListRes, historyRes] = await Promise.all([
-          NetWorkController.getCurrentPosition(isPaper),
-          NetWorkController.getCurrentPositions(isPaper),
-          NetWorkController.getLlmDecisionHistory(),
-        ]);
-        if (active && statusRes?.data) {
-          const firstLog = historyRes?.data?.list?.[0];
-          const fetchedPositions = posListRes?.data || (posRes?.data ? [posRes.data] : []);
-          setData((prev) => ({
-            ...prev,
-            status: statusRes.data,
-            position: posRes?.data || null,
-            positions: fetchedPositions,
-            latestLlmDecision: firstLog?.decision || prev.latestLlmDecision,
-            llmConfidence: firstLog?.confidence ?? prev.llmConfidence,
-            latestLlmReasoning: firstLog?.reasoning || prev.latestLlmReasoning,
-            latestLlmProvider: firstLog?.provider || prev.latestLlmProvider,
-            latestLlmModelName: firstLog?.modelName || prev.latestLlmModelName,
-            latestLlmSymbol: firstLog?.symbol || prev.latestLlmSymbol,
-            latestLlmPassed: firstLog?.passedRiskGuard ?? prev.latestLlmPassed,
-            latestLlmRiskWarning: firstLog?.riskWarning || prev.latestLlmRiskWarning,
-            latestLlmTime: firstLog?.createTime?.replace('T', ' ') || prev.latestLlmTime,
-          }));
-        }
-      } catch (err) {
-        console.warn('初次加载数据错误:', err);
-      }
-    }
-
-    fetchInitialData();
+    refetch();
 
     function getTelemetryWsUrl(): string {
       if (process.env.NEXT_PUBLIC_WS_URL) {
@@ -168,5 +186,9 @@ export function useQuantTelemetry() {
     };
   }, []);
 
-  return data;
+  return {
+    ...data,
+    refetch,
+    updateStatus,
+  };
 }
