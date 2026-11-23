@@ -12,9 +12,9 @@ public class StrategyUpdateParamDto {
     @Schema(description = "监控目标币种池逗号分隔，例如 BTCUSDT,ETHUSDT,SOLUSDT")
     private String targetSymbols;
 
-    @Schema(description = "杠杆倍数 (1-10)", example = "5")
+    @Schema(description = "杠杆倍数 (1-20)", example = "5")
     @Min(value = 1, message = "杠杆最小为 1")
-    @Max(value = 10, message = "杠杆最大为 10")
+    @Max(value = 20, message = "杠杆最大为 20")
     private Integer leverage;
 
     @Schema(description = "是否启用模拟仓: 1-模拟盘, 0-实盘", example = "1")

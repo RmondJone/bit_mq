@@ -13,6 +13,7 @@ import com.bitmq.mapper.StrategyConfigMapper;
 import com.bitmq.mapper.TradeOrderMapper;
 import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.strategy.engine.QuantStrategyEngine;
+import com.bitmq.market.client.MarketWebSocketClient;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -28,6 +29,7 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.Arrays;
 import java.util.List;
 
 @Tag(name = "策略运行与控制接口")
@@ -41,6 +43,7 @@ public class AppStrategyController {
     private final TradingPositionMapper tradingPositionMapper;
     private final TradeOrderMapper tradeOrderMapper;
     private final ExchangeGatewayFactory gatewayFactory;
+    private final MarketWebSocketClient marketWebSocketClient;
 
     @Operation(summary = "启动量化策略")
     @PostMapping("/start")
@@ -68,7 +71,9 @@ public class AppStrategyController {
     public Result<Void> updateConfig(@Valid @RequestBody StrategyUpdateParamDto param) {
         StrategyConfig config = strategyEngine.getOrCreateConfig();
         if (param.getTargetSymbols() != null && !param.getTargetSymbols().trim().isEmpty()) {
-            config.setTargetSymbols(param.getTargetSymbols().trim());
+            String symbols = param.getTargetSymbols().trim();
+            config.setTargetSymbols(symbols);
+            marketWebSocketClient.registerSymbols(Arrays.asList(symbols.split(",")));
         }
         if (param.getLeverage() != null) {
             config.setLeverage(param.getLeverage());

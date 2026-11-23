@@ -16,7 +16,11 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -31,9 +35,9 @@ public class MarketWebSocketClient {
     private static final String OKX_WS_URL = "wss://ws.okx.com:443/ws/v5/public";
     private static final String OKX_REST_URL = "https://www.okx.com";
 
-    private static final List<String> SUPPORTED_SYMBOLS = List.of(
+    private final Set<String> supportedSymbols = new CopyOnWriteArraySet<>(List.of(
             "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "DOGEUSDT"
-    );
+    ));
 
     private final OkHttpClient client = new OkHttpClient.Builder()
             .readTimeout(10, TimeUnit.SECONDS)
@@ -51,6 +55,27 @@ public class MarketWebSocketClient {
         syncAllPricesViaRest(true);
         // 2. 建立实时 WebSocket 连接
         connect();
+    }
+
+    public void registerSymbols(Collection<String> symbols) {
+        if (symbols == null || symbols.isEmpty()) {
+            return;
+        }
+        List<String> newSymbols = new ArrayList<>();
+        for (String sym : symbols) {
+            String trimmed = sym.trim();
+            if (!trimmed.isEmpty() && supportedSymbols.add(trimmed)) {
+                newSymbols.add(trimmed);
+            }
+        }
+        if (!newSymbols.isEmpty()) {
+            for (String sym : newSymbols) {
+                fetchRestPrice(sym, true);
+            }
+            if (isConnected.get() && webSocket != null) {
+                sendSubscribeForSymbols(webSocket, newSymbols);
+            }
+        }
     }
 
     private synchronized void connect() {
@@ -108,13 +133,20 @@ public class MarketWebSocketClient {
     }
 
     private void sendSubscribeMessage(WebSocket ws) {
+        sendSubscribeForSymbols(ws, new ArrayList<>(supportedSymbols));
+    }
+
+    private void sendSubscribeForSymbols(WebSocket ws, List<String> symbols) {
+        if (symbols == null || symbols.isEmpty()) {
+            return;
+        }
         try {
             StringBuilder sb = new StringBuilder();
             sb.append("{\"op\":\"subscribe\",\"args\":[");
-            for (int i = 0; i < SUPPORTED_SYMBOLS.size(); i++) {
-                String instId = toOkxInstId(SUPPORTED_SYMBOLS.get(i));
+            for (int i = 0; i < symbols.size(); i++) {
+                String instId = toOkxInstId(symbols.get(i));
                 sb.append("{\"channel\":\"tickers\",\"instId\":\"").append(instId).append("\"}");
-                if (i < SUPPORTED_SYMBOLS.size() - 1) {
+                if (i < symbols.size() - 1) {
                     sb.append(",");
                 }
             }
@@ -140,7 +172,7 @@ public class MarketWebSocketClient {
     }
 
     public void syncAllPricesViaRest(boolean isInitialSync) {
-        for (String symbol : SUPPORTED_SYMBOLS) {
+        for (String symbol : supportedSymbols) {
             fetchRestPrice(symbol, isInitialSync);
         }
     }

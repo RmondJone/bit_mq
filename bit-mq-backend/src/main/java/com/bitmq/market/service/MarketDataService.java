@@ -1,20 +1,28 @@
 package com.bitmq.market.service;
 
+import com.bitmq.domain.dto.MarketSymbolResponseDto;
 import com.bitmq.market.indicator.TechnicalIndicatorCalculator;
 import com.bitmq.market.model.KlineBar;
 import com.bitmq.market.model.MarketSnapshot;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 @Slf4j
 @Service
@@ -22,17 +30,27 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public class MarketDataService {
 
     private final TechnicalIndicatorCalculator indicatorCalculator;
+    private final ObjectMapper objectMapper;
 
     private final Map<String, BigDecimal> currentPrices = new ConcurrentHashMap<>();
     private final Map<String, BigDecimal> markPrices = new ConcurrentHashMap<>();
     private final Map<String, List<KlineBar>> klineHistory = new ConcurrentHashMap<>();
+    private final List<MarketSymbolResponseDto> cachedSymbols = new CopyOnWriteArrayList<>();
+
+    private final OkHttpClient httpClient = new OkHttpClient.Builder()
+            .readTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .build();
+
+    private static final String OKX_INSTRUMENTS_URL = "https://www.okx.com/api/v5/public/instruments?instType=SWAP";
 
     private static final Map<String, BigDecimal> DEFAULT_BASE_PRICES = Map.of(
             "BTCUSDT", new BigDecimal("60000.00"),
             "ETHUSDT", new BigDecimal("2500.00"),
             "SOLUSDT", new BigDecimal("68.00"),
             "BNBUSDT", new BigDecimal("600.00"),
-            "DOGEUSDT", new BigDecimal("0.1500")
+            "DOGEUSDT", new BigDecimal("0.1500"),
+            "NVDAUSDT", new BigDecimal("140.00")
     );
 
     @PostConstruct
@@ -88,7 +106,7 @@ public class MarketDataService {
     }
 
     public BigDecimal getCurrentPrice(String symbol) {
-        return currentPrices.getOrDefault(symbol, DEFAULT_BASE_PRICES.getOrDefault(symbol, new BigDecimal("60000.00")));
+        return currentPrices.getOrDefault(symbol, DEFAULT_BASE_PRICES.getOrDefault(symbol, new BigDecimal("10.00")));
     }
 
     public BigDecimal getMarkPrice(String symbol) {
@@ -96,7 +114,10 @@ public class MarketDataService {
     }
 
     public List<KlineBar> getKlineHistory(String symbol) {
-        return klineHistory.getOrDefault(symbol, new ArrayList<>());
+        return klineHistory.computeIfAbsent(symbol, s -> {
+            initSymbol(s, getCurrentPrice(s));
+            return klineHistory.get(s);
+        });
     }
 
     public MarketSnapshot getSnapshot(String symbol) {
@@ -144,5 +165,116 @@ public class MarketDataService {
                 .bollingerLower(lower)
                 .timestamp(System.currentTimeMillis())
                 .build();
+    }
+
+    public List<MarketSymbolResponseDto> getAllSupportedSymbols() {
+        if (!cachedSymbols.isEmpty()) {
+            return cachedSymbols;
+        }
+        fetchSymbolsFromOkx();
+        if (cachedSymbols.isEmpty()) {
+            initFallbackSymbols();
+        }
+        return cachedSymbols;
+    }
+
+    private synchronized void fetchSymbolsFromOkx() {
+        if (!cachedSymbols.isEmpty()) {
+            return;
+        }
+        try {
+            Request request = new Request.Builder().url(OKX_INSTRUMENTS_URL).build();
+            try (Response response = httpClient.newCall(request).execute()) {
+                if (response.isSuccessful() && response.body() != null) {
+                    JsonNode root = objectMapper.readTree(response.body().string());
+                    if ("0".equals(root.path("code").asText()) && root.has("data")) {
+                        List<MarketSymbolResponseDto> list = new ArrayList<>();
+                        for (JsonNode item : root.path("data")) {
+                            String instId = item.path("instId").asText();
+                            String settleCcy = item.path("settleCcy").asText();
+                            String state = item.path("state").asText();
+
+                            if ("USDT".equalsIgnoreCase(settleCcy) && "live".equalsIgnoreCase(state) && instId.endsWith("-USDT-SWAP")) {
+                                String baseAsset = instId.substring(0, instId.indexOf("-USDT-SWAP"));
+                                String symbol = baseAsset + "USDT";
+                                int lever = item.path("lever").asInt(20);
+                                String instCategory = item.path("instCategory").asText();
+
+                                String category = "加密货币";
+                                String displayName = baseAsset;
+
+                                if ("3".equals(instCategory) || "NVDA".equalsIgnoreCase(baseAsset) || "TSLA".equalsIgnoreCase(baseAsset) || "AAPL".equalsIgnoreCase(baseAsset)) {
+                                    category = "美股合约/合成资产";
+                                    if ("NVDA".equalsIgnoreCase(baseAsset)) displayName = "NVIDIA Corporation (英伟达)";
+                                    else if ("TSLA".equalsIgnoreCase(baseAsset)) displayName = "Tesla Inc (特斯拉)";
+                                    else if ("AAPL".equalsIgnoreCase(baseAsset)) displayName = "Apple Inc (苹果)";
+                                } else if ("BTC".equalsIgnoreCase(baseAsset)) {
+                                    displayName = "Bitcoin";
+                                    category = "主流 Layer1";
+                                } else if ("ETH".equalsIgnoreCase(baseAsset)) {
+                                    displayName = "Ethereum";
+                                    category = "主流 Layer1";
+                                } else if ("SOL".equalsIgnoreCase(baseAsset)) {
+                                    displayName = "Solana";
+                                    category = "高性能公链";
+                                } else if ("DOGE".equalsIgnoreCase(baseAsset) || "PEPE".equalsIgnoreCase(baseAsset) || "SHIB".equalsIgnoreCase(baseAsset)) {
+                                    category = "Meme 概念";
+                                }
+
+                                list.add(MarketSymbolResponseDto.builder()
+                                        .symbol(symbol)
+                                        .baseAsset(baseAsset)
+                                        .settleCcy(settleCcy)
+                                        .displayName(displayName)
+                                        .category(category)
+                                        .maxLeverage(lever)
+                                        .build());
+                            }
+                        }
+
+                        // 置顶热门和特殊资产（如 NVDA, BTC, ETH, SOL, BNB, DOGE）
+                        list.sort((a, b) -> {
+                            int rankA = getSymbolRank(a.getSymbol());
+                            int rankB = getSymbolRank(b.getSymbol());
+                            if (rankA != rankB) return Integer.compare(rankA, rankB);
+                            return a.getSymbol().compareTo(b.getSymbol());
+                        });
+
+                        cachedSymbols.addAll(list);
+                        log.info("成功从 OKX 加载 {} 个永续合约交易对（含 NVDAUSDT 等）", cachedSymbols.size());
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("从 OKX 获取交易对列表失败，将加载保底列表: {}", e.getMessage());
+        }
+    }
+
+    private int getSymbolRank(String symbol) {
+        if ("BTCUSDT".equalsIgnoreCase(symbol)) return 1;
+        if ("ETHUSDT".equalsIgnoreCase(symbol)) return 2;
+        if ("SOLUSDT".equalsIgnoreCase(symbol)) return 3;
+        if ("NVDAUSDT".equalsIgnoreCase(symbol)) return 4;
+        if ("BNBUSDT".equalsIgnoreCase(symbol)) return 5;
+        if ("DOGEUSDT".equalsIgnoreCase(symbol)) return 6;
+        if (symbol.startsWith("TSLA") || symbol.startsWith("AAPL")) return 7;
+        return 50;
+    }
+
+    private synchronized void initFallbackSymbols() {
+        if (!cachedSymbols.isEmpty()) return;
+        List<MarketSymbolResponseDto> fallbacks = List.of(
+                MarketSymbolResponseDto.builder().symbol("NVDAUSDT").baseAsset("NVDA").settleCcy("USDT").displayName("NVIDIA Corporation (英伟达)").category("美股合约/合成资产").maxLeverage(50).build(),
+                MarketSymbolResponseDto.builder().symbol("BTCUSDT").baseAsset("BTC").settleCcy("USDT").displayName("Bitcoin").category("主流 Layer1").maxLeverage(100).build(),
+                MarketSymbolResponseDto.builder().symbol("ETHUSDT").baseAsset("ETH").settleCcy("USDT").displayName("Ethereum").category("主流 Layer1").maxLeverage(100).build(),
+                MarketSymbolResponseDto.builder().symbol("SOLUSDT").baseAsset("SOL").settleCcy("USDT").displayName("Solana").category("高性能公链").maxLeverage(50).build(),
+                MarketSymbolResponseDto.builder().symbol("BNBUSDT").baseAsset("BNB").settleCcy("USDT").displayName("BNB Chain").category("平台公链").maxLeverage(50).build(),
+                MarketSymbolResponseDto.builder().symbol("DOGEUSDT").baseAsset("DOGE").settleCcy("USDT").displayName("Dogecoin").category("Meme 概念").maxLeverage(50).build(),
+                MarketSymbolResponseDto.builder().symbol("PEPEUSDT").baseAsset("PEPE").settleCcy("USDT").displayName("Pepe").category("Meme 概念").maxLeverage(50).build(),
+                MarketSymbolResponseDto.builder().symbol("XRPUSDT").baseAsset("XRP").settleCcy("USDT").displayName("Ripple").category("支付协议").maxLeverage(50).build(),
+                MarketSymbolResponseDto.builder().symbol("SUIUSDT").baseAsset("SUI").settleCcy("USDT").displayName("Sui Network").category("Move公链").maxLeverage(50).build(),
+                MarketSymbolResponseDto.builder().symbol("AVAXUSDT").baseAsset("AVAX").settleCcy("USDT").displayName("Avalanche").category("高性能公链").maxLeverage(50).build()
+        );
+        cachedSymbols.addAll(fallbacks);
     }
 }

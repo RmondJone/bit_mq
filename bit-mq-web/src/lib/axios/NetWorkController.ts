@@ -15,6 +15,7 @@ import { OrderHistoryResponse } from '../modules/quant/models/response/orderHist
 import { SystemConfigListResponse } from '../modules/quant/models/response/systemConfig.response';
 import { LlmDecisionResponse, LlmDecisionLogListResponse } from '../modules/quant/models/response/llmDecision.response';
 import { CheckLlmResponse, CodePlanQuotaInfo } from '../modules/quant/models/response/checkLlm.response';
+import { MarketSymbolResponse } from '../modules/quant/models/response/marketSymbol.response';
 
 export class NetWorkController {
 
@@ -101,5 +102,10 @@ export class NetWorkController {
   /// 注释：单独查询大模型额度与配额使用情况
   static async checkLlmQuota(request: CheckLlmRequest): Promise<ApiResponse<CodePlanQuotaInfo>> {
     return post<CodePlanQuotaInfo>('/api/config/check-quota', request);
+  }
+
+  /// 注释：获取全量可交易合约币种列表 (含 NVDAUSDT 等 500+ 合约)
+  static async getMarketSymbols(): Promise<ApiResponse<MarketSymbolResponse[]>> {
+    return get<MarketSymbolResponse[]>('/api/market/symbols');
   }
 }
