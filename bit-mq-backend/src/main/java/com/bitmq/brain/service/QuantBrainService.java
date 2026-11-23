@@ -11,6 +11,8 @@ import com.bitmq.brain.client.MinimaxLlmClient;
 import com.bitmq.brain.client.OpenAiLlmClient;
 import com.bitmq.brain.dto.LlmDecisionDto;
 import com.bitmq.brain.prompt.QuantPromptBuilder;
+import com.bitmq.common.exception.BusinessException;
+import com.bitmq.common.response.ResultCode;
 import com.bitmq.domain.entity.LlmDecisionLog;
 import com.bitmq.domain.entity.StrategyConfig;
 import com.bitmq.mapper.LlmDecisionLogMapper;
@@ -59,14 +61,18 @@ public class QuantBrainService {
 
     /**
      * 后台自主连续决策推演调度
-     * 每 12 秒自动对当前活跃币种进行多模型量化技术推演，保证终端无需人工触发即可实时显示决策原因
+     * 仅当量化策略处于 RUNNING 状态时，每 12 秒自动对当前活跃币种进行多模型量化技术推演
+     * 未启动策略时坚决拒绝并终止任何推演，避免无谓消耗大模型 API Token
      */
     @Scheduled(fixedRate = 12000)
     public void backgroundAutonomousDecisionLoop() {
         try {
             StrategyConfig config = strategyConfigMapper.selectById(1L);
+            if (config == null || !"RUNNING".equalsIgnoreCase(config.getStatus())) {
+                return;
+            }
             String symbol = "BTCUSDT";
-            if (config != null && config.getActiveSymbol() != null && !config.getActiveSymbol().trim().isEmpty()) {
+            if (config.getActiveSymbol() != null && !config.getActiveSymbol().trim().isEmpty()) {
                 symbol = config.getActiveSymbol().trim();
             }
             evaluateSymbol(symbol);
@@ -77,14 +83,21 @@ public class QuantBrainService {
 
     /**
      * 对指定交易对进行大模型研判，支持 1~2 个大模型，2 个大模型时启用交叉验证
+     * 严格防守门禁：量化策略未处于 RUNNING 状态时，拒绝任何大模型推演
      */
     public LlmDecisionDto evaluateSymbol(String symbol) {
+        StrategyConfig config = strategyConfigMapper.selectById(1L);
+        if (config == null || !"RUNNING".equalsIgnoreCase(config.getStatus())) {
+            String currentStatus = config != null ? config.getStatus() : "null";
+            log.warn("量化策略未启动 (当前状态: {})，拒绝进行大模型推演研判！", currentStatus);
+            throw new BusinessException(ResultCode.STRATEGY_NOT_RUNNING.getCode(), "策略未启动，拒绝推演！请先在控制面板启动策略");
+        }
+
         long startTime = System.currentTimeMillis();
         MarketSnapshot snapshot = marketDataService.getSnapshot(symbol);
 
         String providerStr = "DEEPSEEK";
-        StrategyConfig config = strategyConfigMapper.selectById(1L);
-        if (config != null && config.getLlmProvider() != null && !config.getLlmProvider().trim().isEmpty()) {
+        if (config.getLlmProvider() != null && !config.getLlmProvider().trim().isEmpty()) {
             providerStr = config.getLlmProvider().trim();
         }
 

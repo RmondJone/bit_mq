@@ -58,6 +58,7 @@ export default function DashboardPage() {
             onRefresh={handleManualRefresh}
           />
           <LlmBrainTerminal
+            strategyStatus={telemetry.status?.strategyStatus}
             currentProvider={telemetry.status?.llmProvider}
             latestDecision={telemetry.latestLlmDecision}
             latestConfidence={telemetry.llmConfidence}

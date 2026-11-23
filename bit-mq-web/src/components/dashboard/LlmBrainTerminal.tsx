@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Cpu, Sparkles, RefreshCw, CheckCircle2, AlertOctagon, ShieldCheck, Activity, Layers } from 'lucide-react';
+import { Cpu, AlertOctagon, Activity, Layers } from 'lucide-react';
 import { LlmDecisionLogItem } from '@/lib/modules/quant/models/response/llmDecision.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 
 interface Props {
+  strategyStatus?: string;
   currentProvider?: string;
   latestDecision?: string;
   latestConfidence?: number;
@@ -21,6 +22,7 @@ interface Props {
 // 时间：2026/11/21
 // 作者：BitQuant
 export function LlmBrainTerminal({
+  strategyStatus = 'STOPPED',
   currentProvider = 'DEEPSEEK',
   latestDecision = 'HOLD',
   latestConfidence = 80,
@@ -31,14 +33,18 @@ export function LlmBrainTerminal({
   latestPassed = 1,
   onRefresh,
 }: Props) {
+  const isRunning = strategyStatus === 'RUNNING';
   const [logs, setLogs] = useState<LlmDecisionLogItem[]>([]);
-  const [testing, setTesting] = useState(false);
 
   // 本地实时决策状态，支持 WebSocket 遥测与轮询自动回填
   const [activeDecision, setActiveDecision] = useState({
     decision: latestDecision,
     confidence: latestConfidence,
-    reasoning: latestReasoning || '量化大脑自主感知市场行情中，正在对盘口进行连续推演...',
+    reasoning:
+      latestReasoning ||
+      (isRunning
+        ? '量化大脑自主感知市场行情中，正在对盘口进行连续推演...'
+        : '策略未启动，大模型推演处于休眠防守状态。启动策略后将自动进行盘口实时研判。'),
     modelName: latestModelName || 'Autonomous-Quant-Engine',
     time: latestTime || '实时',
     riskWarning: latestRiskWarning || '',
@@ -93,20 +99,6 @@ export function LlmBrainTerminal({
     }
   }
 
-  // 注释：手动触发一次即时感知推演
-  async function handleTriggerEvaluate() {
-    setTesting(true);
-    try {
-      const res = await NetWorkController.evaluateSymbol({ symbol: 'BTCUSDT' });
-      await fetchHistory();
-      onRefresh();
-    } catch (e: any) {
-      alert('评估异常: ' + e.message);
-    } finally {
-      setTesting(false);
-    }
-  }
-
   // 注释：渲染头部与当前占用的模型标签
   function renderHeader() {
     const isDual = currentProvider.includes(',');
@@ -114,54 +106,53 @@ export function LlmBrainTerminal({
 
     return (
       <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-crypto-border gap-2">
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2 flex-wrap min-w-0">
+          <div className="flex items-center gap-1.5 flex-shrink-0">
             <Cpu className="w-4 h-4 text-purple-400" />
             <span className="text-sm font-bold text-gray-200">LLM 量化决策大脑终端</span>
           </div>
 
           {/* 展示当前占用的模型驱动标识 */}
-          <div className="flex items-center gap-1">
-            <span className="text-[10px] text-gray-400">驱动占用:</span>
+          <div className="flex items-center gap-1 flex-wrap">
+            <span className="text-[10px] text-gray-400 whitespace-nowrap">驱动占用:</span>
             {providerList.map((p) => (
               <span
                 key={p}
-                className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-purple-900/60 border border-purple-500/50 text-purple-300 shadow-sm"
+                className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-purple-900/60 border border-purple-500/50 text-purple-300 shadow-sm whitespace-nowrap"
               >
                 {p}
               </span>
             ))}
             {isDual ? (
-              <span className="px-1.5 py-0.5 rounded text-[10px] bg-blue-950 text-blue-300 border border-blue-800 font-semibold flex items-center gap-1">
+              <span className="px-1.5 py-0.5 rounded text-[10px] bg-blue-950 text-blue-300 border border-blue-800 font-semibold flex items-center gap-1 whitespace-nowrap">
                 <Layers className="w-2.5 h-2.5" />
                 双LLM交叉验证
               </span>
             ) : (
-              <span className="px-1.5 py-0.5 rounded text-[10px] bg-gray-800 text-gray-400 border border-gray-700">
+              <span className="px-1.5 py-0.5 rounded text-[10px] bg-gray-800 text-gray-400 border border-gray-700 whitespace-nowrap">
                 单模型驱动
               </span>
             )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 text-[11px] text-green-400 font-mono">
-            <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500" />
-            </span>
-            <span>自主推演已开启</span>
-          </div>
-
-          <button
-            onClick={handleTriggerEvaluate}
-            disabled={testing}
-            title="强制触发一次即时深度推演"
-            className="flex items-center gap-1 px-2.5 py-1 bg-purple-600/80 hover:bg-purple-600 text-white text-xs font-semibold rounded shadow transition-all border border-purple-500/30"
-          >
-            {testing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-            即时感知
-          </button>
+        <div className="flex items-center gap-2 flex-shrink-0 whitespace-nowrap">
+          {isRunning ? (
+            <div className="flex items-center gap-1 text-[11px] text-green-400 font-mono whitespace-nowrap flex-shrink-0">
+              <span className="relative flex h-2 w-2">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500" />
+              </span>
+              <span className="whitespace-nowrap">自主推演运行中</span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1 text-[11px] text-gray-400 font-mono whitespace-nowrap flex-shrink-0">
+              <span className="relative flex h-2 w-2">
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-gray-500" />
+              </span>
+              <span className="whitespace-nowrap">推演已休眠 (策略未启动)</span>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -176,6 +167,12 @@ export function LlmBrainTerminal({
 
     return (
       <div className="mt-3 p-3.5 rounded-lg bg-gradient-to-br from-gray-900/90 via-[#131722] to-gray-900/80 border border-purple-900/40 shadow-inner">
+        {!isRunning && (
+          <div className="mb-2.5 px-3 py-2 rounded bg-amber-950/40 border border-amber-800/60 text-amber-300 text-xs flex items-center gap-2">
+            <AlertOctagon className="w-4 h-4 text-amber-400 flex-shrink-0" />
+            <span>【推演休眠中】策略未启动，拒绝执行任何大模型推演。请在控制面板启动策略以激活研判。</span>
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 border-b border-gray-800/80 pb-2">
           <div className="flex items-center gap-2">
             <span className="text-xs text-gray-400">实时推演动作:</span>
@@ -243,7 +240,9 @@ export function LlmBrainTerminal({
         </div>
         {logs.length === 0 ? (
           <div className="text-xs text-gray-500 text-center py-4 font-mono">
-            量化感知引擎已接入后台，正在持续产生推演日志...
+            {isRunning
+              ? '量化感知引擎已接入后台，正在持续产生推演日志...'
+              : '策略未启动，推演引擎处于休眠状态。启动策略后将自动生成推演日志。'}
           </div>
         ) : (
           logs.map((item) => {
