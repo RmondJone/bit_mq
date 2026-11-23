@@ -93,35 +93,80 @@ public class CandidateCoinScanner {
     }
 
     private double evaluateMomentumScore(MarketSnapshot snapshot) {
-        double score = 50.0;
         BigDecimal price = snapshot.getCurrentPrice();
-
-        // 1. EMA 顺势加分: 价格高于 EMA20 且 EMA20 高于 EMA50
-        if (snapshot.getEma20() != null && price.compareTo(snapshot.getEma20()) > 0) {
-            score += 15.0;
-        }
-        if (snapshot.getEma20() != null && snapshot.getEma50() != null &&
-                snapshot.getEma20().compareTo(snapshot.getEma50()) > 0) {
-            score += 15.0;
+        if (price == null || price.compareTo(BigDecimal.ZERO) <= 0) {
+            return 0.0;
         }
 
-        // 2. RSI 状态: 40~65 适中健康上涨区间最佳
-        if (snapshot.getRsi14() != null) {
-            double rsi = snapshot.getRsi14().doubleValue();
-            if (rsi >= 40.0 && rsi <= 65.0) {
-                score += 15.0;
-            } else if (rsi < 30.0) {
-                score += 20.0; // 超卖反弹机会
-            } else if (rsi > 75.0) {
-                score -= 10.0; // 超买追高风险
+        double bullishScore = 50.0;
+        double bearishScore = 50.0;
+
+        // 1. 均线排列判断 (EMA20, EMA50, EMA200)
+        BigDecimal ema20 = snapshot.getEma20();
+        BigDecimal ema50 = snapshot.getEma50();
+        BigDecimal ema200 = snapshot.getEma200();
+
+        if (ema20 != null) {
+            if (price.compareTo(ema20) > 0) {
+                bullishScore += 15.0;
+            } else if (price.compareTo(ema20) < 0) {
+                bearishScore += 15.0;
             }
         }
 
-        // 3. MACD 红柱扩张
-        if (snapshot.getMacdHist() != null && snapshot.getMacdHist().compareTo(BigDecimal.ZERO) > 0) {
-            score += 10.0;
+        if (ema20 != null && ema50 != null) {
+            if (ema20.compareTo(ema50) > 0) {
+                bullishScore += 15.0;
+            } else if (ema20.compareTo(ema50) < 0) {
+                bearishScore += 15.0;
+            }
         }
 
-        return score;
+        if (ema50 != null && ema200 != null) {
+            if (ema50.compareTo(ema200) > 0) {
+                bullishScore += 10.0;
+            } else if (ema50.compareTo(ema200) < 0) {
+                bearishScore += 10.0;
+            }
+        }
+
+        // 2. RSI 动能区间
+        if (snapshot.getRsi14() != null) {
+            double rsi = snapshot.getRsi14().doubleValue();
+            // 多头动能：健康上升通道 (45~65) 或 极度超卖反弹 (< 25)
+            if (rsi >= 45.0 && rsi <= 65.0) {
+                bullishScore += 15.0;
+            } else if (rsi < 25.0) {
+                bullishScore += 15.0;
+            }
+
+            // 空头动能：顺势破位下行通道 (35~52) 或 极度超买顶背离/滞涨见顶 (> 75)
+            if (rsi >= 35.0 && rsi <= 52.0) {
+                bearishScore += 15.0;
+            } else if (rsi > 75.0) {
+                bearishScore += 15.0;
+            }
+        }
+
+        // 3. MACD 动能共振
+        if (snapshot.getMacdHist() != null && snapshot.getMacdDif() != null && snapshot.getMacdDea() != null) {
+            if (snapshot.getMacdHist().compareTo(BigDecimal.ZERO) > 0 && snapshot.getMacdDif().compareTo(snapshot.getMacdDea()) > 0) {
+                bullishScore += 15.0;
+            } else if (snapshot.getMacdHist().compareTo(BigDecimal.ZERO) < 0 && snapshot.getMacdDif().compareTo(snapshot.getMacdDea()) < 0) {
+                bearishScore += 15.0;
+            }
+        }
+
+        // 4. 24h 涨跌动量
+        if (snapshot.getChange24hPct() != null) {
+            if (snapshot.getChange24hPct().compareTo(BigDecimal.ZERO) > 0) {
+                bullishScore += 5.0;
+            } else if (snapshot.getChange24hPct().compareTo(BigDecimal.ZERO) < 0) {
+                bearishScore += 5.0;
+            }
+        }
+
+        // 最终返回单边最强动能得分，无论是多头暴涨还是空头下破，都能平等入选送入大模型研判
+        return Math.max(bullishScore, bearishScore);
     }
 }

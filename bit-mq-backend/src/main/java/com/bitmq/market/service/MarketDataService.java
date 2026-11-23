@@ -71,7 +71,6 @@ public class MarketDataService {
         if (realPrice == null || realPrice.compareTo(BigDecimal.ZERO) <= 0) {
             return;
         }
-        initSymbol(symbol, realPrice);
         if (change24h != null) {
             change24hMap.put(symbol, change24h);
         }
@@ -84,6 +83,7 @@ public class MarketDataService {
         if (ask1 != null && ask1.compareTo(BigDecimal.ZERO) > 0) {
             ask1Map.put(symbol, ask1);
         }
+        initSymbol(symbol, realPrice, change24h);
         log.info("币种 {} 市场基准行情已更新为真实行情: price={}, change24h={}, volume24h={}", symbol, realPrice, change24h, volume24h);
     }
 
@@ -92,19 +92,30 @@ public class MarketDataService {
     }
 
     private void initSymbol(String symbol, BigDecimal basePrice) {
+        initSymbol(symbol, basePrice, change24hMap.get(symbol));
+    }
+
+    private void initSymbol(String symbol, BigDecimal basePrice, BigDecimal change24h) {
         currentPrices.put(symbol, basePrice);
         markPrices.put(symbol, basePrice);
 
         List<KlineBar> bars = new CopyOnWriteArrayList<>();
         long now = System.currentTimeMillis();
-        for (int i = 60; i >= 0; i--) {
-            BigDecimal noise = BigDecimal.valueOf((Math.random() - 0.49) * 0.005).multiply(basePrice);
-            BigDecimal price = basePrice.add(noise).setScale(4, RoundingMode.HALF_UP);
+        int totalBars = 240;
+
+        double driftPct = (change24h != null) ? change24h.doubleValue() * (240.0 / 1440.0) : 0.0;
+        BigDecimal startPrice = basePrice.divide(BigDecimal.valueOf(1.0 + driftPct), 4, RoundingMode.HALF_UP);
+        BigDecimal priceStep = basePrice.subtract(startPrice).divide(BigDecimal.valueOf(totalBars), 4, RoundingMode.HALF_UP);
+
+        for (int i = totalBars; i >= 0; i--) {
+            BigDecimal trendPrice = startPrice.add(priceStep.multiply(BigDecimal.valueOf(totalBars - i)));
+            BigDecimal noise = BigDecimal.valueOf((Math.random() - 0.49) * 0.002).multiply(trendPrice);
+            BigDecimal price = trendPrice.add(noise).setScale(4, RoundingMode.HALF_UP);
             bars.add(KlineBar.builder()
                     .openTime(now - i * 60000L)
                     .open(price)
-                    .high(price.multiply(new BigDecimal("1.002")).setScale(4, RoundingMode.HALF_UP))
-                    .low(price.multiply(new BigDecimal("0.998")).setScale(4, RoundingMode.HALF_UP))
+                    .high(price.multiply(new BigDecimal("1.001")).setScale(4, RoundingMode.HALF_UP))
+                    .low(price.multiply(new BigDecimal("0.999")).setScale(4, RoundingMode.HALF_UP))
                     .close(price)
                     .volume(new BigDecimal("150.00"))
                     .closeTime(now - i * 60000L + 59999L)
@@ -121,9 +132,26 @@ public class MarketDataService {
         List<KlineBar> bars = klineHistory.computeIfAbsent(symbol, k -> new CopyOnWriteArrayList<>());
         if (!bars.isEmpty()) {
             KlineBar last = bars.get(bars.size() - 1);
-            last.setClose(price);
-            if (price.compareTo(last.getHigh()) > 0) last.setHigh(price);
-            if (price.compareTo(last.getLow()) < 0) last.setLow(price);
+            long now = System.currentTimeMillis();
+            if (last.getCloseTime() > 0 && now > last.getCloseTime()) {
+                KlineBar newBar = KlineBar.builder()
+                        .openTime(last.getCloseTime() + 1)
+                        .open(last.getClose())
+                        .high(price.max(last.getClose()))
+                        .low(price.min(last.getClose()))
+                        .close(price)
+                        .volume(new BigDecimal("100.00"))
+                        .closeTime(last.getCloseTime() + 60000L)
+                        .build();
+                bars.add(newBar);
+                if (bars.size() > 300) {
+                    bars.remove(0);
+                }
+            } else {
+                last.setClose(price);
+                if (price.compareTo(last.getHigh()) > 0) last.setHigh(price);
+                if (price.compareTo(last.getLow()) < 0) last.setLow(price);
+            }
         } else {
             initSymbol(symbol, price);
         }
@@ -323,9 +351,10 @@ public class MarketDataService {
         BigDecimal lower = indicatorCalculator.calculateBollingerBand(bars, 20, 2.0, false);
         BigDecimal middle = upper.add(lower).divide(BigDecimal.valueOf(2), 4, RoundingMode.HALF_UP);
 
-        BigDecimal macdDif = ema20.subtract(ema50);
-        BigDecimal macdDea = macdDif.multiply(new BigDecimal("0.8")).setScale(4, RoundingMode.HALF_UP);
-        BigDecimal macdHist = macdDif.subtract(macdDea).multiply(BigDecimal.valueOf(2)).setScale(4, RoundingMode.HALF_UP);
+        TechnicalIndicatorCalculator.MacdResult macd = indicatorCalculator.calculateMacd(bars);
+        BigDecimal macdDif = macd.getDif();
+        BigDecimal macdDea = macd.getDea();
+        BigDecimal macdHist = macd.getHistogram();
 
         BigDecimal change24h = change24hMap.get(symbol);
         if (change24h == null && bars != null && bars.size() >= 2) {

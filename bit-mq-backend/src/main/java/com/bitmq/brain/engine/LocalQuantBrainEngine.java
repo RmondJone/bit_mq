@@ -62,15 +62,15 @@ public class LocalQuantBrainEngine {
         boolean isBullishEma = hasEma
                 && currentPrice.compareTo(ema20) > 0
                 && ema20.compareTo(ema50) > 0
-                && ema50.compareTo(ema200) > 0;
+                && (ema50.compareTo(ema200) > 0 || currentPrice.compareTo(ema200) > 0);
         boolean isBearishEma = hasEma
                 && currentPrice.compareTo(ema20) < 0
                 && ema20.compareTo(ema50) < 0
-                && ema50.compareTo(ema200) < 0;
+                && (ema50.compareTo(ema200) < 0 || currentPrice.compareTo(ema200) < 0);
 
         // 2. 判断 RSI 动能区间
-        boolean isRsiHealthyBull = rsi != null && rsi.compareTo(new BigDecimal("48.0")) >= 0 && rsi.compareTo(new BigDecimal("68.0")) <= 0;
-        boolean isRsiHealthyBear = rsi != null && rsi.compareTo(new BigDecimal("32.0")) >= 0 && rsi.compareTo(new BigDecimal("52.0")) <= 0;
+        boolean isRsiHealthyBull = rsi != null && rsi.compareTo(new BigDecimal("45.0")) >= 0 && rsi.compareTo(new BigDecimal("68.0")) <= 0;
+        boolean isRsiHealthyBear = rsi != null && rsi.compareTo(new BigDecimal("32.0")) >= 0 && rsi.compareTo(new BigDecimal("55.0")) <= 0;
         boolean isRsiOverbought = rsi != null && rsi.compareTo(new BigDecimal("70.0")) > 0;
         boolean isRsiOversold = rsi != null && rsi.compareTo(new BigDecimal("30.0")) < 0;
 

@@ -1,6 +1,10 @@
 package com.bitmq.market.indicator;
 
 import com.bitmq.market.model.KlineBar;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -10,15 +14,21 @@ import java.util.List;
 @Component
 public class TechnicalIndicatorCalculator {
 
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class MacdResult {
+        private BigDecimal dif;
+        private BigDecimal dea;
+        private BigDecimal histogram;
+    }
+
     public BigDecimal calculateEma(List<KlineBar> bars, int period) {
         if (bars == null || bars.isEmpty() || period <= 0) {
             return BigDecimal.ZERO;
         }
         int count = bars.size();
-        if (count < period) {
-            return bars.get(count - 1).getClose();
-        }
-
         BigDecimal multiplier = BigDecimal.valueOf(2.0 / (period + 1.0));
         BigDecimal ema = bars.get(0).getClose();
 
@@ -27,6 +37,42 @@ public class TechnicalIndicatorCalculator {
             ema = close.subtract(ema).multiply(multiplier).add(ema);
         }
         return ema.setScale(4, RoundingMode.HALF_UP);
+    }
+
+    public MacdResult calculateMacd(List<KlineBar> bars) {
+        if (bars == null || bars.isEmpty()) {
+            return new MacdResult(BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
+        }
+        int count = bars.size();
+        BigDecimal fastMult = BigDecimal.valueOf(2.0 / (12.0 + 1.0));
+        BigDecimal slowMult = BigDecimal.valueOf(2.0 / (26.0 + 1.0));
+        BigDecimal signalMult = BigDecimal.valueOf(2.0 / (9.0 + 1.0));
+
+        BigDecimal emaFast = bars.get(0).getClose();
+        BigDecimal emaSlow = bars.get(0).getClose();
+        BigDecimal dea = BigDecimal.ZERO;
+        BigDecimal dif = BigDecimal.ZERO;
+
+        for (int i = 0; i < count; i++) {
+            BigDecimal close = bars.get(i).getClose();
+            if (i > 0) {
+                emaFast = close.subtract(emaFast).multiply(fastMult).add(emaFast);
+                emaSlow = close.subtract(emaSlow).multiply(slowMult).add(emaSlow);
+            }
+            dif = emaFast.subtract(emaSlow);
+            if (i == 0) {
+                dea = dif;
+            } else {
+                dea = dif.subtract(dea).multiply(signalMult).add(dea);
+            }
+        }
+
+        BigDecimal hist = dif.subtract(dea).multiply(BigDecimal.valueOf(2)).setScale(4, RoundingMode.HALF_UP);
+        return new MacdResult(
+                dif.setScale(4, RoundingMode.HALF_UP),
+                dea.setScale(4, RoundingMode.HALF_UP),
+                hist
+        );
     }
 
     public BigDecimal calculateRsi(List<KlineBar> bars, int period) {
