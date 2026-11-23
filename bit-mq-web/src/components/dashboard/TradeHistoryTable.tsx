@@ -1,32 +1,34 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { History, RefreshCw, Filter } from 'lucide-react';
+import { History, RefreshCw, X } from 'lucide-react';
 import { TradeOrderItem } from '@/lib/modules/quant/models/response/orderHistory.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
+import { SymbolSearchFilter } from './SymbolSearchFilter';
 
 // 注释：历史开仓与平仓成交订单表格
-// 时间：2026/11/6
+// 时间：2026/11/23
 // 作者：BitQuant
 export function TradeHistoryTable() {
   const [orders, setOrders] = useState<TradeOrderItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [filterSymbol, setFilterSymbol] = useState('');
+  const [totalCount, setTotalCount] = useState(0);
 
-  useEffect(() => {
-    fetchOrders();
-  }, [filterSymbol]);
-
+  // 注释：根据币种筛选参数拉取历史订单
+  // 时间：2026/11/23
+  // 作者：BitQuant
   async function fetchOrders() {
     setLoading(true);
     try {
       const res = await NetWorkController.getOrderHistory({
         symbol: filterSymbol || undefined,
         pageNo: 1,
-        pageSize: 20,
+        pageSize: 50,
       });
       if (res?.data?.list) {
         setOrders(res.data.list);
+        setTotalCount(res.data.total ?? res.data.list.length);
       }
     } catch (e) {
       console.warn('获取历史订单失败:', e);
@@ -35,31 +37,58 @@ export function TradeHistoryTable() {
     }
   }
 
+  useEffect(() => {
+    fetchOrders();
+  }, [filterSymbol]);
+
+  // 注释：处理币种过滤变更
+  // 时间：2026/11/23
+  // 作者：BitQuant
+  function handleFilterSymbolChange(symbol: string) {
+    setFilterSymbol(symbol);
+  }
+
+  // 注释：清除当前币种筛选
+  // 时间：2026/11/23
+  // 作者：BitQuant
+  function handleClearFilter() {
+    setFilterSymbol('');
+  }
+
   // 注释：渲染表头与过滤栏
+  // 时间：2026/11/23
+  // 作者：BitQuant
   function renderHeaderBar() {
     return (
-      <div className="flex items-center justify-between pb-3 border-b border-crypto-border">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-crypto-border gap-3">
         <div className="flex items-center gap-2">
           <History className="w-4 h-4 text-blue-400" />
           <span className="text-sm font-bold text-gray-200">历史开仓与平仓订单明细</span>
+          <span className="text-[11px] text-gray-400 font-mono">({totalCount} 条记录)</span>
+          {filterSymbol && (
+            <span className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-blue-900/30 text-blue-300 border border-blue-700/50">
+              过滤: {filterSymbol}
+              <button
+                type="button"
+                onClick={handleClearFilter}
+                className="hover:text-white ml-0.5"
+                title="清空筛选"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1.5 text-xs text-gray-400 bg-gray-900 px-2 py-1 rounded border border-gray-700">
-            <Filter className="w-3.5 h-3.5" />
-            <select
-              value={filterSymbol}
-              onChange={(e) => setFilterSymbol(e.target.value)}
-              className="bg-transparent text-gray-200 focus:outline-none"
-            >
-              <option value="">全部币种</option>
-              <option value="BTCUSDT">BTCUSDT</option>
-              <option value="ETHUSDT">ETHUSDT</option>
-              <option value="SOLUSDT">SOLUSDT</option>
-            </select>
-          </div>
+          {/* 支持全量币种接口获取与关键词搜索过滤 */}
+          <SymbolSearchFilter
+            value={filterSymbol}
+            onChange={handleFilterSymbolChange}
+          />
 
           <button
+            type="button"
             onClick={fetchOrders}
             disabled={loading}
             className="p-1 text-gray-400 hover:text-white transition-all"
@@ -73,9 +102,15 @@ export function TradeHistoryTable() {
   }
 
   // 注释：渲染订单数据表格
+  // 时间：2026/11/23
+  // 作者：BitQuant
   function renderOrderList() {
     if (orders.length === 0) {
-      return <div className="text-xs text-gray-400 text-center py-8">暂无历史交易流水</div>;
+      return (
+        <div className="text-xs text-gray-400 text-center py-8">
+          {filterSymbol ? `未检索到 ${filterSymbol} 的历史交易流水` : '暂无历史交易流水'}
+        </div>
+      );
     }
 
     return (
@@ -101,7 +136,9 @@ export function TradeHistoryTable() {
                   <td className="py-2.5 text-gray-400">{item.createTime?.replace('T', ' ')}</td>
                   <td className="py-2.5 font-bold text-white">{item.symbol}</td>
                   <td className="py-2.5">
-                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${item.action === 'OPEN' ? 'bg-blue-900/40 text-blue-300' : 'bg-purple-900/40 text-purple-300'}`}>
+                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                      item.action === 'OPEN' ? 'bg-blue-900/40 text-blue-300' : 'bg-purple-900/40 text-purple-300'
+                    }`}>
                       {item.action === 'OPEN' ? '开仓' : '平仓'} {item.positionSide}
                     </span>
                   </td>

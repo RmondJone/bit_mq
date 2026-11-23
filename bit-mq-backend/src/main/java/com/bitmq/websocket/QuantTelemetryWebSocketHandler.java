@@ -71,6 +71,8 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
             BigDecimal totalBalance = gateway.getAccountBalanceUsdt();
             BigDecimal availableBalance = gateway.getAvailableBalanceUsdt();
 
+            QuantStrategyEngine.TodayPnlStats pnlStats = strategyEngine.calculateTodayPnl(totalBalance, config.getIsPaperMode());
+
             StrategyStatusResponseDto statusDto = StrategyStatusResponseDto.builder()
                     .strategyStatus(config.getStatus())
                     .currentState(strategyEngine.getCurrentState().name())
@@ -82,8 +84,8 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
                     .llmProvider(config.getLlmProvider())
                     .totalBalance(totalBalance != null ? totalBalance : BigDecimal.ZERO)
                     .availableBalance(availableBalance != null ? availableBalance : BigDecimal.ZERO)
-                    .todayPnl(BigDecimal.ZERO)
-                    .todayPnlPct(BigDecimal.ZERO)
+                    .todayPnl(pnlStats.getTodayPnl())
+                    .todayPnlPct(pnlStats.getTodayPnlPct())
                     .circuitBreakerActive(config.getCircuitBreakerActive())
                     .build();
 

@@ -33,7 +33,7 @@ public class AppTradeHistoryController {
         LambdaQueryWrapper<TradeOrder> wrapper = new LambdaQueryWrapper<>();
 
         if (param.getSymbol() != null && !param.getSymbol().trim().isEmpty()) {
-            wrapper.eq(TradeOrder::getSymbol, param.getSymbol().trim());
+            wrapper.like(TradeOrder::getSymbol, param.getSymbol().trim().toUpperCase());
         }
         wrapper.orderByDesc(TradeOrder::getCreateTime);
 

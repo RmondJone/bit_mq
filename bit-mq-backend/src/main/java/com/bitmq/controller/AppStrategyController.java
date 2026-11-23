@@ -98,25 +98,8 @@ public class AppStrategyController {
         BigDecimal totalBalance = gateway.getAccountBalanceUsdt();
         BigDecimal availableBalance = gateway.getAvailableBalanceUsdt();
 
-        // 统计今日已实现盈亏
-        LocalDateTime startOfDay = LocalDateTime.of(LocalDate.now(), LocalTime.MIN);
-        List<TradeOrder> todayOrders = tradeOrderMapper.selectList(
-                new LambdaQueryWrapper<TradeOrder>()
-                        .eq(TradeOrder::getAction, "CLOSE")
-                        .ge(TradeOrder::getCreateTime, startOfDay)
-        );
-
-        BigDecimal todayPnl = BigDecimal.ZERO;
-        for (TradeOrder order : todayOrders) {
-            if (order.getRealizedPnl() != null) {
-                todayPnl = todayPnl.add(order.getRealizedPnl());
-            }
-        }
-
-        BigDecimal todayPnlPct = BigDecimal.ZERO;
-        if (totalBalance != null && totalBalance.compareTo(BigDecimal.ZERO) > 0) {
-            todayPnlPct = todayPnl.divide(totalBalance, 4, RoundingMode.HALF_UP);
-        }
+        // 统计今日已实现盈亏与收益率 (统一复用 strategyEngine 逻辑及缓存)
+        QuantStrategyEngine.TodayPnlStats pnlStats = strategyEngine.calculateTodayPnl(totalBalance, config.getIsPaperMode());
 
         Long activeCount = tradingPositionMapper.selectCount(
                 new LambdaQueryWrapper<TradingPosition>().eq(TradingPosition::getStatus, "OPEN")
@@ -133,8 +116,8 @@ public class AppStrategyController {
                 .llmProvider(config.getLlmProvider())
                 .totalBalance(totalBalance != null ? totalBalance : BigDecimal.ZERO)
                 .availableBalance(availableBalance != null ? availableBalance : BigDecimal.ZERO)
-                .todayPnl(todayPnl)
-                .todayPnlPct(todayPnlPct)
+                .todayPnl(pnlStats.getTodayPnl())
+                .todayPnlPct(pnlStats.getTodayPnlPct())
                 .activePositionsCount(activeCount != null ? activeCount.intValue() : 0)
                 .circuitBreakerActive(config.getCircuitBreakerActive())
                 .build();

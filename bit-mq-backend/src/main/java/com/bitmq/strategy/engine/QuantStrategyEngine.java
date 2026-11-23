@@ -22,6 +22,8 @@ import com.bitmq.strategy.rule.HardStopLossRule;
 import com.bitmq.strategy.rule.LadderRetraceProfitRule;
 import com.bitmq.strategy.scanner.CandidateCoinScanner;
 import com.bitmq.strategy.statemachine.StrategyState;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -29,7 +31,9 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -53,6 +57,52 @@ public class QuantStrategyEngine {
     private final PositionPnLCalculator pnlCalculator;
 
     private final AtomicReference<StrategyState> currentState = new AtomicReference<>(StrategyState.IDLE);
+
+    @Getter
+    @AllArgsConstructor
+    public static class TodayPnlStats {
+        private final BigDecimal todayPnl;
+        private final BigDecimal todayPnlPct;
+    }
+
+    private volatile TodayPnlStats cachedTodayPnlStats = new TodayPnlStats(BigDecimal.ZERO, BigDecimal.ZERO);
+    private volatile long lastTodayPnlCalcTime = 0L;
+
+    public TodayPnlStats calculateTodayPnl(BigDecimal totalBalance, Integer isPaperMode) {
+        long now = System.currentTimeMillis();
+        // 缓存2秒，避免500ms的WebSocket tick高频扫库
+        if (now - lastTodayPnlCalcTime < 2000L && cachedTodayPnlStats != null) {
+            return cachedTodayPnlStats;
+        }
+        return forceRefreshTodayPnl(totalBalance, isPaperMode);
+    }
+
+    public synchronized TodayPnlStats forceRefreshTodayPnl(BigDecimal totalBalance, Integer isPaperMode) {
+        LocalDateTime startOfDay = LocalDateTime.of(LocalDate.now(), LocalTime.MIN);
+        LambdaQueryWrapper<TradeOrder> wrapper = new LambdaQueryWrapper<TradeOrder>()
+                .eq(TradeOrder::getAction, "CLOSE")
+                .ge(TradeOrder::getCreateTime, startOfDay);
+        if (isPaperMode != null) {
+            wrapper.eq(TradeOrder::getIsPaper, isPaperMode);
+        }
+        List<TradeOrder> todayOrders = tradeOrderMapper.selectList(wrapper);
+
+        BigDecimal todayPnl = BigDecimal.ZERO;
+        for (TradeOrder order : todayOrders) {
+            if (order.getRealizedPnl() != null) {
+                todayPnl = todayPnl.add(order.getRealizedPnl());
+            }
+        }
+
+        BigDecimal todayPnlPct = BigDecimal.ZERO;
+        if (totalBalance != null && totalBalance.compareTo(BigDecimal.ZERO) > 0) {
+            todayPnlPct = todayPnl.divide(totalBalance, 4, RoundingMode.HALF_UP);
+        }
+
+        cachedTodayPnlStats = new TodayPnlStats(todayPnl, todayPnlPct);
+        lastTodayPnlCalcTime = System.currentTimeMillis();
+        return cachedTodayPnlStats;
+    }
 
     public StrategyState getCurrentState() {
         return currentState.get();
@@ -371,6 +421,10 @@ public class QuantStrategyEngine {
         orderRecord.setIsPaper("PAPER".equalsIgnoreCase(exchangeType) ? 1 : 0);
         orderRecord.setCreateTime(LocalDateTime.now());
         tradeOrderMapper.insert(orderRecord);
+
+        // 平仓成交后立即刷新今日累计盈亏缓存
+        BigDecimal balance = gateway.getAccountBalanceUsdt();
+        forceRefreshTodayPnl(balance, "PAPER".equalsIgnoreCase(exchangeType) ? 1 : 0);
 
         log.info("【平仓成功】交易对: {}, 原因: {}, 毛盈亏: {} USDT, 净盈亏: {} USDT, 净收益率: {}% (双边手续费: {} USDT, 累计资金费: {} USDT)",
                 position.getSymbol(), reason, grossRealizedPnl, netRealizedPnl,
