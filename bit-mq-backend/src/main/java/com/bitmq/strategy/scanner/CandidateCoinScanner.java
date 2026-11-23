@@ -39,6 +39,10 @@ public class CandidateCoinScanner {
     }
 
     public String selectBestCandidate(List<String> candidateSymbols) {
+        return selectBestCandidate(candidateSymbols, Collections.emptySet());
+    }
+
+    public String selectBestCandidate(List<String> candidateSymbols, Set<String> holdingSymbols) {
         if (candidateSymbols == null || candidateSymbols.isEmpty()) {
             return null;
         }
@@ -50,6 +54,12 @@ public class CandidateCoinScanner {
         for (String rawSym : candidateSymbols) {
             String sym = rawSym != null ? rawSym.trim() : "";
             if (sym.isEmpty()) continue;
+
+            // 过滤：已持仓的币种直接跳过，避免同币种重复开单
+            if (holdingSymbols != null && holdingSymbols.contains(sym)) {
+                log.debug("币种 {} 已经持有活动仓位，跳过选币", sym);
+                continue;
+            }
 
             if (isCooldown(sym)) {
                 log.debug("币种 {} 处于冷却期，跳过扫描", sym);

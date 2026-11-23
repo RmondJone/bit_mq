@@ -25,7 +25,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 
 @Tag(name = "实时持仓监控接口")
 @RestController
@@ -39,9 +41,9 @@ public class AppPositionController {
     private final QuantStrategyEngine strategyEngine;
     private final PositionPnLCalculator pnlCalculator;
 
-    @Operation(summary = "获取当前实时活动持仓快照")
-    @GetMapping("/current")
-    public Result<LivePositionResponseDto> getCurrentPosition(@RequestParam(value = "isPaper", required = false) Integer isPaper) {
+    @Operation(summary = "获取当前实时活动持仓列表快照")
+    @GetMapping("/list")
+    public Result<List<LivePositionResponseDto>> getCurrentPositions(@RequestParam(value = "isPaper", required = false) Integer isPaper) {
         StrategyConfig config = strategyEngine.getOrCreateConfig();
         int paperMode = isPaper != null ? isPaper : (config.getIsPaperMode() != null ? config.getIsPaperMode() : 1);
 
@@ -53,58 +55,71 @@ public class AppPositionController {
             posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
         }
 
-        TradingPosition pos = tradingPositionMapper.selectOne(posWrapper.last("LIMIT 1"));
-
-        if (pos == null) {
-            return Result.success(null);
+        List<TradingPosition> posList = tradingPositionMapper.selectList(posWrapper);
+        if (posList == null || posList.isEmpty()) {
+            return Result.success(Collections.emptyList());
         }
 
-        // 确保 WebSocket 客户端与行情缓存动态注册该持仓币种
-        marketWebSocketClient.registerSymbols(Collections.singletonList(pos.getSymbol()));
+        List<LivePositionResponseDto> dtoList = new ArrayList<>();
+        for (TradingPosition pos : posList) {
+            // 确保 WebSocket 客户端与行情缓存动态注册该持仓币种
+            marketWebSocketClient.registerSymbols(Collections.singletonList(pos.getSymbol()));
 
-        BigDecimal currentPrice = marketDataService.getCurrentPrice(pos.getSymbol());
-        pos.setMarkPrice(currentPrice);
+            BigDecimal currentPrice = marketDataService.getCurrentPrice(pos.getSymbol());
+            pos.setMarkPrice(currentPrice);
 
-        MarketSnapshot snapshot = marketDataService.getSnapshot(pos.getSymbol());
-        BigDecimal fundingRate = (snapshot != null && snapshot.getFundingRate() != null) ? snapshot.getFundingRate() : BigDecimal.ZERO;
-        PositionPnLCalculator.EvaluationResult eval = pnlCalculator.evaluatePosition(pos, currentPrice, fundingRate);
+            MarketSnapshot snapshot = marketDataService.getSnapshot(pos.getSymbol());
+            BigDecimal fundingRate = (snapshot != null && snapshot.getFundingRate() != null) ? snapshot.getFundingRate() : BigDecimal.ZERO;
+            PositionPnLCalculator.EvaluationResult eval = pnlCalculator.evaluatePosition(pos, currentPrice, fundingRate);
 
-        pos.setUnrealizedPnl(eval.getGrossPnl());
-        pos.setUnrealizedPnlPct(eval.getGrossPnlPct());
-        pos.setNetUnrealizedPnl(eval.getNetPnl());
-        pos.setNetUnrealizedPnlPct(eval.getNetPnlPct());
+            pos.setUnrealizedPnl(eval.getGrossPnl());
+            pos.setUnrealizedPnlPct(eval.getGrossPnlPct());
+            pos.setNetUnrealizedPnl(eval.getNetPnl());
+            pos.setNetUnrealizedPnlPct(eval.getNetPnlPct());
 
-        LivePositionResponseDto dto = LivePositionResponseDto.builder()
-                .id(pos.getId())
-                .exchangeType(pos.getExchangeType())
-                .symbol(pos.getSymbol())
-                .side(pos.getSide())
-                .entryPrice(pos.getEntryPrice())
-                .markPrice(pos.getMarkPrice())
-                .quantity(pos.getQuantity())
-                .marginAmount(pos.getMarginAmount())
-                .openFee(eval.getOpenFee())
-                .estimatedCloseFee(eval.getEstimatedCloseFee())
-                .accumulatedFundingFee(eval.getAccumulatedFundingFee())
-                .leverage(pos.getLeverage())
-                .liquidationPrice(pos.getLiquidationPrice())
-                .unrealizedPnl(eval.getGrossPnl())
-                .unrealizedPnlPct(eval.getGrossPnlPct())
-                .netUnrealizedPnl(eval.getNetPnl())
-                .netUnrealizedPnlPct(eval.getNetPnlPct())
-                .peakPnlPct(pos.getPeakPnlPct())
-                .highestLadderTier(pos.getHighestLadderTier())
-                .retraceCount(pos.getRetraceCount())
-                .status(pos.getStatus())
-                .openTime(pos.getOpenTime())
-                .openReason(pos.getOpenReason())
-                .llmProvider(pos.getLlmProvider())
-                .confidence(pos.getConfidence())
-                .marketRegime(pos.getMarketRegime())
-                .riskWarning(pos.getRiskWarning())
-                .build();
+            LivePositionResponseDto dto = LivePositionResponseDto.builder()
+                    .id(pos.getId())
+                    .exchangeType(pos.getExchangeType())
+                    .symbol(pos.getSymbol())
+                    .side(pos.getSide())
+                    .entryPrice(pos.getEntryPrice())
+                    .markPrice(pos.getMarkPrice())
+                    .quantity(pos.getQuantity())
+                    .marginAmount(pos.getMarginAmount())
+                    .openFee(eval.getOpenFee())
+                    .estimatedCloseFee(eval.getEstimatedCloseFee())
+                    .accumulatedFundingFee(eval.getAccumulatedFundingFee())
+                    .leverage(pos.getLeverage())
+                    .liquidationPrice(pos.getLiquidationPrice())
+                    .unrealizedPnl(eval.getGrossPnl())
+                    .unrealizedPnlPct(eval.getGrossPnlPct())
+                    .netUnrealizedPnl(eval.getNetPnl())
+                    .netUnrealizedPnlPct(eval.getNetPnlPct())
+                    .peakPnlPct(pos.getPeakPnlPct())
+                    .highestLadderTier(pos.getHighestLadderTier())
+                    .retraceCount(pos.getRetraceCount())
+                    .status(pos.getStatus())
+                    .openTime(pos.getOpenTime())
+                    .openReason(pos.getOpenReason())
+                    .llmProvider(pos.getLlmProvider())
+                    .confidence(pos.getConfidence())
+                    .marketRegime(pos.getMarketRegime())
+                    .riskWarning(pos.getRiskWarning())
+                    .build();
+            dtoList.add(dto);
+        }
 
-        return Result.success(dto);
+        return Result.success(dtoList);
+    }
+
+    @Operation(summary = "获取当前实时活动持仓快照 (单持仓兼容)")
+    @GetMapping("/current")
+    public Result<LivePositionResponseDto> getCurrentPosition(@RequestParam(value = "isPaper", required = false) Integer isPaper) {
+        Result<List<LivePositionResponseDto>> listResult = getCurrentPositions(isPaper);
+        if (listResult.getData() == null || listResult.getData().isEmpty()) {
+            return Result.success(null);
+        }
+        return Result.success(listResult.getData().get(0));
     }
 
     @Operation(summary = "手动平仓指定持仓")

@@ -52,6 +52,12 @@ export class NetWorkController {
     return get<LivePositionResponse | null>(url);
   }
 
+  /// 注释：获取当前全部活动持仓列表
+  static async getCurrentPositions(isPaper?: number): Promise<ApiResponse<LivePositionResponse[]>> {
+    const url = isPaper !== undefined ? `/api/position/list?isPaper=${isPaper}` : '/api/position/list';
+    return get<LivePositionResponse[]>(url);
+  }
+
   /// 注释：手动平仓指定持仓
   static async closePosition(request: ClosePositionRequest): Promise<ApiResponse<void>> {
     return post<void>('/api/position/close', request);

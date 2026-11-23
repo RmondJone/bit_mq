@@ -30,6 +30,9 @@ public class StrategyConfig implements Serializable {
     @Schema(description = "目标币种池逗号分隔")
     private String targetSymbols;
 
+    @Schema(description = "最大允许同时持仓数量 (默认 3)")
+    private Integer maxActivePositions;
+
     @Schema(description = "当前操作币种")
     private String activeSymbol;
 

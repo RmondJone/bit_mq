@@ -20,6 +20,11 @@ public class StrategyUpdateParamDto {
     @Schema(description = "是否启用模拟仓: 1-模拟盘, 0-实盘", example = "1")
     private Integer isPaperMode;
 
+    @Schema(description = "最大允许同时持仓数量 (1-10)", example = "3")
+    @Min(value = 1, message = "最大持仓数最小为 1")
+    @Max(value = 10, message = "最大持仓数最大为 10")
+    private Integer maxActivePositions;
+
     @Schema(description = "大模型提供商: DEEPSEEK, OPENAI, CLAUDE, GEMINI", example = "DEEPSEEK")
     private String llmProvider;
 }

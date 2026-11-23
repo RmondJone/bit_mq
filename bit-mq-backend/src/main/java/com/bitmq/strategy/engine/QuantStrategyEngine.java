@@ -36,8 +36,11 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -178,7 +181,7 @@ public class QuantStrategyEngine {
 
         ExchangeGateway gateway = gatewayFactory.getGateway(config.getIsPaperMode() == 1 ? "PAPER" : "BINANCE");
 
-        // 1. 检查是否存在活动持仓（严格按当前实盘/模拟盘模式隔离）
+        // 1. 查询当前全部活动持仓（严格按当前实盘/模拟盘模式隔离）
         boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
         LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
                 .eq(TradingPosition::getStatus, "OPEN");
@@ -187,14 +190,34 @@ public class QuantStrategyEngine {
         } else {
             posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
         }
-        TradingPosition activePosition = tradingPositionMapper.selectOne(posWrapper.last("LIMIT 1"));
+        List<TradingPosition> activePositions = tradingPositionMapper.selectList(posWrapper);
 
-        if (activePosition != null) {
-            // 当前处于持仓监控中
-            monitorActivePosition(activePosition, gateway, config);
+        // 2. 遍历监控所有活动持仓（止损、移动止盈、资金费率结算）
+        if (activePositions != null && !activePositions.isEmpty()) {
+            for (TradingPosition pos : activePositions) {
+                monitorActivePosition(pos, gateway, config);
+            }
+        }
+
+        // 3. 动态更新策略引擎状态机阶段
+        if (activePositions == null || activePositions.isEmpty()) {
+            currentState.set(StrategyState.SCANNING);
         } else {
-            // 无持仓，切入候选币种扫描与大模型决策
-            scanAndExecuteNewTrade(gateway, config);
+            boolean anyLocked = activePositions.stream()
+                    .anyMatch(p -> p.getHighestLadderTier() != null && p.getHighestLadderTier().compareTo(BigDecimal.ZERO) > 0);
+            currentState.set(anyLocked ? StrategyState.PROFIT_LADDER_LOCKED : StrategyState.MONITORING_NORMAL);
+        }
+
+        // 4. 并发多持仓与新机会扫描：检查持仓数量是否未达上限
+        int maxPositions = (config.getMaxActivePositions() != null && config.getMaxActivePositions() > 0)
+                ? config.getMaxActivePositions() : 3;
+        int currentHoldingCount = activePositions != null ? activePositions.size() : 0;
+
+        if (currentHoldingCount < maxPositions) {
+            Set<String> holdingSymbols = (activePositions != null)
+                    ? activePositions.stream().map(TradingPosition::getSymbol).collect(Collectors.toSet())
+                    : Collections.emptySet();
+            scanAndExecuteNewTrade(gateway, config, holdingSymbols);
         }
     }
 
@@ -268,13 +291,12 @@ public class QuantStrategyEngine {
         tradingPositionMapper.updateById(position);
     }
 
-    private void scanAndExecuteNewTrade(ExchangeGateway gateway, StrategyConfig config) {
-        currentState.set(StrategyState.SCANNING);
+    private void scanAndExecuteNewTrade(ExchangeGateway gateway, StrategyConfig config, Set<String> holdingSymbols) {
         List<String> candidates = Arrays.asList(config.getTargetSymbols().split(","));
-        String selectedSymbol = coinScanner.selectBestCandidate(candidates);
+        String selectedSymbol = coinScanner.selectBestCandidate(candidates, holdingSymbols);
 
         if (selectedSymbol == null) {
-            log.debug("【多币种扫描选币】所有候选币种均处于冷却观察池，等待冷却结束");
+            log.debug("【多币种扫描选币】所有候选币种均处于冷却观察池或已全部持仓，等待冷却结束");
             return;
         }
 
@@ -522,6 +544,7 @@ public class QuantStrategyEngine {
             config.setStrategyName("BitQuant 动量与大模型阶梯保盈策略");
             config.setStatus("STOPPED");
             config.setTargetSymbols("BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,DOGEUSDT");
+            config.setMaxActivePositions(3);
             config.setActiveSymbol("BTCUSDT");
             config.setLeverage(5);
             config.setMarginMode("ISOLATED");

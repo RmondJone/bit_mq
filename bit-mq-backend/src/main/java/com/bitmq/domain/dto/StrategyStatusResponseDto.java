@@ -54,6 +54,9 @@ public class StrategyStatusResponseDto {
     @Schema(description = "当前活动开仓数量")
     private Integer activePositionsCount;
 
+    @Schema(description = "最大允许同时持仓数量")
+    private Integer maxActivePositions;
+
     @Schema(description = "黑天鹅熔断状态: 0-正常, 1-熔断防守中")
     private Integer circuitBreakerActive;
 }

@@ -8,6 +8,7 @@ import { NetWorkController } from '@/lib/axios/NetWorkController';
 export interface TelemetryData {
   status: StrategyStatusResponse | null;
   position: LivePositionResponse | null;
+  positions: LivePositionResponse[];
   currentPrice: number;
   latestLlmDecision: string;
   llmConfidence: number;
@@ -25,6 +26,7 @@ export function useQuantTelemetry() {
   const [data, setData] = useState<TelemetryData>({
     status: null,
     position: null,
+    positions: [],
     currentPrice: 67500.0,
     latestLlmDecision: 'HOLD',
     llmConfidence: 75,
@@ -45,16 +47,19 @@ export function useQuantTelemetry() {
       try {
         const statusRes = await NetWorkController.getStrategyStatus();
         const isPaper = statusRes?.data?.isPaperMode;
-        const [posRes, historyRes] = await Promise.all([
+        const [posRes, posListRes, historyRes] = await Promise.all([
           NetWorkController.getCurrentPosition(isPaper),
+          NetWorkController.getCurrentPositions(isPaper),
           NetWorkController.getLlmDecisionHistory(),
         ]);
         if (active && statusRes?.data) {
           const firstLog = historyRes?.data?.list?.[0];
+          const fetchedPositions = posListRes?.data || (posRes?.data ? [posRes.data] : []);
           setData((prev) => ({
             ...prev,
             status: statusRes.data,
             position: posRes?.data || null,
+            positions: fetchedPositions,
             latestLlmDecision: firstLog?.decision || prev.latestLlmDecision,
             llmConfidence: firstLog?.confidence ?? prev.llmConfidence,
             latestLlmReasoning: firstLog?.reasoning || prev.latestLlmReasoning,
@@ -101,6 +106,8 @@ export function useQuantTelemetry() {
             if (msg.type === 'TELEMETRY_TICK') {
               setData((prev) => {
                 const incomingPos = msg.position;
+                const incomingPositions: LivePositionResponse[] = msg.positions || (incomingPos ? [incomingPos] : []);
+
                 let mergedPosition: LivePositionResponse | null = null;
                 if (incomingPos) {
                   const isSamePos = prev.position && prev.position.id === incomingPos.id;
@@ -118,6 +125,7 @@ export function useQuantTelemetry() {
                   ...prev,
                   status: msg.status || prev.status,
                   position: mergedPosition,
+                  positions: incomingPositions,
                   currentPrice: msg.marketSnapshot?.currentPrice || prev.currentPrice,
                   latestLlmDecision: msg.latestLlmDecision || prev.latestLlmDecision,
                   llmConfidence: msg.llmConfidence || prev.llmConfidence,

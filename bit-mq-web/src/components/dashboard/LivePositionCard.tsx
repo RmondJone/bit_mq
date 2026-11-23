@@ -1,25 +1,48 @@
 'use client';
 
-import React from 'react';
-import { TrendingUp, TrendingDown, AlertTriangle, ShieldCheck, XCircle, BrainCircuit, Compass, AlertOctagon } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  TrendingUp,
+  TrendingDown,
+  AlertTriangle,
+  ShieldCheck,
+  XCircle,
+  BrainCircuit,
+  Compass,
+  AlertOctagon,
+  Layers,
+} from 'lucide-react';
 import { LivePositionResponse } from '@/lib/modules/quant/models/response/livePosition.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 import { useModal } from '@/components/common/ModalContext';
 
 interface Props {
-  position: LivePositionResponse | null;
+  position?: LivePositionResponse | null;
+  positions?: LivePositionResponse[];
+  maxPositions?: number;
   isPaperMode?: number;
   onRefresh: () => void;
 }
 
-// 注释：实时活动持仓卡片与阶梯止盈进度条
-// 时间：2026/11/6
-// 作者：BitQuant
-export function LivePositionCard({ position, isPaperMode = 1, onRefresh }: Props) {
+// 注释：实时活动持仓卡片与多持仓阶梯止盈面板
+// 时间：2026/11/23
+// 作者：郭翰林
+export function LivePositionCard({
+  position,
+  positions,
+  maxPositions = 3,
+  isPaperMode = 1,
+  onRefresh,
+}: Props) {
   const isPaper = isPaperMode === 1;
   const modal = useModal();
+  const [selectedSymbol, setSelectedSymbol] = useState<string>('');
 
-  // 注释：处理手动单币种平仓
+  const activeList = positions && positions.length > 0
+    ? positions
+    : (position && position.quantity > 0 ? [position] : []);
+
+  // 注释：处理手动单币种市价平仓
   // 时间：2026/11/23
   // 作者：郭翰林
   async function handleManualClose(symbol: string) {
@@ -42,10 +65,19 @@ export function LivePositionCard({ position, isPaperMode = 1, onRefresh }: Props
     }
   }
 
+  // 注释：切换选中的持仓币种
+  // 时间：2026/11/23
+  // 作者：郭翰林
+  function handleSelectSymbol(symbol: string) {
+    setSelectedSymbol(symbol);
+  }
+
   // 注释：绘制空仓等待状态
+  // 时间：2026/11/23
+  // 作者：郭翰林
   function renderNoPosition() {
     return (
-      <div className="bg-crypto-card border border-crypto-border rounded-xl p-6 text-center">
+      <div className="bg-crypto-card border border-crypto-border rounded-xl p-6 text-center shadow-lg">
         <div className="w-12 h-12 rounded-full bg-gray-800 border border-gray-700 flex items-center justify-center mx-auto mb-3">
           <ShieldCheck className="w-6 h-6 text-crypto-green" />
         </div>
@@ -56,15 +88,71 @@ export function LivePositionCard({ position, isPaperMode = 1, onRefresh }: Props
           <h3 className="text-sm font-bold text-gray-200">当前无活动持仓 (空仓防守中)</h3>
         </div>
         <p className="text-xs text-gray-400 mt-1 max-w-md mx-auto">
-          {isPaper ? '模拟仓' : '实盘'} 候选多币种扫描器与大模型量化大脑正在对技术面、资金费率与盘口深度巡检，发现高胜率机会时将自动执行开仓。
+          {isPaper ? '模拟仓' : '实盘'} 候选多币种扫描器与大模型量化大脑正在对技术面、资金费率与盘口深度巡检，支持最多 {maxPositions} 笔并发持仓，发现高胜率机会时将自动执行开仓。
         </p>
       </div>
     );
   }
 
+  // 注释：绘制多持仓币种切换标签栏
+  // 时间：2026/11/23
+  // 作者：郭翰林
+  function renderPositionTabs(currentSymbol: string) {
+    if (activeList.length <= 1) {
+      return null;
+    }
+
+    return (
+      <div className="flex items-center gap-2 mb-3 pb-3 border-b border-crypto-border/60 overflow-x-auto">
+        <div className="flex items-center gap-1.5 text-xs text-gray-400 font-medium mr-1 flex-shrink-0">
+          <Layers className="w-3.5 h-3.5 text-crypto-accent" />
+          <span>活动仓位:</span>
+        </div>
+        {activeList.map((pos) => {
+          const isSelected = pos.symbol === currentSymbol;
+          const isPosLong = pos.side === 'LONG';
+          const pnl = pos.unrealizedPnl ?? 0;
+          const pnlPct = (pos.unrealizedPnlPct ?? 0) * 100;
+          const isPosProfit = pnl >= 0;
+
+          return (
+            <button
+              key={pos.id || pos.symbol}
+              onClick={() => handleSelectSymbol(pos.symbol)}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-mono transition-all flex-shrink-0 ${
+                isSelected
+                  ? 'bg-crypto-card-hover border-crypto-accent text-white shadow-sm'
+                  : 'bg-gray-900/60 border-crypto-border text-gray-400 hover:text-gray-200 hover:bg-gray-800'
+              }`}
+            >
+              <span className="font-bold">{pos.symbol}</span>
+              <span
+                className={`text-[10px] px-1 py-0.2 rounded font-sans font-semibold ${
+                  isPosLong
+                    ? 'bg-crypto-green/20 text-crypto-green border border-crypto-green/30'
+                    : 'bg-crypto-red/20 text-crypto-red border border-crypto-red/30'
+                }`}
+              >
+                {isPosLong ? '多' : '空'}
+              </span>
+              <span
+                className={`text-[11px] font-bold ${
+                  isPosProfit ? 'text-crypto-green' : 'text-crypto-red'
+                }`}
+              >
+                {isPosProfit ? '+' : ''}{pnlPct.toFixed(1)}%
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
   // 注释：绘制阶梯保盈与回退计数器进度条
+  // 时间：2026/11/23
+  // 作者：郭翰林
   function renderLadderIndicator(pos: LivePositionResponse) {
-    const roiPct = (pos.unrealizedPnlPct ?? 0) * 100;
     const tier = (pos.highestLadderTier ?? 0) * 100;
     const retrace = pos.retraceCount ?? 0;
 
@@ -83,13 +171,18 @@ export function LivePositionCard({ position, isPaperMode = 1, onRefresh }: Props
           </div>
           <div className="flex items-center gap-1 font-mono text-xs">
             <span className="text-gray-400">连续跌破计数:</span>
-            <span className={`font-bold px-1.5 py-0.5 rounded ${retrace === 1 ? 'bg-amber-900/40 text-amber-300 border border-amber-600' : 'bg-gray-800 text-gray-300'}`}>
+            <span
+              className={`font-bold px-1.5 py-0.5 rounded ${
+                retrace === 1
+                  ? 'bg-amber-900/40 text-amber-300 border border-amber-600'
+                  : 'bg-gray-800 text-gray-300'
+              }`}
+            >
               {retrace} / 2 次
             </span>
           </div>
         </div>
 
-        {/* 阶梯进度节点 */}
         <div className="grid grid-cols-4 gap-2 text-center text-[11px]">
           {['10% 档位', '20% 档位', '30% 档位', '40%+ 档位'].map((label, idx) => {
             const threshold = (idx + 1) * 10;
@@ -97,7 +190,11 @@ export function LivePositionCard({ position, isPaperMode = 1, onRefresh }: Props
             return (
               <div
                 key={label}
-                className={`py-1.5 px-2 rounded border font-medium transition-all ${reached ? 'bg-crypto-green/10 border-crypto-green text-crypto-green' : 'bg-gray-800/40 border-gray-700 text-gray-400'}`}
+                className={`py-1.5 px-2 rounded border font-medium transition-all ${
+                  reached
+                    ? 'bg-crypto-green/10 border-crypto-green text-crypto-green'
+                    : 'bg-gray-800/40 border-gray-700 text-gray-400'
+                }`}
               >
                 {reached ? '✓ ' : ''}{label}
               </div>
@@ -166,37 +263,84 @@ export function LivePositionCard({ position, isPaperMode = 1, onRefresh }: Props
     );
   }
 
-  if (!position || position.quantity <= 0) {
+  // 注释：渲染持仓关键指标网格
+  // 时间：2026/11/23
+  // 作者：郭翰林
+  function renderMetricsGrid(pos: LivePositionResponse) {
+    const isProfit = pos.unrealizedPnl >= 0;
+    const pnlPct = (pos.unrealizedPnlPct ?? 0) * 100;
+
+    return (
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mt-4 text-xs font-mono">
+        <div>
+          <div className="text-gray-400">开仓均价</div>
+          <div className="text-sm font-bold text-gray-200 mt-0.5">${pos.entryPrice.toFixed(2)}</div>
+        </div>
+        <div>
+          <div className="text-gray-400">最新标记价</div>
+          <div className="text-sm font-bold text-gray-200 mt-0.5">${pos.markPrice.toFixed(2)}</div>
+        </div>
+        <div>
+          <div className="text-gray-400">占用保证金</div>
+          <div className="text-sm font-bold text-gray-200 mt-0.5">${pos.marginAmount.toFixed(2)} USDT</div>
+        </div>
+        <div>
+          <div className="text-gray-400">预估强平价</div>
+          <div className="text-sm font-bold text-amber-400 mt-0.5">${pos.liquidationPrice ? pos.liquidationPrice.toFixed(2) : '--'}</div>
+        </div>
+        <div>
+          <div className="text-gray-400">未实现盈亏 (ROE)</div>
+          <div className={`text-base font-extrabold mt-0.5 ${isProfit ? 'text-crypto-green' : 'text-crypto-red'}`}>
+            {isProfit ? '+' : ''}{pos.unrealizedPnl.toFixed(2)} USDT ({isProfit ? '+' : ''}{pnlPct.toFixed(2)}%)
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (activeList.length === 0) {
     return renderNoPosition();
   }
 
-  const isLong = position.side === 'LONG';
-  const isProfit = position.unrealizedPnl >= 0;
-  const pnlPct = (position.unrealizedPnlPct ?? 0) * 100;
+  const currentPos = activeList.find((p) => p.symbol === selectedSymbol) || activeList[0];
+  const isLong = currentPos.side === 'LONG';
 
   return (
     <div className="bg-crypto-card border border-crypto-border rounded-xl p-5 shadow-lg">
+      {renderPositionTabs(currentPos.symbol)}
+
       <div className="flex items-center justify-between pb-3 border-b border-crypto-border">
-        <div className="flex items-center gap-3">
-          <div className="text-lg font-bold text-white font-mono">{position.symbol}</div>
-          <span className={`px-2 py-0.5 text-xs font-bold rounded flex items-center gap-1 ${isLong ? 'bg-crypto-green/20 text-crypto-green border border-crypto-green/30' : 'bg-crypto-red/20 text-crypto-red border border-crypto-red/30'}`}>
+        <div className="flex items-center gap-3 flex-wrap">
+          <div className="text-lg font-bold text-white font-mono">{currentPos.symbol}</div>
+          <span
+            className={`px-2 py-0.5 text-xs font-bold rounded flex items-center gap-1 ${
+              isLong
+                ? 'bg-crypto-green/20 text-crypto-green border border-crypto-green/30'
+                : 'bg-crypto-red/20 text-crypto-red border border-crypto-red/30'
+            }`}
+          >
             {isLong ? <TrendingUp className="w-3.5 h-3.5" /> : <TrendingDown className="w-3.5 h-3.5" />}
             {isLong ? '做多 (LONG)' : '做空 (SHORT)'}
           </span>
           <span className="text-xs text-gray-400 bg-gray-800 px-2 py-0.5 rounded border border-gray-700">
-            逐仓 {position.leverage}x
+            逐仓 {currentPos.leverage}x
           </span>
-          <span className={`px-2 py-0.5 text-xs font-bold rounded border ${
-            isPaper
-              ? 'bg-amber-900/40 text-amber-300 border-amber-700/60'
-              : 'bg-blue-900/40 text-blue-300 border-blue-700/60'
-          }`}>
+          <span
+            className={`px-2 py-0.5 text-xs font-bold rounded border ${
+              isPaper
+                ? 'bg-amber-900/40 text-amber-300 border-amber-700/60'
+                : 'bg-blue-900/40 text-blue-300 border-blue-700/60'
+            }`}
+          >
             {isPaper ? '模拟持仓' : '实盘持仓'}
+          </span>
+          <span className="px-2 py-0.5 text-[11px] font-mono text-purple-300 bg-purple-950/50 border border-purple-800/60 rounded">
+            并发持仓: {activeList.length} / {maxPositions}
           </span>
         </div>
 
         <button
-          onClick={() => handleManualClose(position.symbol)}
+          onClick={() => handleManualClose(currentPos.symbol)}
           className="flex items-center gap-1 px-3 py-1 bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white text-xs rounded border border-gray-700 transition-all"
         >
           <XCircle className="w-3.5 h-3.5" />
@@ -204,33 +348,9 @@ export function LivePositionCard({ position, isPaperMode = 1, onRefresh }: Props
         </button>
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mt-4 text-xs font-mono">
-        <div>
-          <div className="text-gray-400">开仓均价</div>
-          <div className="text-sm font-bold text-gray-200 mt-0.5">${position.entryPrice.toFixed(2)}</div>
-        </div>
-        <div>
-          <div className="text-gray-400">最新标记价</div>
-          <div className="text-sm font-bold text-gray-200 mt-0.5">${position.markPrice.toFixed(2)}</div>
-        </div>
-        <div>
-          <div className="text-gray-400">占用保证金</div>
-          <div className="text-sm font-bold text-gray-200 mt-0.5">${position.marginAmount.toFixed(2)} USDT</div>
-        </div>
-        <div>
-          <div className="text-gray-400">预估强平价</div>
-          <div className="text-sm font-bold text-amber-400 mt-0.5">${position.liquidationPrice ? position.liquidationPrice.toFixed(2) : '--'}</div>
-        </div>
-        <div>
-          <div className="text-gray-400">未实现盈亏 (ROE)</div>
-          <div className={`text-base font-extrabold mt-0.5 ${isProfit ? 'text-crypto-green' : 'text-crypto-red'}`}>
-            {isProfit ? '+' : ''}{position.unrealizedPnl.toFixed(2)} USDT ({isProfit ? '+' : ''}{pnlPct.toFixed(2)}%)
-          </div>
-        </div>
-      </div>
-
-      {renderOpenReasonSection(position)}
-      {renderLadderIndicator(position)}
+      {renderMetricsGrid(currentPos)}
+      {renderOpenReasonSection(currentPos)}
+      {renderLadderIndicator(currentPos)}
     </div>
   );
 }

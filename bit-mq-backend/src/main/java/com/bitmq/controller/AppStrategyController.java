@@ -78,6 +78,9 @@ public class AppStrategyController {
         if (param.getLeverage() != null) {
             config.setLeverage(param.getLeverage());
         }
+        if (param.getMaxActivePositions() != null && param.getMaxActivePositions() > 0) {
+            config.setMaxActivePositions(param.getMaxActivePositions());
+        }
         if (param.getIsPaperMode() != null) {
             config.setIsPaperMode(param.getIsPaperMode());
         }
@@ -125,6 +128,7 @@ public class AppStrategyController {
                 .todayPnl(pnlStats.getTodayPnl())
                 .todayPnlPct(pnlStats.getTodayPnlPct())
                 .activePositionsCount(activeCount != null ? activeCount.intValue() : 0)
+                .maxActivePositions(config.getMaxActivePositions() != null ? config.getMaxActivePositions() : 3)
                 .circuitBreakerActive(config.getCircuitBreakerActive())
                 .build();
 

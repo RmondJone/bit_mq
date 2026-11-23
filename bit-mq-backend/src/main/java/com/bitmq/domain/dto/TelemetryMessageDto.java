@@ -8,6 +8,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 @Data
 @Builder
@@ -25,8 +26,11 @@ public class TelemetryMessageDto {
     @Schema(description = "策略综合状态")
     private StrategyStatusResponseDto status;
 
-    @Schema(description = "当前持仓快照 (若无持仓则为空)")
+    @Schema(description = "当前持仓快照 (若无持仓则为空，多持仓时为主持仓)")
     private LivePositionResponseDto position;
+
+    @Schema(description = "当前全部活动持仓列表 (支持多持仓模式)")
+    private List<LivePositionResponseDto> positions;
 
     @Schema(description = "当前币种市场行情切片")
     private MarketSnapshot marketSnapshot;

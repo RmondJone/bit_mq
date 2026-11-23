@@ -45,9 +45,11 @@ export default function DashboardPage() {
 
       {/* 主工作区 */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
-        {/* 实时持仓卡片 (重点展示阶梯保盈与跌破计数) */}
+        {/* 实时持仓卡片 (重点展示阶梯保盈与跌破计数，支持多持仓切换) */}
         <LivePositionCard
           position={telemetry.position}
+          positions={telemetry.positions}
+          maxPositions={telemetry.status?.maxActivePositions}
           isPaperMode={telemetry.status?.isPaperMode}
           onRefresh={handleManualRefresh}
         />
