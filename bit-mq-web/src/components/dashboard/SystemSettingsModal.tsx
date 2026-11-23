@@ -57,8 +57,8 @@ const LLM_PROVIDERS: ProviderMeta[] = [
   {
     id: 'DEEPSEEK',
     name: 'DeepSeek',
-    tag: '官方 Anthropic 兼容端点 / 深度推理',
-    defaultBaseUrl: 'https://api.deepseek.com/anthropic',
+    tag: '官方 OpenAI 兼容端点 / 深度推理',
+    defaultBaseUrl: 'https://api.deepseek.com',
     defaultModel: 'deepseek-chat',
     recommendedModels: ['deepseek-chat', 'deepseek-reasoner'],
   },

@@ -69,12 +69,40 @@ public class LlmHealthCheckService {
         CodePlanQuotaInfoDto codePlanInfo = probeCodingPlanQuota(provider, actualApiKey, actualBaseUrl);
         boolean isCodePlan = (codePlanInfo != null);
 
-        // 3. 构建标准 Anthropic Messages 协议请求并执行握手
-        String targetMessagesUrl = buildAnthropicMessagesUrl(actualBaseUrl);
+        // 3. 构建大模型握手请求 (区分 OpenAI Chat Completions 协议与 Anthropic Messages 协议)
+        boolean isOpenAiProtocol = "DEEPSEEK".equalsIgnoreCase(provider) || "OPENAI".equalsIgnoreCase(provider);
+        String targetUrl = "";
+        Request request;
         long startMs = System.currentTimeMillis();
 
         try {
-            Request request = buildAnthropicMessagesRequest(targetMessagesUrl, actualApiKey, actualModelName);
+            if (isOpenAiProtocol) {
+                String clean = actualBaseUrl.trim().replaceAll("/+$", "");
+                clean = clean.replaceAll("/anthropic$", "");
+                targetUrl = clean.endsWith("/chat/completions") ? clean : clean + "/chat/completions";
+
+                String jsonBody = String.format("""
+                    {
+                      "model": "%s",
+                      "messages": [
+                        {"role": "user", "content": "Hi"}
+                      ],
+                      "max_tokens": 10
+                    }
+                    """, actualModelName);
+
+                RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
+                request = new Request.Builder()
+                        .url(targetUrl)
+                        .addHeader("Authorization", "Bearer " + actualApiKey)
+                        .addHeader("Content-Type", "application/json")
+                        .post(body)
+                        .build();
+            } else {
+                targetUrl = buildAnthropicMessagesUrl(actualBaseUrl);
+                request = buildAnthropicMessagesRequest(targetUrl, actualApiKey, actualModelName);
+            }
+
             try (Response response = httpClient.newCall(request).execute()) {
                 long responseTimeMs = System.currentTimeMillis() - startMs;
                 int statusCode = response.code();
@@ -82,8 +110,12 @@ public class LlmHealthCheckService {
 
                 if (response.isSuccessful()) {
                     String msg = isCodePlan
-                            ? "Anthropic 格式握手成功！模型连通正常，并已同步 Code Plan 专属套餐额度"
-                            : "Anthropic 协议握手成功！大模型服务连通正常，响应速度: " + responseTimeMs + "ms";
+                            ? (isOpenAiProtocol
+                                ? "OpenAI 协议握手成功！模型连通正常，响应速度: " + responseTimeMs + "ms"
+                                : "Anthropic 格式握手成功！模型连通正常，并已同步 Code Plan 专属套餐额度")
+                            : (isOpenAiProtocol
+                                ? "OpenAI 协议握手成功！大模型服务连通正常，响应速度: " + responseTimeMs + "ms"
+                                : "Anthropic 协议握手成功！大模型服务连通正常，响应速度: " + responseTimeMs + "ms");
 
                     return LlmCheckResultResponseDto.builder()
                             .available(true)
@@ -137,7 +169,7 @@ public class LlmHealthCheckService {
                     .message("网络连接失败: 无法解析或连通目标服务器地址 (" + e.getMessage() + ")")
                     .build();
         } catch (Exception e) {
-            log.warn("大模型可用性检测异常: provider={}, targetUrl={}, error={}", provider, targetMessagesUrl, e.getMessage(), e);
+            log.warn("大模型可用性检测异常: provider={}, targetUrl={}, error={}", provider, targetUrl, e.getMessage(), e);
             long responseTimeMs = System.currentTimeMillis() - startMs;
             return LlmCheckResultResponseDto.builder()
                     .available(false)

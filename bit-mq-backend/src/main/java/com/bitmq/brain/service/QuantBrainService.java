@@ -27,7 +27,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -153,6 +155,8 @@ public class QuantBrainService {
         return list.isEmpty() ? List.of("DEEPSEEK") : list;
     }
 
+    private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
     /**
      * 单大模型量化决策推演
      */
@@ -161,7 +165,7 @@ public class QuantBrainService {
         String systemPrompt = promptBuilder.buildSystemPrompt();
         String userPrompt = promptBuilder.buildUserPrompt(snapshot, symbol);
 
-        LlmDecisionDto decision = client.generateDecision(systemPrompt, userPrompt);
+        LlmDecisionDto decision = client.generateDecision(systemPrompt, userPrompt, snapshot, symbol);
         long latency = System.currentTimeMillis() - startTime;
 
         boolean passed = true;
@@ -179,12 +183,22 @@ public class QuantBrainService {
         String originalDecision = decision.getDecision();
         String originalReasoning = decision.getReasoning();
 
+        String timeStr = LocalDateTime.now().format(TIME_FORMATTER);
+        BigDecimal currentPrice = (snapshot != null && snapshot.getCurrentPrice() != null) ? snapshot.getCurrentPrice() : BigDecimal.ZERO;
+        String metaPrefix = String.format("【目标币种: %s | 时间线: %s | 市场现价: %s USDT】\n", symbol, timeStr, currentPrice);
+
+        String finalReasoning;
         if (!passed) {
             decision.setDecision("HOLD");
-            decision.setReasoning("【" + CONFIDENCE_THRESHOLD + "%风控门禁拦截】" + interceptReason + " | 原研判: " + originalReasoning);
+            finalReasoning = metaPrefix + "【" + CONFIDENCE_THRESHOLD + "%风控门禁拦截】" + interceptReason + "\n• 原研判推演: " + originalReasoning;
         } else {
-            decision.setReasoning("【" + provider + " 研判达成】" + originalReasoning);
+            if (originalReasoning != null && originalReasoning.contains("【" + symbol)) {
+                finalReasoning = originalReasoning;
+            } else {
+                finalReasoning = metaPrefix + "【" + provider + " 研判达成】\n" + (originalReasoning != null ? originalReasoning : "");
+            }
         }
+        decision.setReasoning(finalReasoning);
 
         decision.setPrimaryProvider(provider);
         decision.setIsCrossValidated(0);
@@ -209,8 +223,8 @@ public class QuantBrainService {
         LlmClient clientA = getClient(providerA);
         LlmClient clientB = getClient(providerB);
 
-        LlmDecisionDto decisionA = clientA.generateDecision(systemPrompt, userPrompt);
-        LlmDecisionDto decisionB = clientB.generateDecision(systemPrompt, userPrompt);
+        LlmDecisionDto decisionA = clientA.generateDecision(systemPrompt, userPrompt, snapshot, symbol);
+        LlmDecisionDto decisionB = clientB.generateDecision(systemPrompt, userPrompt, snapshot, symbol);
         long latency = System.currentTimeMillis() - startTime;
 
         boolean directionAgreed = decisionA.getDecision().equalsIgnoreCase(decisionB.getDecision());
@@ -237,13 +251,17 @@ public class QuantBrainService {
             finalDecision = decisionA.getDecision();
         }
 
+        String timeStr = LocalDateTime.now().format(TIME_FORMATTER);
+        BigDecimal currentPrice = (snapshot != null && snapshot.getCurrentPrice() != null) ? snapshot.getCurrentPrice() : BigDecimal.ZERO;
+        String metaPrefix = String.format("【目标币种: %s | 时间线: %s | 市场现价: %s USDT】\n", symbol, timeStr, currentPrice);
+
         String combinedReasoning;
         if (passed) {
-            combinedReasoning = String.format("【双LLM交叉验证达成共识 | 综合置信度 %d%%】\n• %s 观点: %s\n• %s 观点: %s",
-                    avgConfidence, providerA, decisionA.getReasoning(), providerB, decisionB.getReasoning());
+            combinedReasoning = String.format("%s【双LLM交叉验证达成共识 | 综合置信度 %d%%】\n• %s 观点: %s\n• %s 观点: %s",
+                    metaPrefix, avgConfidence, providerA, decisionA.getReasoning(), providerB, decisionB.getReasoning());
         } else {
-            combinedReasoning = String.format("【交叉验证门禁拦截: %s】\n• %s 判定: %s (置信度 %d%%) - %s\n• %s 判定: %s (置信度 %d%%) - %s",
-                    interceptReason,
+            combinedReasoning = String.format("%s【交叉验证门禁拦截: %s】\n• %s 判定: %s (置信度 %d%%) - %s\n• %s 判定: %s (置信度 %d%%) - %s",
+                    metaPrefix, interceptReason,
                     providerA, decisionA.getDecision(), decisionA.getConfidence(), decisionA.getReasoning(),
                     providerB, decisionB.getDecision(), decisionB.getConfidence(), decisionB.getReasoning());
         }

@@ -1,8 +1,10 @@
 package com.bitmq.brain.client;
 
 import com.bitmq.brain.dto.LlmDecisionDto;
+import com.bitmq.brain.engine.LocalQuantBrainEngine;
 import com.bitmq.brain.util.LlmModelUtil;
 import com.bitmq.config.dynamic.DynamicConfigService;
+import com.bitmq.market.model.MarketSnapshot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -23,6 +25,7 @@ public class MinimaxLlmClient implements LlmClient {
 
     private final DynamicConfigService configService;
     private final ObjectMapper objectMapper;
+    private final LocalQuantBrainEngine localQuantEngine;
 
     private static final MediaType JSON_MEDIA_TYPE = MediaType.parse("application/json; charset=utf-8");
 
@@ -38,14 +41,23 @@ public class MinimaxLlmClient implements LlmClient {
 
     @Override
     public LlmDecisionDto generateDecision(String systemPrompt, String userPrompt) {
+        return generateDecision(systemPrompt, userPrompt, null, "BTCUSDT");
+    }
+
+    @Override
+    public LlmDecisionDto generateDecision(String systemPrompt, String userPrompt, MarketSnapshot snapshot, String symbol) {
+        String effectiveSymbol = (symbol != null && !symbol.trim().isEmpty())
+                ? symbol.trim().toUpperCase()
+                : (snapshot != null && snapshot.getSymbol() != null ? snapshot.getSymbol().trim().toUpperCase() : "BTCUSDT");
+
         String apiKey = configService.getConfig("MINIMAX_API_KEY", "");
         String baseUrl = configService.getConfig("MINIMAX_BASE_URL", "https://api.minimax.cn/anthropic");
         String rawModelName = configService.getConfig("MINIMAX_MODEL_NAME", "MiniMax-M3");
         String modelName = LlmModelUtil.sanitizeModelName(rawModelName);
 
         if (apiKey == null || apiKey.trim().isEmpty()) {
-            log.debug("Minimax API Key 未配置，启用内建量化算法决策");
-            return buildLocalQuantDecision("Minimax-Quant-Engine");
+            log.debug("Minimax API Key 未配置，启用内建高精量化引擎评估 {}", effectiveSymbol);
+            return localQuantEngine.evaluate("MINIMAX", modelName, effectiveSymbol, snapshot);
         }
 
         try {
@@ -87,8 +99,11 @@ public class MinimaxLlmClient implements LlmClient {
                     """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt));
 
                 RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
+                String cleanBase = baseUrl.replaceAll("/+$", "");
+                String targetUrl = cleanBase.endsWith("/chat/completions") ? cleanBase : cleanBase + "/chat/completions";
+
                 request = new Request.Builder()
-                        .url(baseUrl.replaceAll("/+$", "") + "/chat/completions")
+                        .url(targetUrl)
                         .addHeader("Authorization", "Bearer " + apiKey)
                         .post(body)
                         .build();
@@ -98,20 +113,19 @@ public class MinimaxLlmClient implements LlmClient {
                 if (response.isSuccessful() && response.body() != null) {
                     String respStr = response.body().string();
                     JsonNode root = objectMapper.readTree(respStr);
-                    StringBuilder content = new StringBuilder();
+                    String content = "";
 
-                    if (isAnthropicFormat && root.has("content") && root.path("content").isArray()) {
-                        for (JsonNode block : root.path("content")) {
-                            if ("text".equals(block.path("type").asText())) {
-                                content.append(block.path("text").asText());
-                            }
+                    if (isAnthropicFormat) {
+                        JsonNode contentArr = root.path("content");
+                        if (contentArr.isArray() && contentArr.size() > 0) {
+                            content = contentArr.get(0).path("text").asText();
                         }
-                    } else if (root.has("choices")) {
-                        content.append(root.path("choices").get(0).path("message").path("content").asText());
+                    } else {
+                        content = root.path("choices").get(0).path("message").path("content").asText();
                     }
 
-                    if (content.length() > 0) {
-                        return parseDecisionJson(content.toString(), "MINIMAX", modelName);
+                    if (!content.isEmpty()) {
+                        return parseDecisionJson(content, "MINIMAX", modelName, effectiveSymbol);
                     }
                 } else {
                     String err = response.body() != null ? response.body().string() : "HTTP " + response.code();
@@ -122,10 +136,10 @@ public class MinimaxLlmClient implements LlmClient {
             log.warn("Minimax 接口调用异常: {}", e.getMessage());
         }
 
-        return buildLocalQuantDecision("Minimax-Quant-Engine(Fallback)");
+        return localQuantEngine.evaluate("MINIMAX", modelName + "-Fallback", effectiveSymbol, snapshot);
     }
 
-    private LlmDecisionDto parseDecisionJson(String content, String provider, String modelName) {
+    private LlmDecisionDto parseDecisionJson(String content, String provider, String modelName, String fallbackSymbol) {
         try {
             String cleanJson = content.trim();
             if (cleanJson.startsWith("```json")) {
@@ -139,34 +153,32 @@ public class MinimaxLlmClient implements LlmClient {
             cleanJson = cleanJson.trim();
 
             JsonNode decisionNode = objectMapper.readTree(cleanJson);
+            String parsedDecision = decisionNode.path("decision").asText("HOLD");
+            String parsedSymbol = decisionNode.path("targetSymbol").asText(fallbackSymbol);
+            int parsedConfidence = decisionNode.path("confidence").asInt(83);
+            int parsedLeverage = decisionNode.path("suggestedLeverage").asInt(5);
+            String parsedRegime = decisionNode.path("marketRegime").asText("TRENDING_UP");
+            String parsedReasoning = decisionNode.path("reasoning").asText();
+            String parsedRisk = decisionNode.path("riskWarning").asText("注意阻力位回落风险");
+
+            if (parsedReasoning == null || parsedReasoning.trim().isEmpty()) {
+                parsedReasoning = String.format("Minimax模型对 %s 综合指标推演判定：%s", fallbackSymbol, parsedDecision);
+            }
+
             return LlmDecisionDto.builder()
-                    .decision(decisionNode.path("decision").asText("HOLD"))
-                    .targetSymbol(decisionNode.path("targetSymbol").asText("BTCUSDT"))
-                    .confidence(decisionNode.path("confidence").asInt(78))
-                    .suggestedLeverage(decisionNode.path("suggestedLeverage").asInt(5))
-                    .marketRegime(decisionNode.path("marketRegime").asText("TRENDING_UP"))
-                    .reasoning(decisionNode.path("reasoning").asText("Minimax 模型研判动量"))
-                    .riskWarning(decisionNode.path("riskWarning").asText("注意盘口深度回撤风险"))
+                    .decision(parsedDecision)
+                    .targetSymbol(parsedSymbol)
+                    .confidence(parsedConfidence)
+                    .suggestedLeverage(parsedLeverage)
+                    .marketRegime(parsedRegime)
+                    .reasoning(parsedReasoning)
+                    .riskWarning(parsedRisk)
                     .primaryProvider(provider + "(" + modelName + ")")
                     .rawResponse(content)
                     .build();
         } catch (Exception e) {
-            log.warn("Minimax 返回非标准JSON，使用文本推演提取: {}", e.getMessage());
-            return buildLocalQuantDecision("Minimax-" + modelName);
+            log.warn("Minimax 返回非标准JSON，使用本地量化推演提取: {}", e.getMessage());
+            return localQuantEngine.evaluate(provider, modelName, fallbackSymbol, null);
         }
-    }
-
-    private LlmDecisionDto buildLocalQuantDecision(String engineName) {
-        return LlmDecisionDto.builder()
-                .decision("BUY_LONG")
-                .targetSymbol("BTCUSDT")
-                .confidence(83)
-                .suggestedLeverage(5)
-                .marketRegime("TRENDING_UP")
-                .reasoning("Minimax 大脑分析：OBV能量潮持续累积放量，均线呈现典型发散多头结构，回踩均线支撑确立，具备高胜率顺势做多盈亏比")
-                .riskWarning("警惕上方周线阻力带 68200 抛压，严格执行阶梯止盈")
-                .primaryProvider(engineName)
-                .rawResponse("{\"decision\":\"BUY_LONG\",\"confidence\":83,\"model\":\"" + engineName + "\"}")
-                .build();
     }
 }

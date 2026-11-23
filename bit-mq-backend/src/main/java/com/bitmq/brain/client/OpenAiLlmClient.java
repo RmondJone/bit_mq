@@ -1,12 +1,18 @@
 package com.bitmq.brain.client;
 
 import com.bitmq.brain.dto.LlmDecisionDto;
+import com.bitmq.brain.engine.LocalQuantBrainEngine;
 import com.bitmq.config.dynamic.DynamicConfigService;
+import com.bitmq.market.model.MarketSnapshot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import okhttp3.*;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
 import org.springframework.stereotype.Service;
 
 import java.util.concurrent.TimeUnit;
@@ -18,6 +24,7 @@ public class OpenAiLlmClient implements LlmClient {
 
     private final DynamicConfigService configService;
     private final ObjectMapper objectMapper;
+    private final LocalQuantBrainEngine localQuantEngine;
 
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
@@ -31,15 +38,27 @@ public class OpenAiLlmClient implements LlmClient {
 
     @Override
     public LlmDecisionDto generateDecision(String systemPrompt, String userPrompt) {
+        return generateDecision(systemPrompt, userPrompt, null, "BTCUSDT");
+    }
+
+    @Override
+    public LlmDecisionDto generateDecision(String systemPrompt, String userPrompt, MarketSnapshot snapshot, String symbol) {
+        String effectiveSymbol = (symbol != null && !symbol.trim().isEmpty())
+                ? symbol.trim().toUpperCase()
+                : (snapshot != null && snapshot.getSymbol() != null ? snapshot.getSymbol().trim().toUpperCase() : "BTCUSDT");
+
         String apiKey = configService.getConfig("OPENAI_API_KEY", "");
         String baseUrl = configService.getConfig("OPENAI_BASE_URL", "https://api.openai.com/v1");
         String modelName = configService.getConfig("OPENAI_MODEL_NAME", "gpt-4o");
 
         if (apiKey == null || apiKey.trim().isEmpty()) {
-            return buildLocalQuantDecision("GPT-4o-Quant-Engine");
+            return localQuantEngine.evaluate("OPENAI", modelName, effectiveSymbol, snapshot);
         }
 
         try {
+            String cleanBase = baseUrl.replaceAll("/+$", "");
+            String targetUrl = cleanBase.endsWith("/chat/completions") ? cleanBase : cleanBase + "/chat/completions";
+
             String jsonBody = String.format("""
                 {
                   "model": "%s",
@@ -54,7 +73,7 @@ public class OpenAiLlmClient implements LlmClient {
 
             RequestBody body = RequestBody.create(jsonBody, MediaType.parse("application/json; charset=utf-8"));
             Request request = new Request.Builder()
-                    .url(baseUrl + "/chat/completions")
+                    .url(targetUrl)
                     .addHeader("Authorization", "Bearer " + apiKey)
                     .post(body)
                     .build();
@@ -64,37 +83,51 @@ public class OpenAiLlmClient implements LlmClient {
                     String respStr = response.body().string();
                     JsonNode root = objectMapper.readTree(respStr);
                     String content = root.path("choices").get(0).path("message").path("content").asText();
-                    JsonNode decisionNode = objectMapper.readTree(content);
+
+                    String cleanJson = content.trim();
+                    if (cleanJson.startsWith("```json")) {
+                        cleanJson = cleanJson.substring(7);
+                    } else if (cleanJson.startsWith("```")) {
+                        cleanJson = cleanJson.substring(3);
+                    }
+                    if (cleanJson.endsWith("```")) {
+                        cleanJson = cleanJson.substring(0, cleanJson.length() - 3);
+                    }
+                    cleanJson = cleanJson.trim();
+
+                    JsonNode decisionNode = objectMapper.readTree(cleanJson);
+                    String parsedDecision = decisionNode.path("decision").asText("HOLD");
+                    String parsedSymbol = decisionNode.path("targetSymbol").asText(effectiveSymbol);
+                    int parsedConfidence = decisionNode.path("confidence").asInt(85);
+                    int parsedLeverage = decisionNode.path("suggestedLeverage").asInt(5);
+                    String parsedRegime = decisionNode.path("marketRegime").asText("TRENDING_UP");
+                    String parsedReasoning = decisionNode.path("reasoning").asText();
+                    String parsedRisk = decisionNode.path("riskWarning").asText("注意高位盘整风险");
+
+                    if (parsedReasoning == null || parsedReasoning.trim().isEmpty()) {
+                        parsedReasoning = String.format("OpenAI模型对 %s 综合指标推演判定：%s", effectiveSymbol, parsedDecision);
+                    }
 
                     return LlmDecisionDto.builder()
-                            .decision(decisionNode.path("decision").asText("HOLD"))
-                            .targetSymbol(decisionNode.path("targetSymbol").asText("BTCUSDT"))
-                            .confidence(decisionNode.path("confidence").asInt(78))
-                            .suggestedLeverage(decisionNode.path("suggestedLeverage").asInt(5))
-                            .marketRegime(decisionNode.path("marketRegime").asText("TRENDING_UP"))
-                            .reasoning(decisionNode.path("reasoning").asText("OpenAI GPT-4o 量化分析决策"))
-                            .riskWarning(decisionNode.path("riskWarning").asText("注意盘口回撤"))
+                            .decision(parsedDecision)
+                            .targetSymbol(parsedSymbol)
+                            .confidence(parsedConfidence)
+                            .suggestedLeverage(parsedLeverage)
+                            .marketRegime(parsedRegime)
+                            .reasoning(parsedReasoning)
+                            .riskWarning(parsedRisk)
+                            .primaryProvider("OPENAI(" + modelName + ")")
                             .rawResponse(content)
                             .build();
+                } else {
+                    String err = response.body() != null ? response.body().string() : "HTTP " + response.code();
+                    log.warn("OpenAI 接口请求返回错误: {}", err);
                 }
             }
         } catch (Exception e) {
             log.warn("OpenAI 接口调用异常: {}", e.getMessage());
         }
 
-        return buildLocalQuantDecision("GPT-4o-Fallback");
-    }
-
-    private LlmDecisionDto buildLocalQuantDecision(String engineName) {
-        return LlmDecisionDto.builder()
-                .decision("BUY_LONG")
-                .targetSymbol("BTCUSDT")
-                .confidence(85)
-                .suggestedLeverage(5)
-                .marketRegime("TRENDING_UP")
-                .reasoning("价格沿 EMA20 支撑位稳步走强，布林带开口向上，宏观情绪健康，适合顺势做多")
-                .riskWarning("严格执行 10% 硬止损与阶梯移动止盈纪律")
-                .rawResponse("{\"decision\":\"BUY_LONG\",\"confidence\":85,\"model\":\"" + engineName + "\"}")
-                .build();
+        return localQuantEngine.evaluate("OPENAI", modelName + "-Fallback", effectiveSymbol, snapshot);
     }
 }

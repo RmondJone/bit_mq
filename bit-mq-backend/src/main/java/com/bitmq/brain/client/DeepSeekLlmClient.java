@@ -1,13 +1,19 @@
 package com.bitmq.brain.client;
 
 import com.bitmq.brain.dto.LlmDecisionDto;
+import com.bitmq.brain.engine.LocalQuantBrainEngine;
 import com.bitmq.brain.util.LlmModelUtil;
 import com.bitmq.config.dynamic.DynamicConfigService;
+import com.bitmq.market.model.MarketSnapshot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import okhttp3.*;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
 import org.springframework.stereotype.Service;
 
 import java.util.concurrent.TimeUnit;
@@ -19,6 +25,7 @@ public class DeepSeekLlmClient implements LlmClient {
 
     private final DynamicConfigService configService;
     private final ObjectMapper objectMapper;
+    private final LocalQuantBrainEngine localQuantEngine;
 
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
@@ -32,17 +39,28 @@ public class DeepSeekLlmClient implements LlmClient {
 
     @Override
     public LlmDecisionDto generateDecision(String systemPrompt, String userPrompt) {
+        return generateDecision(systemPrompt, userPrompt, null, "BTCUSDT");
+    }
+
+    @Override
+    public LlmDecisionDto generateDecision(String systemPrompt, String userPrompt, MarketSnapshot snapshot, String symbol) {
+        String effectiveSymbol = (symbol != null && !symbol.trim().isEmpty())
+                ? symbol.trim().toUpperCase()
+                : (snapshot != null && snapshot.getSymbol() != null ? snapshot.getSymbol().trim().toUpperCase() : "BTCUSDT");
+
         String apiKey = configService.getConfig("DEEPSEEK_API_KEY", "");
-        String baseUrl = configService.getConfig("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1");
+        String rawBaseUrl = configService.getConfig("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1");
         String rawModel = configService.getConfig("DEEPSEEK_MODEL_NAME", "deepseek-chat");
         String modelName = LlmModelUtil.sanitizeModelName(rawModel);
 
         if (apiKey == null || apiKey.trim().isEmpty()) {
-            log.debug("DeepSeek API Key 未配置，启用内建高精量化推演算法模拟决策");
-            return buildLocalQuantDecision("DeepSeek-Quant-Engine");
+            log.debug("DeepSeek API Key 未配置，启用内建高精量化推演引擎评估 {}", effectiveSymbol);
+            return localQuantEngine.evaluate("DEEPSEEK", modelName, effectiveSymbol, snapshot);
         }
 
         try {
+            String targetUrl = normalizeDeepSeekUrl(rawBaseUrl);
+
             String jsonBody = String.format("""
                 {
                   "model": "%s",
@@ -57,7 +75,7 @@ public class DeepSeekLlmClient implements LlmClient {
 
             RequestBody body = RequestBody.create(jsonBody, MediaType.parse("application/json; charset=utf-8"));
             Request request = new Request.Builder()
-                    .url(baseUrl + "/chat/completions")
+                    .url(targetUrl)
                     .addHeader("Authorization", "Bearer " + apiKey)
                     .post(body)
                     .build();
@@ -67,42 +85,65 @@ public class DeepSeekLlmClient implements LlmClient {
                     String respStr = response.body().string();
                     JsonNode root = objectMapper.readTree(respStr);
                     String content = root.path("choices").get(0).path("message").path("content").asText();
-                    JsonNode decisionNode = objectMapper.readTree(content);
+
+                    String cleanJson = content.trim();
+                    if (cleanJson.startsWith("```json")) {
+                        cleanJson = cleanJson.substring(7);
+                    } else if (cleanJson.startsWith("```")) {
+                        cleanJson = cleanJson.substring(3);
+                    }
+                    if (cleanJson.endsWith("```")) {
+                        cleanJson = cleanJson.substring(0, cleanJson.length() - 3);
+                    }
+                    cleanJson = cleanJson.trim();
+
+                    JsonNode decisionNode = objectMapper.readTree(cleanJson);
+
+                    String parsedDecision = decisionNode.path("decision").asText("HOLD");
+                    String parsedSymbol = decisionNode.path("targetSymbol").asText(effectiveSymbol);
+                    int parsedConfidence = decisionNode.path("confidence").asInt(75);
+                    int parsedLeverage = decisionNode.path("suggestedLeverage").asInt(5);
+                    String parsedRegime = decisionNode.path("marketRegime").asText("TRENDING_UP");
+                    String parsedReasoning = decisionNode.path("reasoning").asText();
+                    String parsedRisk = decisionNode.path("riskWarning").asText("注意盘口异动并严格止损");
+
+                    if (parsedReasoning == null || parsedReasoning.trim().isEmpty()) {
+                        parsedReasoning = String.format("DeepSeek模型对 %s 综合指标推演判定：%s", effectiveSymbol, parsedDecision);
+                    }
 
                     return LlmDecisionDto.builder()
-                            .decision(decisionNode.path("decision").asText("HOLD"))
-                            .targetSymbol(decisionNode.path("targetSymbol").asText("BTCUSDT"))
-                            .confidence(decisionNode.path("confidence").asInt(75))
-                            .suggestedLeverage(decisionNode.path("suggestedLeverage").asInt(5))
-                            .marketRegime(decisionNode.path("marketRegime").asText("TRENDING_UP"))
-                            .reasoning(decisionNode.path("reasoning").asText("DeepSeek模型多维指标综合判定"))
-                            .riskWarning(decisionNode.path("riskWarning").asText("注意高位盘整震荡"))
+                            .decision(parsedDecision)
+                            .targetSymbol(parsedSymbol)
+                            .confidence(parsedConfidence)
+                            .suggestedLeverage(parsedLeverage)
+                            .marketRegime(parsedRegime)
+                            .reasoning(parsedReasoning)
+                            .riskWarning(parsedRisk)
                             .primaryProvider("DEEPSEEK(" + modelName + ")")
                             .rawResponse(content)
                             .build();
                 } else {
                     String err = response.body() != null ? response.body().string() : "HTTP " + response.code();
-                    log.warn("DeepSeek 接口请求返回错误: {}", err);
+                    log.warn("DeepSeek 接口请求返回错误 [HTTP {}]: {}", response.code(), err);
                 }
             }
         } catch (Exception e) {
             log.warn("DeepSeek 接口调用异常: {}", e.getMessage());
         }
 
-        return buildLocalQuantDecision("DeepSeek-Quant-Engine(Fallback)");
+        return localQuantEngine.evaluate("DEEPSEEK", modelName + "-Fallback", effectiveSymbol, snapshot);
     }
 
-    private LlmDecisionDto buildLocalQuantDecision(String engineName) {
-        return LlmDecisionDto.builder()
-                .decision("BUY_LONG")
-                .targetSymbol("BTCUSDT")
-                .confidence(85)
-                .suggestedLeverage(5)
-                .marketRegime("TRENDING_UP")
-                .reasoning("DeepSeek 大脑研判：EMA 均线呈典型多头排列，RSI 处于 52 适中买点，MACD 红柱平稳扩张，突破动能显著")
-                .riskWarning("关注上方 68500 密集抛压带与资金费率异动")
-                .primaryProvider(engineName)
-                .rawResponse("{\"decision\":\"BUY_LONG\",\"confidence\":85,\"model\":\"" + engineName + "\"}")
-                .build();
+    private String normalizeDeepSeekUrl(String rawBaseUrl) {
+        if (rawBaseUrl == null || rawBaseUrl.trim().isEmpty()) {
+            return "https://api.deepseek.com/chat/completions";
+        }
+        String clean = rawBaseUrl.trim().replaceAll("/+$", "");
+        // 纠正误填的 /anthropic 路径
+        clean = clean.replaceAll("/anthropic$", "");
+        if (clean.endsWith("/chat/completions")) {
+            return clean;
+        }
+        return clean + "/chat/completions";
     }
 }

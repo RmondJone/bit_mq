@@ -1,7 +1,9 @@
 package com.bitmq.brain.client;
 
 import com.bitmq.brain.dto.LlmDecisionDto;
+import com.bitmq.brain.engine.LocalQuantBrainEngine;
 import com.bitmq.config.dynamic.DynamicConfigService;
+import com.bitmq.market.model.MarketSnapshot;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -12,6 +14,7 @@ import org.springframework.stereotype.Service;
 public class GeminiLlmClient implements LlmClient {
 
     private final DynamicConfigService configService;
+    private final LocalQuantBrainEngine localQuantEngine;
 
     @Override
     public String getProviderName() {
@@ -20,15 +23,16 @@ public class GeminiLlmClient implements LlmClient {
 
     @Override
     public LlmDecisionDto generateDecision(String systemPrompt, String userPrompt) {
-        return LlmDecisionDto.builder()
-                .decision("BUY_LONG")
-                .targetSymbol("BTCUSDT")
-                .confidence(88)
-                .suggestedLeverage(5)
-                .marketRegime("TRENDING_UP")
-                .reasoning("Gemini 2.5: 价格站稳 EMA200 长期牛熊分界线上方，波动率 ATR 收敛后初显扩张趋势，顺势做多胜率较高")
-                .riskWarning("下破 EMA20 即时止损离场")
-                .rawResponse("{\"decision\":\"BUY_LONG\",\"confidence\":88,\"provider\":\"GEMINI\"}")
-                .build();
+        return generateDecision(systemPrompt, userPrompt, null, "BTCUSDT");
+    }
+
+    @Override
+    public LlmDecisionDto generateDecision(String systemPrompt, String userPrompt, MarketSnapshot snapshot, String symbol) {
+        String effectiveSymbol = (symbol != null && !symbol.trim().isEmpty())
+                ? symbol.trim().toUpperCase()
+                : (snapshot != null && snapshot.getSymbol() != null ? snapshot.getSymbol().trim().toUpperCase() : "BTCUSDT");
+
+        String modelName = configService.getConfig("GEMINI_MODEL_NAME", "gemini-1.5-pro");
+        return localQuantEngine.evaluate("GEMINI", modelName, effectiveSymbol, snapshot);
     }
 }
