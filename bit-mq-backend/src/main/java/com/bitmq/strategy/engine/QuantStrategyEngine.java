@@ -201,6 +201,10 @@ public class QuantStrategyEngine {
     private void monitorActivePosition(TradingPosition position, ExchangeGateway gateway, StrategyConfig config) {
         String symbol = position.getSymbol();
         BigDecimal currentPrice = marketDataService.getCurrentPrice(symbol);
+        if (currentPrice == null || currentPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            log.warn("【持仓监控保护】币种 {} 当前市场价格尚未就绪，跳过本轮持仓止盈止损巡检", symbol);
+            return;
+        }
         position.setMarkPrice(currentPrice);
 
         // 获取当前币种资金费率
@@ -373,6 +377,18 @@ public class QuantStrategyEngine {
             newPos.setHighestLadderTier(BigDecimal.ZERO);
             newPos.setRetraceCount(0);
             newPos.setStatus("OPEN");
+
+            // 记录大模型开仓决策原因与依据
+            newPos.setOpenReason(decision.getReasoning());
+            String providerLabel = decision.getPrimaryProvider() != null ? decision.getPrimaryProvider() : config.getLlmProvider();
+            if (decision.getSecondaryProvider() != null && !decision.getSecondaryProvider().trim().isEmpty()) {
+                providerLabel = providerLabel + "+" + decision.getSecondaryProvider();
+            }
+            newPos.setLlmProvider(providerLabel);
+            newPos.setConfidence(decision.getConfidence());
+            newPos.setMarketRegime(decision.getMarketRegime());
+            newPos.setRiskWarning(decision.getRiskWarning());
+
             newPos.setOpenTime(LocalDateTime.now());
             newPos.setCreateTime(LocalDateTime.now());
             tradingPositionMapper.insert(newPos);

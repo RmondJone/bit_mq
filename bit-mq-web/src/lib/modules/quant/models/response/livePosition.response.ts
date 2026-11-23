@@ -21,4 +21,9 @@ export interface LivePositionResponse {
   retraceCount: number;
   status: string;
   openTime: string;
+  openReason?: string;
+  llmProvider?: string;
+  confidence?: number;
+  marketRegime?: string;
+  riskWarning?: string;
 }

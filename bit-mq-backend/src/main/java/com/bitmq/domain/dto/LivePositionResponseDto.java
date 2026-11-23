@@ -81,4 +81,19 @@ public class LivePositionResponseDto {
 
     @Schema(description = "开仓时间")
     private LocalDateTime openTime;
+
+    @Schema(description = "开仓决策原因与LLM分析依据")
+    private String openReason;
+
+    @Schema(description = "决策大模型标识")
+    private String llmProvider;
+
+    @Schema(description = "开单决策置信度 (0-100)")
+    private Integer confidence;
+
+    @Schema(description = "决策时市场体制分类")
+    private String marketRegime;
+
+    @Schema(description = "决策时大模型风险提示")
+    private String riskWarning;
 }

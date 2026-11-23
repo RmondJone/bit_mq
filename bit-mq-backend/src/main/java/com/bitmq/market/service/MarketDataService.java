@@ -1,6 +1,9 @@
 package com.bitmq.market.service;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.bitmq.domain.dto.MarketSymbolResponseDto;
+import com.bitmq.domain.entity.TradingPosition;
+import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.indicator.TechnicalIndicatorCalculator;
 import com.bitmq.market.model.KlineBar;
 import com.bitmq.market.model.MarketSnapshot;
@@ -31,6 +34,7 @@ public class MarketDataService {
 
     private final TechnicalIndicatorCalculator indicatorCalculator;
     private final ObjectMapper objectMapper;
+    private final TradingPositionMapper tradingPositionMapper;
 
     private final Map<String, BigDecimal> currentPrices = new ConcurrentHashMap<>();
     private final Map<String, BigDecimal> markPrices = new ConcurrentHashMap<>();
@@ -106,11 +110,113 @@ public class MarketDataService {
     }
 
     public BigDecimal getCurrentPrice(String symbol) {
-        return currentPrices.getOrDefault(symbol, DEFAULT_BASE_PRICES.getOrDefault(symbol, new BigDecimal("10.00")));
+        if (symbol == null || symbol.trim().isEmpty()) {
+            return BigDecimal.ZERO;
+        }
+        String sym = symbol.trim().toUpperCase();
+
+        // 1. 优先获取内存中已维护的最新价
+        BigDecimal cached = currentPrices.get(sym);
+        if (cached != null && cached.compareTo(BigDecimal.ZERO) > 0) {
+            return cached;
+        }
+
+        // 2. 内存缺失时，立即同步向 OKX REST 接口请求真实行情 (按需实时对齐)
+        BigDecimal realPrice = fetchPriceFromOkx(sym);
+        if (realPrice != null && realPrice.compareTo(BigDecimal.ZERO) > 0) {
+            resetSymbolWithRealPrice(sym, realPrice);
+            return realPrice;
+        }
+
+        // 3. 检查是否有预设基准价格
+        if (DEFAULT_BASE_PRICES.containsKey(sym)) {
+            BigDecimal defaultPrice = DEFAULT_BASE_PRICES.get(sym);
+            resetSymbolWithRealPrice(sym, defaultPrice);
+            return defaultPrice;
+        }
+
+        // 4. 从持仓数据中回退保底价格 (持仓开仓价)，杜绝脱离市场
+        BigDecimal fallbackPrice = getFallbackPriceFromPosition(sym);
+        if (fallbackPrice != null && fallbackPrice.compareTo(BigDecimal.ZERO) > 0) {
+            log.warn("【行情保底回退】币种 {} 使用持仓开仓价 {} 作为保底基准", sym, fallbackPrice);
+            resetSymbolWithRealPrice(sym, fallbackPrice);
+            return fallbackPrice;
+        }
+
+        log.error("【行情脱节警告】币种 {} 无法获取实时行情，且无历史持仓参考价！", sym);
+        return BigDecimal.ZERO;
     }
 
     public BigDecimal getMarkPrice(String symbol) {
-        return markPrices.getOrDefault(symbol, getCurrentPrice(symbol));
+        if (symbol == null || symbol.trim().isEmpty()) {
+            return BigDecimal.ZERO;
+        }
+        String sym = symbol.trim().toUpperCase();
+        BigDecimal mark = markPrices.get(sym);
+        if (mark != null && mark.compareTo(BigDecimal.ZERO) > 0) {
+            return mark;
+        }
+        return getCurrentPrice(sym);
+    }
+
+    public BigDecimal fetchPriceFromOkx(String symbol) {
+        if (symbol == null || symbol.trim().isEmpty()) {
+            return null;
+        }
+        String instId = toOkxInstId(symbol.trim().toUpperCase());
+        String url = "https://www.okx.com/api/v5/market/ticker?instId=" + instId;
+        Request request = new Request.Builder().url(url).build();
+        try (Response response = httpClient.newCall(request).execute()) {
+            if (response.isSuccessful() && response.body() != null) {
+                String bodyStr = response.body().string();
+                JsonNode root = objectMapper.readTree(bodyStr);
+                if ("0".equals(root.path("code").asText()) && root.has("data") && root.path("data").isArray()) {
+                    JsonNode item = root.path("data").get(0);
+                    if (item != null) {
+                        String lastPrice = item.path("last").asText();
+                        if (!lastPrice.isEmpty()) {
+                            BigDecimal price = new BigDecimal(lastPrice);
+                            log.info("【OKX REST 即时对齐成功】币种: {}, 真实市场价格: {}", symbol, price);
+                            return price;
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("OKX REST 即时拉取行情异常: symbol={}, 错误: {}", symbol, e.getMessage());
+        }
+        return null;
+    }
+
+    private String toOkxInstId(String symbol) {
+        if (symbol != null && symbol.endsWith("USDT")) {
+            return symbol.substring(0, symbol.length() - 4) + "-USDT-SWAP";
+        }
+        return symbol;
+    }
+
+    private BigDecimal getFallbackPriceFromPosition(String symbol) {
+        try {
+            if (tradingPositionMapper == null) {
+                return null;
+            }
+            LambdaQueryWrapper<TradingPosition> wrapper = new LambdaQueryWrapper<TradingPosition>()
+                    .eq(TradingPosition::getSymbol, symbol)
+                    .orderByDesc(TradingPosition::getId)
+                    .last("LIMIT 1");
+            TradingPosition pos = tradingPositionMapper.selectOne(wrapper);
+            if (pos != null) {
+                if (pos.getEntryPrice() != null && pos.getEntryPrice().compareTo(BigDecimal.ZERO) > 0) {
+                    return pos.getEntryPrice();
+                }
+                if (pos.getMarkPrice() != null && pos.getMarkPrice().compareTo(BigDecimal.ZERO) > 0 && pos.getMarkPrice().compareTo(new BigDecimal("10.00")) != 0) {
+                    return pos.getMarkPrice();
+                }
+            }
+        } catch (Exception e) {
+            log.trace("从持仓查询保底价格异常: {}", e.getMessage());
+        }
+        return null;
     }
 
     public List<KlineBar> getKlineHistory(String symbol) {

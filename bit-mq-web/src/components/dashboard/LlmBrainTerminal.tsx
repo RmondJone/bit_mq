@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Cpu, AlertOctagon, Activity, Layers } from 'lucide-react';
+import Link from 'next/link';
+import { Cpu, AlertOctagon, Activity, Layers, ExternalLink } from 'lucide-react';
 import { LlmDecisionLogItem } from '@/lib/modules/quant/models/response/llmDecision.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 
@@ -245,8 +246,14 @@ export function LlmBrainTerminal({
     return (
       <div className="mt-3 space-y-2 max-h-48 overflow-y-auto pr-1">
         <div className="flex items-center justify-between text-[11px] text-gray-400 px-1 font-mono">
-          <span>历史推演思维链流水 (实时滚动):</span>
-          <span>最近 10 条</span>
+          <span>历史推演思维链流水 (实时滚动 · 最近 10 条):</span>
+          <Link
+            href="/brain-history"
+            className="text-purple-400 hover:text-purple-300 flex items-center gap-1 font-semibold transition-colors group"
+          >
+            <span>查看全部历史</span>
+            <ExternalLink className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
+          </Link>
         </div>
         {logs.length === 0 ? (
           <div className="text-xs text-gray-500 text-center py-4 font-mono">

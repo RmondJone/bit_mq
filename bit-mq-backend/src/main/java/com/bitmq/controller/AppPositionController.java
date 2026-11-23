@@ -7,6 +7,7 @@ import com.bitmq.domain.dto.LivePositionResponseDto;
 import com.bitmq.domain.entity.StrategyConfig;
 import com.bitmq.domain.entity.TradingPosition;
 import com.bitmq.mapper.TradingPositionMapper;
+import com.bitmq.market.client.MarketWebSocketClient;
 import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.calculator.PositionPnLCalculator;
@@ -24,6 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.Collections;
 
 @Tag(name = "实时持仓监控接口")
 @RestController
@@ -33,6 +35,7 @@ public class AppPositionController {
 
     private final TradingPositionMapper tradingPositionMapper;
     private final MarketDataService marketDataService;
+    private final MarketWebSocketClient marketWebSocketClient;
     private final QuantStrategyEngine strategyEngine;
     private final PositionPnLCalculator pnlCalculator;
 
@@ -55,6 +58,9 @@ public class AppPositionController {
         if (pos == null) {
             return Result.success(null);
         }
+
+        // 确保 WebSocket 客户端与行情缓存动态注册该持仓币种
+        marketWebSocketClient.registerSymbols(Collections.singletonList(pos.getSymbol()));
 
         BigDecimal currentPrice = marketDataService.getCurrentPrice(pos.getSymbol());
         pos.setMarkPrice(currentPrice);
@@ -91,6 +97,11 @@ public class AppPositionController {
                 .retraceCount(pos.getRetraceCount())
                 .status(pos.getStatus())
                 .openTime(pos.getOpenTime())
+                .openReason(pos.getOpenReason())
+                .llmProvider(pos.getLlmProvider())
+                .confidence(pos.getConfidence())
+                .marketRegime(pos.getMarketRegime())
+                .riskWarning(pos.getRiskWarning())
                 .build();
 
         return Result.success(dto);

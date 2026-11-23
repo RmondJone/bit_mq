@@ -33,12 +33,21 @@ const FALLBACK_COINS: MarketSymbolResponse[] = [
 interface SymbolSearchFilterProps {
   value: string;
   onChange: (symbol: string) => void;
+  className?: string;
+  placeholder?: string;
+  fullWidth?: boolean;
 }
 
-// 注释：历史订单交易对动态搜索过滤选择器
+// 注释：历史订单与决策历史交易对动态搜索过滤选择器
 // 时间：2026/11/23
 // 作者：BitQuant
-export function SymbolSearchFilter({ value, onChange }: SymbolSearchFilterProps) {
+export function SymbolSearchFilter({
+  value,
+  onChange,
+  className = '',
+  placeholder = '全部币种 (ALL)',
+  fullWidth = false,
+}: SymbolSearchFilterProps) {
   const [symbols, setSymbols] = useState<MarketSymbolResponse[]>(FALLBACK_COINS);
   const [isOpen, setIsOpen] = useState(false);
   const [searchKey, setSearchKey] = useState('');
@@ -258,7 +267,11 @@ export function SymbolSearchFilter({ value, onChange }: SymbolSearchFilterProps)
     if (!isOpen) return null;
 
     return (
-      <div className="absolute right-0 top-full mt-1.5 w-72 sm:w-80 bg-crypto-card border border-crypto-border rounded-lg shadow-2xl z-50 overflow-hidden">
+      <div
+        className={`absolute ${
+          fullWidth ? 'left-0 sm:left-auto right-0 w-full sm:w-80' : 'right-0 w-72 sm:w-80'
+        } top-full mt-1.5 bg-crypto-card border border-crypto-border rounded-lg shadow-2xl z-50 overflow-hidden`}
+      >
         <div className="p-2 border-b border-gray-800">
           <div className="flex items-center gap-2 px-2.5 py-1.5 bg-gray-900/80 rounded border border-gray-700 focus-within:border-blue-500">
             <Search className="w-3.5 h-3.5 text-gray-400 shrink-0" />
@@ -291,31 +304,36 @@ export function SymbolSearchFilter({ value, onChange }: SymbolSearchFilterProps)
   }
 
   return (
-    <div ref={containerRef} className="relative inline-block text-left">
+    <div ref={containerRef} className={`relative text-left ${fullWidth ? 'w-full' : 'inline-block'} ${className}`}>
       <div
         onClick={handleToggleOpen}
-        className={`flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded border cursor-pointer select-none transition-all ${
+        className={`flex items-center justify-between gap-1.5 text-xs px-2.5 py-1.5 rounded border cursor-pointer select-none transition-all ${
+          fullWidth ? 'w-full h-[34px]' : ''
+        } ${
           value
             ? 'bg-blue-950/40 border-blue-600 text-blue-300 font-medium'
-            : 'bg-gray-900 border-gray-700 text-gray-300 hover:border-gray-600'
+            : 'bg-[#131722] border-crypto-border text-gray-300 hover:border-gray-600'
         }`}
         title="选择或搜索币种"
       >
-        <Filter className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-        <span className="font-mono text-xs">{value ? value : '全部币种'}</span>
+        <div className="flex items-center gap-1.5 truncate">
+          <Filter className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+          <span className="font-mono text-xs truncate">{value ? value : placeholder}</span>
+        </div>
 
-        {value ? (
-          <button
-            type="button"
-            onClick={handleClearFilter}
-            className="p-0.5 hover:bg-blue-800/50 rounded-full transition-all text-blue-300 hover:text-white ml-1"
-            title="清空筛选"
-          >
-            <X className="w-3 h-3" />
-          </button>
-        ) : (
+        <div className="flex items-center gap-1 shrink-0">
+          {value && (
+            <button
+              type="button"
+              onClick={handleClearFilter}
+              className="p-0.5 hover:bg-blue-800/50 rounded-full transition-all text-blue-300 hover:text-white ml-1"
+              title="清空筛选"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
           <ChevronDown className={`w-3.5 h-3.5 text-gray-400 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
-        )}
+        </div>
       </div>
 
       {renderDropdownMenu()}

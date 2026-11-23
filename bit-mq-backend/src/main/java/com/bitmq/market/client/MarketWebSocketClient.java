@@ -1,5 +1,10 @@
 package com.bitmq.market.client;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.bitmq.domain.entity.StrategyConfig;
+import com.bitmq.domain.entity.TradingPosition;
+import com.bitmq.mapper.StrategyConfigMapper;
+import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.service.MarketDataService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -31,6 +36,8 @@ public class MarketWebSocketClient {
 
     private final MarketDataService marketDataService;
     private final ObjectMapper objectMapper;
+    private final TradingPositionMapper tradingPositionMapper;
+    private final StrategyConfigMapper strategyConfigMapper;
 
     private static final String OKX_WS_URL = "wss://ws.okx.com:443/ws/v5/public";
     private static final String OKX_REST_URL = "https://www.okx.com";
@@ -51,10 +58,47 @@ public class MarketWebSocketClient {
 
     @PostConstruct
     public void start() {
-        // 1. 启动时首先通过公开 REST API 同步一次真实价格，确保内存第一时间对齐真实市场
+        // 1. 启动时扫描数据库，加载活动持仓币种与配置中的候选币种
+        loadActiveSymbolsFromDb();
+        // 2. 启动时首先通过公开 REST API 同步一次真实价格，确保内存第一时间对齐真实市场
         syncAllPricesViaRest(true);
-        // 2. 建立实时 WebSocket 连接
+        // 3. 建立实时 WebSocket 连接
         connect();
+    }
+
+    private void loadActiveSymbolsFromDb() {
+        try {
+            LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
+                    .eq(TradingPosition::getStatus, "OPEN");
+            List<TradingPosition> positions = tradingPositionMapper.selectList(posWrapper);
+            if (positions != null) {
+                for (TradingPosition pos : positions) {
+                    if (pos.getSymbol() != null && !pos.getSymbol().trim().isEmpty()) {
+                        String sym = pos.getSymbol().trim().toUpperCase();
+                        supportedSymbols.add(sym);
+                        log.info("【市场行情对齐】发现活动持仓币种: {}，自动注册实时行情监听", sym);
+                    }
+                }
+            }
+
+            StrategyConfig config = strategyConfigMapper.selectById(1L);
+            if (config != null) {
+                if (config.getActiveSymbol() != null && !config.getActiveSymbol().trim().isEmpty()) {
+                    supportedSymbols.add(config.getActiveSymbol().trim().toUpperCase());
+                }
+                if (config.getTargetSymbols() != null && !config.getTargetSymbols().trim().isEmpty()) {
+                    for (String s : config.getTargetSymbols().split(",")) {
+                        String trimmed = s.trim().toUpperCase();
+                        if (!trimmed.isEmpty()) {
+                            supportedSymbols.add(trimmed);
+                        }
+                    }
+                }
+            }
+            log.info("【市场行情对齐】系统启动时已对齐所有监听币种列表: {}", supportedSymbols);
+        } catch (Exception e) {
+            log.warn("从数据库加载活跃币种失败: {}", e.getMessage());
+        }
     }
 
     public void registerSymbols(Collection<String> symbols) {

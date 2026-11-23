@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { TrendingUp, TrendingDown, AlertTriangle, ShieldCheck, XCircle } from 'lucide-react';
+import { TrendingUp, TrendingDown, AlertTriangle, ShieldCheck, XCircle, BrainCircuit, Compass, AlertOctagon } from 'lucide-react';
 import { LivePositionResponse } from '@/lib/modules/quant/models/response/livePosition.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 import { useModal } from '@/components/common/ModalContext';
@@ -115,6 +115,57 @@ export function LivePositionCard({ position, isPaperMode = 1, onRefresh }: Props
     );
   }
 
+  // 注释：渲染当前持仓的大模型开仓决策溯源与推演原因
+  // 时间：2026/11/23
+  // 作者：郭翰林
+  function renderOpenReasonSection(pos: LivePositionResponse) {
+    const hasReason = Boolean(pos.openReason && pos.openReason.trim().length > 0);
+    const provider = pos.llmProvider || 'Autonomous-Quant-Brain';
+    const confidence = pos.confidence;
+    const regime = pos.marketRegime;
+
+    return (
+      <div className="mt-4 p-3.5 rounded-lg bg-gradient-to-br from-purple-950/20 via-gray-900/60 to-gray-900/40 border border-purple-900/40">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-gray-800/80">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-purple-300">
+              <BrainCircuit className="w-4 h-4 text-purple-400" />
+              <span>LLM 开单决策溯源:</span>
+            </div>
+            <span className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-purple-900/50 border border-purple-500/40 text-purple-200">
+              {provider}
+            </span>
+            {confidence !== undefined && confidence !== null && confidence > 0 && (
+              <span className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-green-950/60 border border-green-700/60 text-green-300">
+                置信度: {confidence}%
+              </span>
+            )}
+            {regime && (
+              <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-blue-950/60 border border-blue-800 text-blue-300 flex items-center gap-1">
+                <Compass className="w-3 h-3 text-blue-400" />
+                {regime}
+              </span>
+            )}
+          </div>
+          <span className="text-[11px] text-gray-400 font-mono">
+            开仓时间: {pos.openTime?.replace('T', ' ')}
+          </span>
+        </div>
+
+        <div className="text-xs text-gray-200 font-mono leading-relaxed whitespace-pre-wrap bg-black/40 p-2.5 rounded border border-gray-800/80">
+          {hasReason ? pos.openReason : '系统根据量化指标与行情突破自主开仓'}
+        </div>
+
+        {pos.riskWarning && (
+          <div className="mt-2 text-[11px] text-amber-300/90 flex items-start gap-1.5 bg-amber-950/20 p-2 rounded border border-amber-900/40">
+            <AlertOctagon className="w-3.5 h-3.5 flex-shrink-0 mt-0.5 text-amber-400" />
+            <span>开仓风险提示: {pos.riskWarning}</span>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   if (!position || position.quantity <= 0) {
     return renderNoPosition();
   }
@@ -178,6 +229,7 @@ export function LivePositionCard({ position, isPaperMode = 1, onRefresh }: Props
         </div>
       </div>
 
+      {renderOpenReasonSection(position)}
       {renderLadderIndicator(position)}
     </div>
   );

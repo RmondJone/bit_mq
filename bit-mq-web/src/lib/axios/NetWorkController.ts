@@ -7,6 +7,7 @@ import { SaveExchangeAccountRequest } from '../modules/quant/models/request/save
 import { SaveSystemConfigRequest } from '../modules/quant/models/request/saveSystemConfig.request';
 import { ResetPaperRequest } from '../modules/quant/models/request/resetPaper.request';
 import { CheckLlmRequest } from '../modules/quant/models/request/checkLlm.request';
+import { LlmDecisionPageRequest } from '../modules/quant/models/request/llmDecisionPage.request';
 
 import { StrategyStatusResponse } from '../modules/quant/models/response/strategyStatus.response';
 import { LivePositionResponse } from '../modules/quant/models/response/livePosition.response';
@@ -14,6 +15,7 @@ import { ExchangeAccountResponse } from '../modules/quant/models/response/exchan
 import { OrderHistoryResponse } from '../modules/quant/models/response/orderHistory.response';
 import { SystemConfigListResponse } from '../modules/quant/models/response/systemConfig.response';
 import { LlmDecisionResponse, LlmDecisionLogListResponse } from '../modules/quant/models/response/llmDecision.response';
+import { LlmDecisionPageResponse } from '../modules/quant/models/response/llmDecisionPage.response';
 import { CheckLlmResponse, CodePlanQuotaInfo } from '../modules/quant/models/response/checkLlm.response';
 import { MarketSymbolResponse } from '../modules/quant/models/response/marketSymbol.response';
 
@@ -108,5 +110,10 @@ export class NetWorkController {
   /// 注释：获取全量可交易合约币种列表 (含 NVDAUSDT 等 500+ 合约)
   static async getMarketSymbols(): Promise<ApiResponse<MarketSymbolResponse[]>> {
     return get<MarketSymbolResponse[]>('/api/market/symbols');
+  }
+
+  /// 注释：多条件分页查询大模型决策历史
+  static async getLlmDecisionHistoryPage(request: LlmDecisionPageRequest): Promise<ApiResponse<LlmDecisionPageResponse>> {
+    return post<LlmDecisionPageResponse>('/api/brain/history/page', request);
   }
 }
