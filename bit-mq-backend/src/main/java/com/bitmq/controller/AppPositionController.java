@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.bitmq.common.response.Result;
 import com.bitmq.domain.dto.ClosePositionParamDto;
 import com.bitmq.domain.dto.LivePositionResponseDto;
+import com.bitmq.domain.entity.StrategyConfig;
 import com.bitmq.domain.entity.TradingPosition;
 import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.model.MarketSnapshot;
@@ -18,6 +19,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
@@ -36,10 +38,19 @@ public class AppPositionController {
 
     @Operation(summary = "获取当前实时活动持仓快照")
     @GetMapping("/current")
-    public Result<LivePositionResponseDto> getCurrentPosition() {
-        TradingPosition pos = tradingPositionMapper.selectOne(
-                new LambdaQueryWrapper<TradingPosition>().eq(TradingPosition::getStatus, "OPEN").last("LIMIT 1")
-        );
+    public Result<LivePositionResponseDto> getCurrentPosition(@RequestParam(value = "isPaper", required = false) Integer isPaper) {
+        StrategyConfig config = strategyEngine.getOrCreateConfig();
+        int paperMode = isPaper != null ? isPaper : (config.getIsPaperMode() != null ? config.getIsPaperMode() : 1);
+
+        LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
+                .eq(TradingPosition::getStatus, "OPEN");
+        if (paperMode == 1) {
+            posWrapper.eq(TradingPosition::getExchangeType, "PAPER");
+        } else {
+            posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
+        }
+
+        TradingPosition pos = tradingPositionMapper.selectOne(posWrapper.last("LIMIT 1"));
 
         if (pos == null) {
             return Result.success(null);

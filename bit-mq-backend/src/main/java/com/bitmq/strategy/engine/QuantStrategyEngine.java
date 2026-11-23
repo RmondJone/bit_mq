@@ -129,9 +129,16 @@ public class QuantStrategyEngine {
         stopStrategy();
         currentState.set(StrategyState.EMERGENCY_CLOSING);
 
-        List<TradingPosition> activePositions = tradingPositionMapper.selectList(
-                new LambdaQueryWrapper<TradingPosition>().eq(TradingPosition::getStatus, "OPEN")
-        );
+        StrategyConfig config = getOrCreateConfig();
+        boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
+        LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
+                .eq(TradingPosition::getStatus, "OPEN");
+        if (isPaper) {
+            posWrapper.eq(TradingPosition::getExchangeType, "PAPER");
+        } else {
+            posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
+        }
+        List<TradingPosition> activePositions = tradingPositionMapper.selectList(posWrapper);
 
         for (TradingPosition pos : activePositions) {
             closePosition(pos, "MANUAL_KILL_SWITCH");
@@ -140,11 +147,17 @@ public class QuantStrategyEngine {
     }
 
     public synchronized void closePositionManually(String symbol) {
-        TradingPosition pos = tradingPositionMapper.selectOne(
-                new LambdaQueryWrapper<TradingPosition>()
-                        .eq(TradingPosition::getSymbol, symbol)
-                        .eq(TradingPosition::getStatus, "OPEN")
-        );
+        StrategyConfig config = getOrCreateConfig();
+        boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
+        LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
+                .eq(TradingPosition::getSymbol, symbol)
+                .eq(TradingPosition::getStatus, "OPEN");
+        if (isPaper) {
+            posWrapper.eq(TradingPosition::getExchangeType, "PAPER");
+        } else {
+            posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
+        }
+        TradingPosition pos = tradingPositionMapper.selectOne(posWrapper.last("LIMIT 1"));
         if (pos != null) {
             closePosition(pos, "MANUAL_CLOSE");
         }
@@ -159,10 +172,16 @@ public class QuantStrategyEngine {
 
         ExchangeGateway gateway = gatewayFactory.getGateway(config.getIsPaperMode() == 1 ? "PAPER" : "BINANCE");
 
-        // 1. 检查是否存在活动持仓
-        TradingPosition activePosition = tradingPositionMapper.selectOne(
-                new LambdaQueryWrapper<TradingPosition>().eq(TradingPosition::getStatus, "OPEN").last("LIMIT 1")
-        );
+        // 1. 检查是否存在活动持仓（严格按当前实盘/模拟盘模式隔离）
+        boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
+        LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
+                .eq(TradingPosition::getStatus, "OPEN");
+        if (isPaper) {
+            posWrapper.eq(TradingPosition::getExchangeType, "PAPER");
+        } else {
+            posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
+        }
+        TradingPosition activePosition = tradingPositionMapper.selectOne(posWrapper.last("LIMIT 1"));
 
         if (activePosition != null) {
             // 当前处于持仓监控中

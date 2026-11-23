@@ -89,10 +89,16 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
                     .circuitBreakerActive(config.getCircuitBreakerActive())
                     .build();
 
-            // 当前持仓
-            TradingPosition pos = tradingPositionMapper.selectOne(
-                    new LambdaQueryWrapper<TradingPosition>().eq(TradingPosition::getStatus, "OPEN").last("LIMIT 1")
-            );
+            // 当前持仓：严格按激活模式（模拟仓 vs 实盘）隔离
+            boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
+            LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
+                    .eq(TradingPosition::getStatus, "OPEN");
+            if (isPaper) {
+                posWrapper.eq(TradingPosition::getExchangeType, "PAPER");
+            } else {
+                posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
+            }
+            TradingPosition pos = tradingPositionMapper.selectOne(posWrapper.last("LIMIT 1"));
 
             LivePositionResponseDto posDto = null;
             String currentSymbol = config.getActiveSymbol();

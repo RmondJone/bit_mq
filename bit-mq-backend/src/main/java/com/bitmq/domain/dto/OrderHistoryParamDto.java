@@ -10,6 +10,9 @@ public class OrderHistoryParamDto {
     @Schema(description = "交易对过滤，空则查全部", example = "BTCUSDT")
     private String symbol;
 
+    @Schema(description = "模式过滤: 1 模拟仓, 0 实盘, 空则查全部", example = "1")
+    private Integer isPaper;
+
     @Schema(description = "当前页码", example = "1")
     private Integer pageNo = 1;
 

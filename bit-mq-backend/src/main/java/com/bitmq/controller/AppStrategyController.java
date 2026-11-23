@@ -101,9 +101,15 @@ public class AppStrategyController {
         // 统计今日已实现盈亏与收益率 (统一复用 strategyEngine 逻辑及缓存)
         QuantStrategyEngine.TodayPnlStats pnlStats = strategyEngine.calculateTodayPnl(totalBalance, config.getIsPaperMode());
 
-        Long activeCount = tradingPositionMapper.selectCount(
-                new LambdaQueryWrapper<TradingPosition>().eq(TradingPosition::getStatus, "OPEN")
-        );
+        boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
+        LambdaQueryWrapper<TradingPosition> countWrapper = new LambdaQueryWrapper<TradingPosition>()
+                .eq(TradingPosition::getStatus, "OPEN");
+        if (isPaper) {
+            countWrapper.eq(TradingPosition::getExchangeType, "PAPER");
+        } else {
+            countWrapper.ne(TradingPosition::getExchangeType, "PAPER");
+        }
+        Long activeCount = tradingPositionMapper.selectCount(countWrapper);
 
         StrategyStatusResponseDto dto = StrategyStatusResponseDto.builder()
                 .strategyStatus(config.getStatus())

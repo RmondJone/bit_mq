@@ -45,8 +45,9 @@ export class NetWorkController {
   }
 
   /// 注释：获取实时持仓回传数据
-  static async getCurrentPosition(): Promise<ApiResponse<LivePositionResponse | null>> {
-    return get<LivePositionResponse | null>('/api/position/current');
+  static async getCurrentPosition(isPaper?: number): Promise<ApiResponse<LivePositionResponse | null>> {
+    const url = isPaper !== undefined ? `/api/position/current?isPaper=${isPaper}` : '/api/position/current';
+    return get<LivePositionResponse | null>(url);
   }
 
   /// 注释：手动平仓指定持仓

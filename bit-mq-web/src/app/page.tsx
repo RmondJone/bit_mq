@@ -48,6 +48,7 @@ export default function DashboardPage() {
         {/* 实时持仓卡片 (重点展示阶梯保盈与跌破计数) */}
         <LivePositionCard
           position={telemetry.position}
+          isPaperMode={telemetry.status?.isPaperMode}
           onRefresh={handleManualRefresh}
         />
 
@@ -72,7 +73,10 @@ export default function DashboardPage() {
         </div>
 
         {/* 历史开仓交易记录表格 */}
-        <TradeHistoryTable key={refreshTrigger} />
+        <TradeHistoryTable
+          key={`${refreshTrigger}_${telemetry.status?.isPaperMode}`}
+          isPaperMode={telemetry.status?.isPaperMode}
+        />
       </main>
 
       {/* 底部版权 */}

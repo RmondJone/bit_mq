@@ -6,16 +6,26 @@ import { TradeOrderItem } from '@/lib/modules/quant/models/response/orderHistory
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 import { SymbolSearchFilter } from './SymbolSearchFilter';
 
+interface Props {
+  isPaperMode?: number;
+}
+
 // 注释：历史开仓与平仓成交订单表格
 // 时间：2026/11/23
 // 作者：BitQuant
-export function TradeHistoryTable() {
+export function TradeHistoryTable({ isPaperMode }: Props) {
   const [orders, setOrders] = useState<TradeOrderItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [filterSymbol, setFilterSymbol] = useState('');
+  const [modeFilter, setModeFilter] = useState<number | undefined>(isPaperMode);
   const [totalCount, setTotalCount] = useState(0);
 
-  // 注释：根据币种筛选参数拉取历史订单
+  // 注释：当外层全局模式变更时，同步更新表格的模式过滤
+  useEffect(() => {
+    setModeFilter(isPaperMode);
+  }, [isPaperMode]);
+
+  // 注释：根据币种筛选参数及模式拉取历史订单
   // 时间：2026/11/23
   // 作者：BitQuant
   async function fetchOrders() {
@@ -23,6 +33,7 @@ export function TradeHistoryTable() {
     try {
       const res = await NetWorkController.getOrderHistory({
         symbol: filterSymbol || undefined,
+        isPaper: modeFilter,
         pageNo: 1,
         pageSize: 50,
       });
@@ -39,7 +50,7 @@ export function TradeHistoryTable() {
 
   useEffect(() => {
     fetchOrders();
-  }, [filterSymbol]);
+  }, [filterSymbol, modeFilter]);
 
   // 注释：处理币种过滤变更
   // 时间：2026/11/23
@@ -61,10 +72,48 @@ export function TradeHistoryTable() {
   function renderHeaderBar() {
     return (
       <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-crypto-border gap-3">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <History className="w-4 h-4 text-blue-400" />
-          <span className="text-sm font-bold text-gray-200">历史开仓与平仓订单明细</span>
+          <span className="text-sm font-bold text-gray-200">历史订单明细</span>
           <span className="text-[11px] text-gray-400 font-mono">({totalCount} 条记录)</span>
+
+          {/* 模式快速切换过滤 */}
+          <div className="flex items-center gap-0.5 bg-[#131722] p-0.5 rounded-lg border border-crypto-border text-[11px] ml-2">
+            <button
+              type="button"
+              onClick={() => setModeFilter(1)}
+              className={`px-2 py-0.5 rounded font-medium transition-all ${
+                modeFilter === 1
+                  ? 'bg-amber-500/25 text-yellow-300 border border-yellow-500/40 font-bold'
+                  : 'text-gray-400 hover:text-gray-200'
+              }`}
+            >
+              模拟仓
+            </button>
+            <button
+              type="button"
+              onClick={() => setModeFilter(0)}
+              className={`px-2 py-0.5 rounded font-medium transition-all ${
+                modeFilter === 0
+                  ? 'bg-blue-600/30 text-blue-300 border border-blue-500/50 font-bold'
+                  : 'text-gray-400 hover:text-gray-200'
+              }`}
+            >
+              实盘
+            </button>
+            <button
+              type="button"
+              onClick={() => setModeFilter(undefined)}
+              className={`px-2 py-0.5 rounded font-medium transition-all ${
+                modeFilter === undefined
+                  ? 'bg-gray-700 text-white font-bold'
+                  : 'text-gray-400 hover:text-gray-200'
+              }`}
+            >
+              全部
+            </button>
+          </div>
+
           {filterSymbol && (
             <span className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-blue-900/30 text-blue-300 border border-blue-700/50">
               过滤: {filterSymbol}
@@ -120,6 +169,7 @@ export function TradeHistoryTable() {
             <tr>
               <th className="pb-2">时间</th>
               <th className="pb-2">交易对</th>
+              <th className="pb-2">模式</th>
               <th className="pb-2">动作/方向</th>
               <th className="pb-2">成交均价</th>
               <th className="pb-2">成交数量</th>
@@ -131,10 +181,20 @@ export function TradeHistoryTable() {
             {orders.map((item) => {
               const isProfit = (item.realizedPnl ?? 0) >= 0;
               const hasPnl = item.action === 'CLOSE';
+              const isItemPaper = item.isPaper === 1;
               return (
                 <tr key={item.id} className="hover:bg-gray-800/30">
                   <td className="py-2.5 text-gray-400">{item.createTime?.replace('T', ' ')}</td>
                   <td className="py-2.5 font-bold text-white">{item.symbol}</td>
+                  <td className="py-2.5">
+                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                      isItemPaper
+                        ? 'bg-amber-900/30 text-amber-300 border-amber-700/50'
+                        : 'bg-blue-900/30 text-blue-300 border-blue-700/50'
+                    }`}>
+                      {isItemPaper ? '模拟' : '实盘'}
+                    </span>
+                  </td>
                   <td className="py-2.5">
                     <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
                       item.action === 'OPEN' ? 'bg-blue-900/40 text-blue-300' : 'bg-purple-900/40 text-purple-300'

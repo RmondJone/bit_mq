@@ -16,6 +16,7 @@ interface Props {
 // 时间：2026/11/6
 // 作者：BitQuant
 export function OverviewHeader({ status, isConnected, onOpenSettings, onRefresh }: Props) {
+  const [loading, setLoading] = React.useState(false);
 
   // 注释：处理一键紧急急停与全平
   async function handleKillSwitch() {
@@ -28,6 +29,28 @@ export function OverviewHeader({ status, isConnected, onOpenSettings, onRefresh 
       onRefresh();
     } catch (e: any) {
       alert('急停失败: ' + e.message);
+    }
+  }
+
+  // 注释：处理切换实盘与模拟盘模式
+  async function handleSwitchMode(targetMode: number) {
+    const isCurrentPaper = status?.isPaperMode === 1;
+    if ((isCurrentPaper && targetMode === 1) || (!isCurrentPaper && targetMode === 0)) {
+      return;
+    }
+    if (targetMode === 0) {
+      if (!window.confirm('⚠️ 警告：您即将切换为【交易所实盘交易模式】！\n系统将连接您配置的真实交易所 API 密钥，使用真实资金执行策略与下单，请务必确认！')) {
+        return;
+      }
+    }
+    setLoading(true);
+    try {
+      await NetWorkController.updateStrategyConfig({ isPaperMode: targetMode });
+      onRefresh();
+    } catch (e: any) {
+      alert('切换模式失败: ' + (e?.message || '未知错误'));
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -64,15 +87,44 @@ export function OverviewHeader({ status, isConnected, onOpenSettings, onRefresh 
     );
   }
 
-  // 注释：渲染右侧操作按钮
+  // 注释：渲染右侧操作按钮与模式切换分段按钮
   function renderActions() {
     const isPaper = status?.isPaperMode === 1;
 
     return (
       <div className="flex items-center gap-3">
-        <span className={`px-2.5 py-1 text-xs rounded font-medium ${isPaper ? 'bg-amber-900/40 text-amber-300 border border-amber-700/50' : 'bg-blue-900/40 text-blue-300 border border-blue-700/50'}`}>
-          {isPaper ? '高保真模拟盘' : '交易所实盘'}
-        </span>
+        {/* 顶部实盘 / 模拟仓切换分段器 */}
+        <div className="flex items-center bg-[#131722] p-1 rounded-lg border border-crypto-border shadow-inner">
+          <button
+            type="button"
+            onClick={() => handleSwitchMode(1)}
+            disabled={loading}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all ${
+              isPaper
+                ? 'bg-amber-500/25 text-yellow-300 border border-yellow-500/50 shadow-sm'
+                : 'text-gray-400 hover:text-gray-200'
+            }`}
+            title="切换为高保真模拟仓"
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${isPaper ? 'bg-yellow-400 animate-pulse' : 'bg-gray-500'}`} />
+            模拟仓
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSwitchMode(0)}
+            disabled={loading}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all ${
+              !isPaper
+                ? 'bg-blue-600/35 text-blue-300 border border-blue-500/60 shadow-sm'
+                : 'text-gray-400 hover:text-gray-200'
+            }`}
+            title="切换为交易所实盘"
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${!isPaper ? 'bg-blue-400 animate-pulse' : 'bg-gray-500'}`} />
+            交易所实盘
+          </button>
+        </div>
 
         <button
           onClick={handleKillSwitch}

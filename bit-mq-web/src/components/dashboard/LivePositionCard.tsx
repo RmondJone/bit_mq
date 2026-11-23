@@ -7,17 +7,19 @@ import { NetWorkController } from '@/lib/axios/NetWorkController';
 
 interface Props {
   position: LivePositionResponse | null;
+  isPaperMode?: number;
   onRefresh: () => void;
 }
 
 // 注释：实时活动持仓卡片与阶梯止盈进度条
 // 时间：2026/11/6
 // 作者：BitQuant
-export function LivePositionCard({ position, onRefresh }: Props) {
+export function LivePositionCard({ position, isPaperMode = 1, onRefresh }: Props) {
+  const isPaper = isPaperMode === 1;
 
   // 注释：处理手动单币种平仓
   async function handleManualClose(symbol: string) {
-    if (!window.confirm(`确认要市价平仓当前 ${symbol} 持仓吗？`)) {
+    if (!window.confirm(`确认要市价平仓当前 ${isPaper ? '【模拟】' : '【实盘】'} ${symbol} 持仓吗？`)) {
       return;
     }
     try {
@@ -36,9 +38,14 @@ export function LivePositionCard({ position, onRefresh }: Props) {
         <div className="w-12 h-12 rounded-full bg-gray-800 border border-gray-700 flex items-center justify-center mx-auto mb-3">
           <ShieldCheck className="w-6 h-6 text-crypto-green" />
         </div>
-        <h3 className="text-sm font-bold text-gray-200">当前无活动持仓 (空仓防守中)</h3>
+        <div className="flex items-center justify-center gap-2">
+          <span className={`px-2 py-0.5 rounded text-[11px] font-bold border ${isPaper ? 'bg-amber-900/40 text-amber-300 border-amber-700/60' : 'bg-blue-900/40 text-blue-300 border-blue-700/60'}`}>
+            {isPaper ? '模拟仓' : '实盘'}
+          </span>
+          <h3 className="text-sm font-bold text-gray-200">当前无活动持仓 (空仓防守中)</h3>
+        </div>
         <p className="text-xs text-gray-400 mt-1 max-w-md mx-auto">
-          候选多币种扫描器与大模型量化大脑正在对 BTC、ETH、SOL 等进行技术面、资金费率与盘口深度巡检，发现高胜率机会时将自动执行开仓。
+          {isPaper ? '模拟仓' : '实盘'} 候选多币种扫描器与大模型量化大脑正在对技术面、资金费率与盘口深度巡检，发现高胜率机会时将自动执行开仓。
         </p>
       </div>
     );
@@ -116,6 +123,13 @@ export function LivePositionCard({ position, onRefresh }: Props) {
           </span>
           <span className="text-xs text-gray-400 bg-gray-800 px-2 py-0.5 rounded border border-gray-700">
             逐仓 {position.leverage}x
+          </span>
+          <span className={`px-2 py-0.5 text-xs font-bold rounded border ${
+            isPaper
+              ? 'bg-amber-900/40 text-amber-300 border-amber-700/60'
+              : 'bg-blue-900/40 text-blue-300 border-blue-700/60'
+          }`}>
+            {isPaper ? '模拟持仓' : '实盘持仓'}
           </span>
         </div>
 
