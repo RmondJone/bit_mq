@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 import type { CheckLlmResponse, CodePlanQuotaInfo } from '@/lib/modules/quant/models/response/checkLlm.response';
+import { useModal } from '@/components/common/ModalContext';
 
 interface Props {
   isOpen: boolean;
@@ -99,6 +100,7 @@ const LLM_PROVIDERS: ProviderMeta[] = [
 // 时间：2026/11/21
 // 作者：BitQuant
 export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
+  const modal = useModal();
   const [activeTab, setActiveTab] = useState<'EXCHANGE' | 'LLM'>('EXCHANGE');
   const [exchangeType, setExchangeType] = useState('BINANCE');
   const [apiKey, setApiKey] = useState('');
@@ -193,6 +195,8 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
   }
 
   // 注释：保存交易所凭证配置
+  // 时间：2026/11/23
+  // 作者：郭翰林
   async function handleSaveExchange() {
     setSaving(true);
     try {
@@ -203,31 +207,42 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
         passphrase: exchangeType === 'OKX' ? passphrase : '',
         isTestnet,
       });
-      alert(`${exchangeType} 凭证配置已加密保存并热生效！`);
+      await modal.success(`${exchangeType} 凭证配置已加密保存并热生效！`, '保存成功');
       setApiKey('');
       setSecretKey('');
       setPassphrase('');
       onRefresh();
     } catch (e: any) {
-      alert('保存失败: ' + e.message);
+      await modal.error('保存失败: ' + (e?.message || '未知错误'), '保存异常');
     } finally {
       setSaving(false);
     }
   }
 
   // 注释：重置模拟仓
+  // 时间：2026/11/23
+  // 作者：郭翰林
   async function handleResetPaper() {
-    if (!window.confirm('确定要重置模拟仓资金为 10,000 USDT 吗？')) return;
+    const confirmed = await modal.confirm({
+      title: '重置模拟仓确认',
+      content: '确定要重置模拟仓资金为 10,000 USDT 吗？这将恢复初始本金并重新初始化状态。',
+      type: 'warning',
+      confirmText: '确认重置',
+      cancelText: '取消',
+    });
+    if (!confirmed) return;
     try {
       await NetWorkController.resetPaperTrading({ amount: 10000.0 });
-      alert('模拟仓资金已成功重置为 10,000 USDT！');
+      await modal.success('模拟仓资金已成功重置为 10,000 USDT！', '重置成功');
       onRefresh();
     } catch (e: any) {
-      alert('重置失败: ' + e.message);
+      await modal.error('重置失败: ' + (e?.message || '未知错误'), '重置异常');
     }
   }
 
   // 注释：保存单个大模型配置 (Key, Model, BaseUrl)
+  // 时间：2026/11/23
+  // 作者：郭翰林
   async function handleSaveCurrentLlmConfig() {
     setSaving(true);
     try {
@@ -276,10 +291,10 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
         },
       }));
 
-      alert(`【${p}】配置已成功保存并热生效！`);
+      await modal.success(`【${p}】配置已成功保存并热生效！`, '模型配置已更新');
       onRefresh();
     } catch (e: any) {
-      alert('保存大模型配置失败: ' + e.message);
+      await modal.error('保存大模型配置失败: ' + (e?.message || '未知错误'), '配置异常');
     } finally {
       setSaving(false);
     }
@@ -366,16 +381,18 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
   }
 
   // 注释：切换勾选策略决策使用的模型 (最多2个)
+  // 时间：2026/11/23
+  // 作者：郭翰林
   function handleToggleStrategyProvider(pId: string) {
     if (selectedStrategyProviders.includes(pId)) {
       if (selectedStrategyProviders.length === 1) {
-        alert('策略必须至少保留 1 个大模型作为量化大脑！');
+        modal.warning('策略必须至少保留 1 个大模型作为量化大脑！', '校验提示');
         return;
       }
       setSelectedStrategyProviders((prev) => prev.filter((id) => id !== pId));
     } else {
       if (selectedStrategyProviders.length >= 2) {
-        alert('策略决策模型最多选择 2 个！将启用双模型交叉验证。');
+        modal.warning('策略决策模型最多选择 2 个！将启用双模型交叉验证。', '校验提示');
         return;
       }
       setSelectedStrategyProviders((prev) => [...prev, pId]);
@@ -383,19 +400,21 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
   }
 
   // 注释：应用并保存策略选用的模型组合
+  // 时间：2026/11/23
+  // 作者：郭翰林
   async function handleApplyStrategyProviders() {
     if (selectedStrategyProviders.length === 0) {
-      alert('请至少选择 1 个大模型！');
+      await modal.warning('请至少选择 1 个大模型！', '校验提示');
       return;
     }
     setSaving(true);
     try {
       const providerStr = selectedStrategyProviders.join(',');
       await NetWorkController.updateStrategyConfig({ llmProvider: providerStr });
-      alert(`策略决策模型已设定为: [${providerStr}]，已热更新生效！`);
+      await modal.success(`策略决策模型已设定为: [${providerStr}]，已热更新生效！`, '配置已生效');
       onRefresh();
     } catch (e: any) {
-      alert('应用策略模型配置失败: ' + e.message);
+      await modal.error('应用策略模型配置失败: ' + (e?.message || '未知错误'), '应用异常');
     } finally {
       setSaving(false);
     }

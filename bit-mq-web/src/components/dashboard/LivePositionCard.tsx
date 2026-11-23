@@ -4,6 +4,7 @@ import React from 'react';
 import { TrendingUp, TrendingDown, AlertTriangle, ShieldCheck, XCircle } from 'lucide-react';
 import { LivePositionResponse } from '@/lib/modules/quant/models/response/livePosition.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
+import { useModal } from '@/components/common/ModalContext';
 
 interface Props {
   position: LivePositionResponse | null;
@@ -16,18 +17,28 @@ interface Props {
 // 作者：BitQuant
 export function LivePositionCard({ position, isPaperMode = 1, onRefresh }: Props) {
   const isPaper = isPaperMode === 1;
+  const modal = useModal();
 
   // 注释：处理手动单币种平仓
+  // 时间：2026/11/23
+  // 作者：郭翰林
   async function handleManualClose(symbol: string) {
-    if (!window.confirm(`确认要市价平仓当前 ${isPaper ? '【模拟】' : '【实盘】'} ${symbol} 持仓吗？`)) {
+    const confirmed = await modal.confirm({
+      title: '市价平仓确认',
+      content: `确认要市价全平当前 ${isPaper ? '【模拟仓】' : '【实盘】'} ${symbol} 持仓吗？`,
+      type: 'warning',
+      confirmText: '确认平仓',
+      cancelText: '取消',
+    });
+    if (!confirmed) {
       return;
     }
     try {
       await NetWorkController.closePosition({ symbol });
-      alert('已下发市价平仓单');
+      await modal.success(`已成功下发 ${symbol} 市价平仓指令`, '平仓指令下发');
       onRefresh();
     } catch (e: any) {
-      alert('平仓失败: ' + e.message);
+      await modal.error('平仓失败: ' + (e?.message || '未知错误'), '平仓异常');
     }
   }
 

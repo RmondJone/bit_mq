@@ -5,6 +5,7 @@ import { Play, Pause, RefreshCw, Sliders, Plus, X, AlertTriangle, ShieldCheck } 
 import { StrategyStatusResponse } from '@/lib/modules/quant/models/response/strategyStatus.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 import { AddCoinModal } from './AddCoinModal';
+import { useModal } from '@/components/common/ModalContext';
 
 interface Props {
   status: StrategyStatusResponse | null;
@@ -20,6 +21,7 @@ const CANDIDATE_STORAGE_KEY = 'bitmq_candidate_coins';
 export function StrategyControlPanel({ status, onRefresh }: Props) {
   const [loading, setLoading] = useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const modal = useModal();
 
   // 杠杆本地拖动状态
   const serverLeverage = status?.leverage ?? 5;
@@ -71,6 +73,8 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
   }
 
   // 注释：切换策略启停状态
+  // 时间：2026/11/23
+  // 作者：郭翰林
   async function handleToggleStatus() {
     setLoading(true);
     try {
@@ -81,26 +85,39 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
       }
       onRefresh();
     } catch (e: any) {
-      alert('操作失败: ' + e.message);
+      await modal.error('操作失败: ' + (e?.message || '未知错误'), '策略状态切换异常');
     } finally {
       setLoading(false);
     }
   }
 
   // 注释：切换模拟盘与实盘
+  // 时间：2026/11/23
+  // 作者：郭翰林
   async function handleTogglePaperMode() {
     const nextMode = isPaper ? 0 : 1;
     if (nextMode === 0) {
-      if (!window.confirm('⚠️ 警告：您即将切换为【实盘交易模式】，量化系统将使用已配置的真实交易所资金下单！确认切换吗？')) {
+      const confirmed = await modal.confirm({
+        title: '⚠️ 切换实盘模式确认',
+        content: '您即将切换为【实盘交易模式】，量化系统将使用已配置的真实交易所资金下单！确认切换吗？',
+        type: 'danger',
+        confirmText: '确认进入实盘',
+        cancelText: '取消',
+      });
+      if (!confirmed) {
         return;
       }
     }
     setLoading(true);
     try {
       await NetWorkController.updateStrategyConfig({ isPaperMode: nextMode });
+      await modal.success(
+        nextMode === 0 ? '已成功切换为交易所实盘交易模式' : '已成功切换为模拟交易模式',
+        '模式切换成功'
+      );
       onRefresh();
     } catch (e: any) {
-      alert('切换模式失败: ' + e.message);
+      await modal.error('切换模式失败: ' + (e?.message || '未知错误'), '操作异常');
     } finally {
       setLoading(false);
     }
@@ -113,6 +130,8 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
   }
 
   // 注释：滑块松开或点击时提交杠杆参数
+  // 时间：2026/11/23
+  // 作者：郭翰林
   async function handleCommitLeverage(lev: number) {
     if (lev === serverLeverage) return;
     setLoading(true);
@@ -120,7 +139,7 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
       await NetWorkController.updateStrategyConfig({ leverage: lev });
       onRefresh();
     } catch (e: any) {
-      alert('修改杠杆失败: ' + e.message);
+      await modal.error('修改杠杆失败: ' + (e?.message || '未知错误'), '杠杆设置异常');
       setLocalLeverage(serverLeverage);
     } finally {
       setLoading(false);
@@ -128,11 +147,13 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
   }
 
   // 注释：切换监控池中的币种选中状态
+  // 时间：2026/11/23
+  // 作者：郭翰林
   async function handleToggleCoin(coin: string) {
     let nextList: string[];
     if (selectedCoins.includes(coin)) {
       if (selectedCoins.length <= 1) {
-        alert('至少需保留一个监控币种');
+        await modal.warning('至少需保留一个监控币种', '提示');
         return;
       }
       nextList = selectedCoins.filter((c) => c !== coin);
@@ -144,13 +165,15 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
       await NetWorkController.updateStrategyConfig({ targetSymbols: nextList.join(',') });
       onRefresh();
     } catch (e: any) {
-      alert('修改监控池失败: ' + e.message);
+      await modal.error('修改监控池失败: ' + (e?.message || '未知错误'), '监控池更新异常');
     } finally {
       setLoading(false);
     }
   }
 
   // 注释：添加新币种到候选池
+  // 时间：2026/11/23
+  // 作者：郭翰林
   async function handleAddCoinToPool(symbol: string) {
     if (candidateCoins.includes(symbol)) {
       return;
@@ -166,7 +189,7 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
         await NetWorkController.updateStrategyConfig({ targetSymbols: nextSelected.join(',') });
         onRefresh();
       } catch (e: any) {
-        alert('加入监控池失败: ' + e.message);
+        await modal.error('加入监控池失败: ' + (e?.message || '未知错误'), '监控池更新异常');
       } finally {
         setLoading(false);
       }
@@ -174,13 +197,22 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
   }
 
   // 注释：从候选池中移除币种 (默认5个不可移除)
+  // 时间：2026/11/23
+  // 作者：郭翰林
   async function handleRemoveCandidateCoin(e: React.MouseEvent, coin: string) {
     e.stopPropagation();
     if (DEFAULT_COINS.includes(coin)) {
-      alert('默认核心币种不支持移除');
+      await modal.warning('默认核心币种不支持移除', '提示');
       return;
     }
-    if (!window.confirm(`确认将 ${coin} 从候选币种池中移除吗？`)) {
+    const confirmed = await modal.confirm({
+      title: '移除候选币种确认',
+      content: `确认将 ${coin} 从候选币种池中移除吗？`,
+      type: 'warning',
+      confirmText: '确认移除',
+      cancelText: '取消',
+    });
+    if (!confirmed) {
       return;
     }
 
@@ -190,7 +222,7 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
     // 若当前正在监控中，则同步从监控池移除
     if (selectedCoins.includes(coin)) {
       if (selectedCoins.length <= 1) {
-        alert('该币种正在被监控且是当前唯一的监控币种，请先选择其他币种');
+        await modal.warning('该币种正在被监控且是当前唯一的监控币种，请先选择其他币种', '提示');
         return;
       }
       const nextSelected = selectedCoins.filter((c) => c !== coin);
@@ -199,7 +231,7 @@ export function StrategyControlPanel({ status, onRefresh }: Props) {
         await NetWorkController.updateStrategyConfig({ targetSymbols: nextSelected.join(',') });
         onRefresh();
       } catch (e: any) {
-        alert('更新监控池失败: ' + e.message);
+        await modal.error('更新监控池失败: ' + (e?.message || '未知错误'), '操作异常');
       } finally {
         setLoading(false);
       }

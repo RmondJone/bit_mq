@@ -4,6 +4,7 @@ import React from 'react';
 import { ShieldAlert, Settings, Activity, Power, Wallet } from 'lucide-react';
 import { StrategyStatusResponse } from '@/lib/modules/quant/models/response/strategyStatus.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
+import { useModal } from '@/components/common/ModalContext';
 
 interface Props {
   status: StrategyStatusResponse | null;
@@ -17,38 +18,61 @@ interface Props {
 // 作者：BitQuant
 export function OverviewHeader({ status, isConnected, onOpenSettings, onRefresh }: Props) {
   const [loading, setLoading] = React.useState(false);
+  const modal = useModal();
 
   // 注释：处理一键紧急急停与全平
+  // 时间：2026/11/23
+  // 作者：郭翰林
   async function handleKillSwitch() {
-    if (!window.confirm('⚠️ 警告：确定要执行【紧急急停 (Kill Switch)】吗？这将以市价平掉全部活动仓位并立即终止量化策略！')) {
+    const confirmed = await modal.confirm({
+      title: '⚠️ 紧急急停确认',
+      content: '确定要执行【紧急急停 (Kill Switch)】吗？这将以市价平掉全部活动仓位并立即终止量化策略！',
+      type: 'danger',
+      confirmText: '立即急停平仓',
+      cancelText: '取消',
+    });
+    if (!confirmed) {
       return;
     }
     try {
       await NetWorkController.killSwitch();
-      alert('紧急急停指令已下发，持仓正在平仓清算！');
+      await modal.success('紧急急停指令已下发，持仓正在平仓清算！', '急停已执行');
       onRefresh();
     } catch (e: any) {
-      alert('急停失败: ' + e.message);
+      await modal.error('急停失败: ' + (e?.message || '未知错误'), '操作异常');
     }
   }
 
   // 注释：处理切换实盘与模拟盘模式
+  // 时间：2026/11/23
+  // 作者：郭翰林
   async function handleSwitchMode(targetMode: number) {
     const isCurrentPaper = status?.isPaperMode === 1;
     if ((isCurrentPaper && targetMode === 1) || (!isCurrentPaper && targetMode === 0)) {
       return;
     }
     if (targetMode === 0) {
-      if (!window.confirm('⚠️ 警告：您即将切换为【交易所实盘交易模式】！\n系统将连接您配置的真实交易所 API 密钥，使用真实资金执行策略与下单，请务必确认！')) {
+      const confirmed = await modal.confirm({
+        title: '⚠️ 切换实盘模式警告',
+        content: '您即将切换为【交易所实盘交易模式】！\n系统将连接您配置的真实交易所 API 密钥，使用真实资金执行策略与下单，请务必确认！',
+        type: 'danger',
+        confirmText: '确认切换实盘',
+        cancelText: '取消',
+      });
+      if (!confirmed) {
         return;
       }
     }
     setLoading(true);
     try {
       await NetWorkController.updateStrategyConfig({ isPaperMode: targetMode });
+      await modal.success(
+        targetMode === 0 ? '已切换为交易所实盘交易模式' : '已切换为模拟撮合交易模式',
+        '模式切换成功'
+      );
       onRefresh();
     } catch (e: any) {
-      alert('切换模式失败: ' + (e?.message || '未知错误'));
+      await modal.error('切换模式失败: ' + (e?.message || '未知错误'), '切换异常');
     } finally {
       setLoading(false);
     }
