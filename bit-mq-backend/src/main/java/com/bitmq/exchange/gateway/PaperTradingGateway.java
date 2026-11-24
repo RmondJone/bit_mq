@@ -80,7 +80,36 @@ public class PaperTradingGateway implements ExchangeGateway {
     @Override
     public BigDecimal getAccountBalanceUsdt() {
         ExchangeAccount acc = getPaperAccount();
-        return acc != null ? acc.getBalanceUsdt() : new BigDecimal("10000.00");
+        if (acc == null) {
+            return new BigDecimal("10000.00");
+        }
+        BigDecimal walletBalance = acc.getBalanceUsdt() != null ? acc.getBalanceUsdt() : new BigDecimal("10000.00");
+        BigDecimal totalUnrealizedPnl = BigDecimal.ZERO;
+
+        // 动态累加全部活动持仓的最新未实现浮动盈亏，确保总资产估值实时随标记价格波动
+        List<TradingPosition> openPositions = tradingPositionMapper.selectList(
+                new LambdaQueryWrapper<TradingPosition>()
+                        .eq(TradingPosition::getStatus, "OPEN")
+                        .eq(TradingPosition::getExchangeType, "PAPER")
+        );
+
+        if (openPositions != null && !openPositions.isEmpty()) {
+            for (TradingPosition pos : openPositions) {
+                BigDecimal currentPrice = getLatestPrice(pos.getSymbol());
+                if (currentPrice != null && currentPrice.compareTo(BigDecimal.ZERO) > 0) {
+                    BigDecimal pnl;
+                    if ("LONG".equalsIgnoreCase(pos.getSide())) {
+                        pnl = currentPrice.subtract(pos.getEntryPrice()).multiply(pos.getQuantity());
+                    } else {
+                        pnl = pos.getEntryPrice().subtract(currentPrice).multiply(pos.getQuantity());
+                    }
+                    totalUnrealizedPnl = totalUnrealizedPnl.add(pnl);
+                } else if (pos.getUnrealizedPnl() != null) {
+                    totalUnrealizedPnl = totalUnrealizedPnl.add(pos.getUnrealizedPnl());
+                }
+            }
+        }
+        return walletBalance.add(totalUnrealizedPnl).setScale(2, RoundingMode.HALF_UP);
     }
 
     @Override
@@ -89,24 +118,35 @@ public class PaperTradingGateway implements ExchangeGateway {
         if (acc == null) {
             return new BigDecimal("10000.00");
         }
-        // 自愈与对齐保障：若无活动持仓且内存无持仓，可用保证金应当严格等于账户总资产
-        if (virtualPositions.isEmpty()) {
-            Long openCount = tradingPositionMapper.selectCount(
-                    new LambdaQueryWrapper<TradingPosition>()
-                            .eq(TradingPosition::getStatus, "OPEN")
-                            .eq(TradingPosition::getExchangeType, "PAPER")
-            );
-            if (openCount == null || openCount == 0) {
-                if (acc.getBalanceUsdt() != null &&
-                        (acc.getAvailableBalanceUsdt() == null || acc.getAvailableBalanceUsdt().compareTo(acc.getBalanceUsdt()) != 0)) {
-                    log.warn("【PaperTradingGateway】检测到当前无活动持仓但可用保证金({})与总资产({})不一致，执行自动对齐",
-                            acc.getAvailableBalanceUsdt(), acc.getBalanceUsdt());
-                    acc.setAvailableBalanceUsdt(acc.getBalanceUsdt());
-                    exchangeAccountMapper.updateById(acc);
+        BigDecimal walletBalance = acc.getBalanceUsdt() != null ? acc.getBalanceUsdt() : new BigDecimal("10000.00");
+        BigDecimal totalOccupiedMargin = BigDecimal.ZERO;
+
+        // 逐仓模式单源真理：可用保证金 = 钱包静态余额 - 全部活动持仓实际占用的保证金总和
+        List<TradingPosition> openPositions = tradingPositionMapper.selectList(
+                new LambdaQueryWrapper<TradingPosition>()
+                        .eq(TradingPosition::getStatus, "OPEN")
+                        .eq(TradingPosition::getExchangeType, "PAPER")
+        );
+
+        if (openPositions != null && !openPositions.isEmpty()) {
+            for (TradingPosition pos : openPositions) {
+                if (pos.getMarginAmount() != null) {
+                    totalOccupiedMargin = totalOccupiedMargin.add(pos.getMarginAmount());
                 }
             }
         }
-        return acc.getAvailableBalanceUsdt();
+
+        BigDecimal available = walletBalance.subtract(totalOccupiedMargin).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+
+        // 自愈与对齐保障：若数据库持久化的可用资金与基于真实持仓计算出的可用资金存在偏差，执行自动对齐
+        if (acc.getAvailableBalanceUsdt() == null || acc.getAvailableBalanceUsdt().compareTo(available) != 0) {
+            log.info("【PaperTradingGateway】可用保证金校准对齐: 原记录={}, 最新计算值={}, 钱包静态余额={}, 占用保证金={}",
+                    acc.getAvailableBalanceUsdt(), available, walletBalance, totalOccupiedMargin);
+            acc.setAvailableBalanceUsdt(available);
+            exchangeAccountMapper.updateById(acc);
+        }
+
+        return available;
     }
 
     public synchronized void resetBalance(BigDecimal amount) {
@@ -192,15 +232,17 @@ public class PaperTradingGateway implements ExchangeGateway {
         }
 
         if ("OPEN".equalsIgnoreCase(param.getAction())) {
-            // 开仓
-            int leverage = 5;
+            // 开仓：优先使用下单指令中指定的真实策略杠杆
+            int leverage = (param.getLeverage() != null && param.getLeverage() > 0) ? param.getLeverage() : 5;
             BigDecimal marginRequired = cumQuote.divide(BigDecimal.valueOf(leverage), 4, RoundingMode.HALF_UP);
 
-            if (acc.getAvailableBalanceUsdt().compareTo(marginRequired.add(fee)) < 0) {
+            BigDecimal available = getAvailableBalanceUsdt();
+            if (available.compareTo(marginRequired.add(fee)) < 0) {
                 return ExchangeOrderResult.builder().success(false).errorMessage("模拟仓可用资金不足").build();
             }
 
-            acc.setAvailableBalanceUsdt(acc.getAvailableBalanceUsdt().subtract(marginRequired).subtract(fee));
+            BigDecimal newAvailable = available.subtract(marginRequired).subtract(fee).max(BigDecimal.ZERO);
+            acc.setAvailableBalanceUsdt(newAvailable);
             acc.setBalanceUsdt(acc.getBalanceUsdt().subtract(fee));
             exchangeAccountMapper.updateById(acc);
 
@@ -222,7 +264,8 @@ public class PaperTradingGateway implements ExchangeGateway {
                     .build();
 
             virtualPositions.put(symbol, position);
-            log.info("模拟仓成功开仓: symbol={}, side={}, qty={}, entryPrice={}", symbol, side, executedQty, executedPrice);
+            log.info("模拟仓成功开仓: symbol={}, side={}, qty={}, entryPrice={}, leverage={}, marginRequired={}",
+                    symbol, side, executedQty, executedPrice, leverage, marginRequired);
 
             return ExchangeOrderResult.builder()
                     .orderId(orderId)

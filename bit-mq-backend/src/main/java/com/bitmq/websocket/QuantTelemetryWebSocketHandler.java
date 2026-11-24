@@ -67,8 +67,7 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
 
         try {
             StrategyConfig config = strategyEngine.getOrCreateConfig();
-            String gatewayType = config.getIsPaperMode() == 1 ? "PAPER" : "BINANCE";
-            ExchangeGateway gateway = gatewayFactory.getGateway(gatewayType);
+            ExchangeGateway gateway = gatewayFactory.resolveGateway(config.getIsPaperMode());
 
             BigDecimal totalBalance = gateway.getAccountBalanceUsdt();
             BigDecimal availableBalance = gateway.getAvailableBalanceUsdt();

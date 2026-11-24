@@ -59,7 +59,7 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
 
             Request request = new Request.Builder()
-                    .url(baseUrl + "/fapi/v2/balance?" + query + "&signature=" + signature)
+                    .url(baseUrl + "/fapi/v2/account?" + query + "&signature=" + signature)
                     .addHeader("X-MBX-APIKEY", aesCryptoUtil.decrypt(acc.getApiKey()))
                     .get()
                     .build();
@@ -67,12 +67,13 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             try (Response response = httpClient.newCall(request).execute()) {
                 if (response.isSuccessful() && response.body() != null) {
                     JsonNode node = objectMapper.readTree(response.body().string());
-                    if (node.isArray()) {
-                        for (JsonNode asset : node) {
-                            if ("USDT".equalsIgnoreCase(asset.path("asset").asText())) {
-                                return new BigDecimal(asset.path("balance").asText());
-                            }
-                        }
+                    String marginBal = node.path("totalMarginBalance").asText("");
+                    if (!marginBal.isEmpty()) {
+                        return new BigDecimal(marginBal);
+                    }
+                    String walletBal = node.path("totalWalletBalance").asText("");
+                    if (!walletBal.isEmpty()) {
+                        return new BigDecimal(walletBal);
                     }
                 }
             }
@@ -188,12 +189,15 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             sb.append("symbol=").append(param.getSymbol())
                     .append("&side=").append(side)
                     .append("&type=").append(type)
-                    .append("&quantity=").append(param.getQuantity().toPlainString())
-                    .append("&timestamp=").append(timestamp);
+                    .append("&quantity=").append(param.getQuantity().toPlainString());
 
+            if ("CLOSE".equalsIgnoreCase(param.getAction())) {
+                sb.append("&reduceOnly=true");
+            }
             if ("LIMIT".equalsIgnoreCase(type) && param.getPrice() != null) {
                 sb.append("&price=").append(param.getPrice().toPlainString()).append("&timeInForce=GTC");
             }
+            sb.append("&timestamp=").append(timestamp);
 
             String query = sb.toString();
             String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
@@ -237,12 +241,68 @@ public class BinanceFuturesGateway implements ExchangeGateway {
 
     @Override
     public boolean setLeverage(String symbol, int leverage) {
-        return true;
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey())) {
+            return false;
+        }
+        try {
+            String baseUrl = acc.getIsTestnet() == 1 ? TESTNET_URL : MAINNET_URL;
+            long timestamp = System.currentTimeMillis();
+            String query = "symbol=" + symbol + "&leverage=" + leverage + "&timestamp=" + timestamp;
+            String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
+
+            RequestBody body = RequestBody.create("", MediaType.parse("application/x-www-form-urlencoded"));
+            Request request = new Request.Builder()
+                    .url(baseUrl + "/fapi/v1/leverage?" + query + "&signature=" + signature)
+                    .addHeader("X-MBX-APIKEY", aesCryptoUtil.decrypt(acc.getApiKey()))
+                    .post(body)
+                    .build();
+
+            try (Response response = httpClient.newCall(request).execute()) {
+                if (response.isSuccessful()) {
+                    log.info("【币安实盘】成功调整交易对 {} 杠杆为 {}x", symbol, leverage);
+                    return true;
+                } else {
+                    String err = response.body() != null ? response.body().string() : "HTTP " + response.code();
+                    log.warn("【币安实盘】调整杠杆失败: {}", err);
+                }
+            }
+        } catch (Exception e) {
+            log.error("【币安实盘】调整杠杆异常: {}", e.getMessage());
+        }
+        return false;
     }
 
     @Override
     public boolean setMarginMode(String symbol, String marginMode) {
-        return true;
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey())) {
+            return false;
+        }
+        try {
+            String baseUrl = acc.getIsTestnet() == 1 ? TESTNET_URL : MAINNET_URL;
+            long timestamp = System.currentTimeMillis();
+            String type = "ISOLATED".equalsIgnoreCase(marginMode) ? "ISOLATED" : "CROSSED";
+            String query = "symbol=" + symbol + "&marginType=" + type + "&timestamp=" + timestamp;
+            String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
+
+            RequestBody body = RequestBody.create("", MediaType.parse("application/x-www-form-urlencoded"));
+            Request request = new Request.Builder()
+                    .url(baseUrl + "/fapi/v1/marginType?" + query + "&signature=" + signature)
+                    .addHeader("X-MBX-APIKEY", aesCryptoUtil.decrypt(acc.getApiKey()))
+                    .post(body)
+                    .build();
+
+            try (Response response = httpClient.newCall(request).execute()) {
+                if (response.isSuccessful()) {
+                    log.info("【币安实盘】成功设置交易对 {} 保证金模式为 {}", symbol, type);
+                    return true;
+                }
+            }
+        } catch (Exception e) {
+            log.error("【币安实盘】设置保证金模式异常: {}", e.getMessage());
+        }
+        return false;
     }
 
     @Override

@@ -80,8 +80,7 @@ public class AppStrategyController {
         // 校验：若配置了仓位相关参数，校验当前账户资金是否满足最低开仓门槛，否则阻断更新
         int effectivePaperMode = param.getIsPaperMode() != null ? param.getIsPaperMode() :
                 (config.getIsPaperMode() != null ? config.getIsPaperMode() : 1);
-        String gatewayType = effectivePaperMode == 1 ? "PAPER" : "BINANCE";
-        ExchangeGateway gateway = gatewayFactory.getGateway(gatewayType);
+        ExchangeGateway gateway = gatewayFactory.resolveGateway(effectivePaperMode);
         BigDecimal availableBalance = gateway.getAvailableBalanceUsdt();
 
         if (availableBalance != null && availableBalance.compareTo(BigDecimal.ZERO) > 0) {
@@ -135,8 +134,7 @@ public class AppStrategyController {
     @GetMapping("/status")
     public Result<StrategyStatusResponseDto> getStatus() {
         StrategyConfig config = strategyEngine.getOrCreateConfig();
-        String gatewayType = config.getIsPaperMode() == 1 ? "PAPER" : "BINANCE";
-        ExchangeGateway gateway = gatewayFactory.getGateway(gatewayType);
+        ExchangeGateway gateway = gatewayFactory.resolveGateway(config.getIsPaperMode());
 
         BigDecimal totalBalance = gateway.getAccountBalanceUsdt();
         BigDecimal availableBalance = gateway.getAvailableBalanceUsdt();

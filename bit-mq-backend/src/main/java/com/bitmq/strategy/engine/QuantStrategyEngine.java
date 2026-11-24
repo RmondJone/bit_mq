@@ -179,7 +179,7 @@ public class QuantStrategyEngine {
             return;
         }
 
-        ExchangeGateway gateway = gatewayFactory.getGateway(config.getIsPaperMode() == 1 ? "PAPER" : "BINANCE");
+        ExchangeGateway gateway = gatewayFactory.resolveGateway(config.getIsPaperMode());
 
         // 1. 查询当前全部活动持仓（严格按当前实盘/模拟盘模式隔离）
         boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
@@ -404,9 +404,18 @@ public class QuantStrategyEngine {
                 .action("OPEN")
                 .orderType("MARKET")
                 .quantity(quantity)
+                .leverage(leverage)
                 .clientOrderId("OPEN_" + System.currentTimeMillis())
                 .triggerReason("AI_DECISION_" + decision.getConfidence())
                 .build();
+
+        // 实盘开仓前同步杠杆倍数与保证金模式到交易所服务端
+        if (!"PAPER".equalsIgnoreCase(gateway.getExchangeType())) {
+            gateway.setLeverage(symbol, leverage);
+            if (config.getMarginMode() != null) {
+                gateway.setMarginMode(symbol, config.getMarginMode());
+            }
+        }
 
         ExchangeOrderResult result = gateway.placeOrder(param);
         if (result.isSuccess()) {

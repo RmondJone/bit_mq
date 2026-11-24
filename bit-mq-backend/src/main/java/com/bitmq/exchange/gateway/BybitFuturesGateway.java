@@ -73,6 +73,10 @@ public class BybitFuturesGateway implements ExchangeGateway {
                         JsonNode coins = node.path("result").path("list").get(0).path("coin");
                         for (JsonNode coin : coins) {
                             if ("USDT".equalsIgnoreCase(coin.path("coin").asText())) {
+                                String eq = coin.path("equity").asText("");
+                                if (!eq.isEmpty()) {
+                                    return new BigDecimal(eq);
+                                }
                                 return new BigDecimal(coin.path("walletBalance").asText("0"));
                             }
                         }
@@ -87,7 +91,47 @@ public class BybitFuturesGateway implements ExchangeGateway {
 
     @Override
     public BigDecimal getAvailableBalanceUsdt() {
-        return getAccountBalanceUsdt();
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey())) {
+            return BigDecimal.ZERO;
+        }
+        try {
+            String baseUrl = acc.getIsTestnet() == 1 ? TESTNET_URL : MAINNET_URL;
+            long timestamp = System.currentTimeMillis();
+            String path = "/v5/account/wallet-balance?accountType=UNIFIED&coin=USDT";
+            String query = "accountType=UNIFIED&coin=USDT";
+            String sign = sign(timestamp, aesCryptoUtil.decrypt(acc.getApiKey()), query, aesCryptoUtil.decrypt(acc.getSecretKey()));
+
+            Request request = new Request.Builder()
+                    .url(baseUrl + path)
+                    .addHeader("X-BAPI-API-KEY", aesCryptoUtil.decrypt(acc.getApiKey()))
+                    .addHeader("X-BAPI-TIMESTAMP", String.valueOf(timestamp))
+                    .addHeader("X-BAPI-SIGN", sign)
+                    .addHeader("X-BAPI-RECV-WINDOW", "5000")
+                    .get()
+                    .build();
+
+            try (Response response = httpClient.newCall(request).execute()) {
+                if (response.isSuccessful() && response.body() != null) {
+                    JsonNode node = objectMapper.readTree(response.body().string());
+                    if (node.path("retCode").asInt() == 0) {
+                        JsonNode coins = node.path("result").path("list").get(0).path("coin");
+                        for (JsonNode coin : coins) {
+                            if ("USDT".equalsIgnoreCase(coin.path("coin").asText())) {
+                                String avail = coin.path("availableToWithdraw").asText("");
+                                if (!avail.isEmpty()) {
+                                    return new BigDecimal(avail);
+                                }
+                                return new BigDecimal(coin.path("walletBalance").asText("0"));
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Bybit 获取可用余额异常: {}", e.getMessage());
+        }
+        return BigDecimal.ZERO;
     }
 
     @Override

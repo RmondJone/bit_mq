@@ -85,7 +85,44 @@ public class OkxFuturesGateway implements ExchangeGateway {
 
     @Override
     public BigDecimal getAvailableBalanceUsdt() {
-        return getAccountBalanceUsdt();
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey())) {
+            return BigDecimal.ZERO;
+        }
+        try {
+            String path = "/api/v5/account/balance?ccy=USDT";
+            String timestamp = Instant.now().toString();
+            String sign = sign(timestamp, "GET", path, "", aesCryptoUtil.decrypt(acc.getSecretKey()));
+
+            Request request = new Request.Builder()
+                    .url(REST_BASE_URL + path)
+                    .addHeader("OK-ACCESS-KEY", aesCryptoUtil.decrypt(acc.getApiKey()))
+                    .addHeader("OK-ACCESS-SIGN", sign)
+                    .addHeader("OK-ACCESS-TIMESTAMP", timestamp)
+                    .addHeader("OK-ACCESS-PASSPHRASE", aesCryptoUtil.decrypt(acc.getPassphrase()))
+                    .addHeader("x-simulated-trading", acc.getIsTestnet() == 1 ? "1" : "0")
+                    .get()
+                    .build();
+
+            try (Response response = httpClient.newCall(request).execute()) {
+                if (response.isSuccessful() && response.body() != null) {
+                    JsonNode node = objectMapper.readTree(response.body().string());
+                    if ("0".equals(node.path("code").asText())) {
+                        JsonNode details = node.path("data").get(0).path("details");
+                        if (details.isArray() && details.size() > 0) {
+                            String avail = details.get(0).path("availBal").asText("");
+                            if (avail.isEmpty()) {
+                                avail = details.get(0).path("availEq").asText("0");
+                            }
+                            return new BigDecimal(avail);
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("OKX 获取可用余额失败: {}", e.getMessage());
+        }
+        return BigDecimal.ZERO;
     }
 
     @Override
