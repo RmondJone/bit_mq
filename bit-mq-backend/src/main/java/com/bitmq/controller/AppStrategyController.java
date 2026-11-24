@@ -1,6 +1,7 @@
 package com.bitmq.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.bitmq.common.exception.BusinessException;
 import com.bitmq.common.response.Result;
 import com.bitmq.domain.dto.StrategyStatusResponseDto;
 import com.bitmq.domain.dto.StrategyUpdateParamDto;
@@ -70,6 +71,42 @@ public class AppStrategyController {
     @PostMapping("/updateConfig")
     public Result<Void> updateConfig(@Valid @RequestBody StrategyUpdateParamDto param) {
         StrategyConfig config = strategyEngine.getOrCreateConfig();
+
+        int targetMaxPositions = param.getMaxActivePositions() != null ? param.getMaxActivePositions() :
+                (config.getMaxActivePositions() != null ? config.getMaxActivePositions() : 2);
+        BigDecimal targetMinMargin = param.getMinMarginAmount() != null ? param.getMinMarginAmount() :
+                (config.getMinMarginAmount() != null ? config.getMinMarginAmount() : new BigDecimal("10.00"));
+
+        // 校验：若配置了仓位相关参数，校验当前账户资金是否满足最低开仓门槛，否则阻断更新
+        int effectivePaperMode = param.getIsPaperMode() != null ? param.getIsPaperMode() :
+                (config.getIsPaperMode() != null ? config.getIsPaperMode() : 1);
+        String gatewayType = effectivePaperMode == 1 ? "PAPER" : "BINANCE";
+        ExchangeGateway gateway = gatewayFactory.getGateway(gatewayType);
+        BigDecimal availableBalance = gateway.getAvailableBalanceUsdt();
+
+        if (availableBalance != null && availableBalance.compareTo(BigDecimal.ZERO) > 0) {
+            BigDecimal safetyBuffer = availableBalance.multiply(new BigDecimal("0.15")).max(new BigDecimal("5.00"));
+            BigDecimal investableBudget = availableBalance.subtract(safetyBuffer);
+
+            BigDecimal requiredMinTotal = targetMinMargin.multiply(BigDecimal.valueOf(targetMaxPositions));
+            if (investableBudget.compareTo(requiredMinTotal) < 0) {
+                int maxSupportedPositions = investableBudget.divide(targetMinMargin, 0, RoundingMode.DOWN).intValue();
+                String tip = maxSupportedPositions > 0
+                        ? String.format("当前可用资金 %s USDT（扣除风控安全垫 %s USDT 后可用预算 %s USDT），最多仅能支持 %d 个仓位（单仓最低 %s USDT）。请将最大仓位数调至 %d 以下或降低单仓最低金额！",
+                                availableBalance.stripTrailingZeros().toPlainString(),
+                                safetyBuffer.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString(),
+                                investableBudget.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString(),
+                                maxSupportedPositions,
+                                targetMinMargin.stripTrailingZeros().toPlainString(),
+                                maxSupportedPositions)
+                        : String.format("当前可用资金 %s USDT 不足以支撑单仓最低 %s USDT 开仓（扣除风控安全垫后可用预算 %s USDT）。请降低单仓最低金额！",
+                                availableBalance.stripTrailingZeros().toPlainString(),
+                                targetMinMargin.stripTrailingZeros().toPlainString(),
+                                investableBudget.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString());
+                throw new BusinessException(tip);
+            }
+        }
+
         if (param.getTargetSymbols() != null && !param.getTargetSymbols().trim().isEmpty()) {
             String symbols = param.getTargetSymbols().trim();
             config.setTargetSymbols(symbols);
@@ -80,6 +117,9 @@ public class AppStrategyController {
         }
         if (param.getMaxActivePositions() != null && param.getMaxActivePositions() > 0) {
             config.setMaxActivePositions(param.getMaxActivePositions());
+        }
+        if (param.getMinMarginAmount() != null && param.getMinMarginAmount().compareTo(BigDecimal.ZERO) > 0) {
+            config.setMinMarginAmount(param.getMinMarginAmount());
         }
         if (param.getIsPaperMode() != null) {
             config.setIsPaperMode(param.getIsPaperMode());
@@ -128,7 +168,8 @@ public class AppStrategyController {
                 .todayPnl(pnlStats.getTodayPnl())
                 .todayPnlPct(pnlStats.getTodayPnlPct())
                 .activePositionsCount(activeCount != null ? activeCount.intValue() : 0)
-                .maxActivePositions(config.getMaxActivePositions() != null ? config.getMaxActivePositions() : 3)
+                .maxActivePositions(config.getMaxActivePositions() != null ? config.getMaxActivePositions() : 2)
+                .minMarginAmount(config.getMinMarginAmount() != null ? config.getMinMarginAmount() : new BigDecimal("10.00"))
                 .circuitBreakerActive(config.getCircuitBreakerActive())
                 .build();
 

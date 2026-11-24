@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS `t_strategy_config` (
     `strategy_name` VARCHAR(64) NOT NULL COMMENT '策略名称',
     `status` VARCHAR(32) NOT NULL DEFAULT 'STOPPED' COMMENT '状态: RUNNING, PAUSED, STOPPED, EMERGENCY_KILL',
     `target_symbols` VARCHAR(255) NOT NULL DEFAULT 'BTCUSDT,ETHUSDT,SOLUSDT' COMMENT '候选币种列表逗号分隔',
+    `max_active_positions` INT NOT NULL DEFAULT 2 COMMENT '最大允许同时持仓数量 (默认 2)',
+    `min_margin_amount` DECIMAL(12, 2) NOT NULL DEFAULT 10.00 COMMENT '单仓最低保证金 (USDT, 默认 10.00)',
     `active_symbol` VARCHAR(32) NOT NULL DEFAULT 'BTCUSDT' COMMENT '当前操作币种',
     `leverage` INT NOT NULL DEFAULT 5 COMMENT '默认杠杆倍数',
     `margin_mode` VARCHAR(16) NOT NULL DEFAULT 'ISOLATED' COMMENT '保证金模式: ISOLATED(逐仓), CROSS(全仓)',
@@ -129,8 +131,8 @@ INSERT INTO `t_system_config` (`config_group`, `config_key`, `config_value`, `is
 ON DUPLICATE KEY UPDATE `config_key` = `config_key`;
 
 -- 插入默认策略配置
-INSERT INTO `t_strategy_config` (`id`, `strategy_name`, `status`, `target_symbols`, `active_symbol`, `leverage`, `margin_mode`, `ladder_step_pct`, `retrace_count_limit`, `hard_stop_loss_pct`, `llm_provider`, `is_paper_mode`, `circuit_breaker_active`) VALUES
-(1, 'BitQuant 动量与大模型阶梯保盈策略', 'STOPPED', 'BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,DOGEUSDT', 'BTCUSDT', 5, 'ISOLATED', 0.1000, 2, 0.1000, 'DEEPSEEK', 1, 0)
+INSERT INTO `t_strategy_config` (`id`, `strategy_name`, `status`, `target_symbols`, `max_active_positions`, `min_margin_amount`, `active_symbol`, `leverage`, `margin_mode`, `ladder_step_pct`, `retrace_count_limit`, `hard_stop_loss_pct`, `llm_provider`, `is_paper_mode`, `circuit_breaker_active`) VALUES
+(1, 'BitQuant 动量与大模型阶梯保盈策略', 'STOPPED', 'BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,DOGEUSDT', 2, 10.00, 'BTCUSDT', 5, 'ISOLATED', 0.1000, 2, 0.1000, 'DEEPSEEK', 1, 0)
 ON DUPLICATE KEY UPDATE `strategy_name` = `strategy_name`;
 
 -- 插入模拟仓默认账户

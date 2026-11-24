@@ -208,9 +208,9 @@ public class QuantStrategyEngine {
             currentState.set(anyLocked ? StrategyState.PROFIT_LADDER_LOCKED : StrategyState.MONITORING_NORMAL);
         }
 
-        // 4. 并发多持仓与新机会扫描：检查持仓数量是否未达上限
+        // 4. 并发多持仓与新机会扫描：检查持仓数量是否未达上限 (默认 2)
         int maxPositions = (config.getMaxActivePositions() != null && config.getMaxActivePositions() > 0)
-                ? config.getMaxActivePositions() : 3;
+                ? config.getMaxActivePositions() : 2;
         int currentHoldingCount = activePositions != null ? activePositions.size() : 0;
 
         if (currentHoldingCount < maxPositions) {
@@ -339,14 +339,56 @@ public class QuantStrategyEngine {
     private void executeOpenPosition(ExchangeGateway gateway, String symbol, LlmDecisionDto decision, StrategyConfig config) {
         BigDecimal price = marketDataService.getCurrentPrice(symbol);
         BigDecimal availableUsdt = gateway.getAvailableBalanceUsdt();
-        if (availableUsdt == null || availableUsdt.compareTo(new BigDecimal("100.00")) < 0) {
-            log.warn("可用资金不足，无法开仓: {} USDT", availableUsdt);
+        if (availableUsdt == null) {
+            log.warn("无法获取账户可用余额，放弃开仓");
+            return;
+        }
+
+        int maxPositions = (config.getMaxActivePositions() != null && config.getMaxActivePositions() > 0)
+                ? config.getMaxActivePositions() : 2;
+        BigDecimal minMarginPerSlot = (config.getMinMarginAmount() != null && config.getMinMarginAmount().compareTo(BigDecimal.ZERO) > 0)
+                ? config.getMinMarginAmount() : new BigDecimal("10.00");
+
+        // 1. 保留安全缓冲垫: 可用资金的 15% 或至少 5 USDT，防止逐仓手续费与资金费率侵蚀导致穿仓
+        BigDecimal safetyBuffer = availableUsdt.multiply(new BigDecimal("0.15")).max(new BigDecimal("5.00"));
+        BigDecimal investableBudget = availableUsdt.subtract(safetyBuffer);
+
+        // 2. 检查可用开仓预算是否达到单仓最低保证金要求
+        if (investableBudget.compareTo(minMarginPerSlot) < 0) {
+            log.warn("可用开仓预算不足单仓最低要求 {} USDT (当前可用: {} USDT, 留存安全垫: {} USDT, 可用预算: {} USDT)，暂不开新仓",
+                    minMarginPerSlot, availableUsdt, safetyBuffer, investableBudget);
+            return;
+        }
+
+        // 3. 计算剩余持仓槽位，均分可用开仓预算
+        boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
+        LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
+                .eq(TradingPosition::getStatus, "OPEN");
+        if (isPaper) {
+            posWrapper.eq(TradingPosition::getExchangeType, "PAPER");
+        } else {
+            posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
+        }
+        Long currentHoldingCount = tradingPositionMapper.selectCount(posWrapper);
+        int remainingSlots = maxPositions - (currentHoldingCount != null ? currentHoldingCount.intValue() : 0);
+        if (remainingSlots <= 0) {
+            log.info("当前持仓数已达上限 {}，不再开新仓", maxPositions);
+            return;
+        }
+
+        // 槽位均分预算，同时保证不低于单仓最低保证金 minMarginPerSlot，且不超过当前 investableBudget
+        BigDecimal rawSlotMargin = investableBudget.divide(BigDecimal.valueOf(remainingSlots), 2, RoundingMode.HALF_UP);
+        BigDecimal marginToUse = rawSlotMargin.max(minMarginPerSlot);
+        if (marginToUse.compareTo(investableBudget) > 0) {
+            marginToUse = investableBudget.setScale(2, RoundingMode.DOWN);
+        }
+
+        if (marginToUse.compareTo(minMarginPerSlot) < 0) {
+            log.warn("计算后可用保证金 {} USDT 低于单仓最低要求 {} USDT，暂不开仓", marginToUse, minMarginPerSlot);
             return;
         }
 
         int leverage = decision.getSuggestedLeverage() > 0 ? decision.getSuggestedLeverage() : config.getLeverage();
-        // 单笔开仓占用总资金的 10% 作为保证金 (风控防穿仓)
-        BigDecimal marginToUse = availableUsdt.multiply(new BigDecimal("0.10")).setScale(2, RoundingMode.HALF_UP);
         BigDecimal totalQuote = marginToUse.multiply(BigDecimal.valueOf(leverage));
         BigDecimal quantity = totalQuote.divide(price, 4, RoundingMode.HALF_UP);
 
@@ -544,7 +586,8 @@ public class QuantStrategyEngine {
             config.setStrategyName("BitQuant 动量与大模型阶梯保盈策略");
             config.setStatus("STOPPED");
             config.setTargetSymbols("BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,DOGEUSDT");
-            config.setMaxActivePositions(3);
+            config.setMaxActivePositions(2);
+            config.setMinMarginAmount(new BigDecimal("10.00"));
             config.setActiveSymbol("BTCUSDT");
             config.setLeverage(5);
             config.setMarginMode("ISOLATED");
@@ -555,6 +598,19 @@ public class QuantStrategyEngine {
             config.setIsPaperMode(1);
             config.setCircuitBreakerActive(0);
             strategyConfigMapper.insert(config);
+        } else {
+            boolean needUpdate = false;
+            if (config.getMaxActivePositions() == null) {
+                config.setMaxActivePositions(2);
+                needUpdate = true;
+            }
+            if (config.getMinMarginAmount() == null) {
+                config.setMinMarginAmount(new BigDecimal("10.00"));
+                needUpdate = true;
+            }
+            if (needUpdate) {
+                strategyConfigMapper.updateById(config);
+            }
         }
         return config;
     }

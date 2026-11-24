@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Play, Pause, RefreshCw, Sliders, Plus, X, AlertTriangle, ShieldCheck } from 'lucide-react';
+import { Play, Pause, RefreshCw, Sliders, Plus, X, AlertTriangle, ShieldCheck, Check } from 'lucide-react';
 import { StrategyStatusResponse } from '@/lib/modules/quant/models/response/strategyStatus.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 import { AddCoinModal } from './AddCoinModal';
@@ -28,6 +28,24 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
   const serverLeverage = status?.leverage ?? 5;
   const [localLeverage, setLocalLeverage] = useState<number>(serverLeverage);
 
+  // 并发持仓数与单仓最低金额本地状态 (默认最大2仓，单仓最低10U)
+  const serverMaxPositions = status?.maxActivePositions ?? 2;
+  const [localMaxPositions, setLocalMaxPositions] = useState<number>(serverMaxPositions);
+
+  const serverMinMargin = status?.minMarginAmount ?? 10;
+  const [localMinMargin, setLocalMinMargin] = useState<number>(serverMinMargin);
+
+  // 资金安全预算与阻断校验测算
+  const availableBalance = status?.availableBalance ?? 0;
+  const safetyBuffer = Math.max(availableBalance * 0.15, 5);
+  const investableBudget = Math.max(0, availableBalance - safetyBuffer);
+  const totalRequiredBudget = localMaxPositions * localMinMargin;
+  const isBudgetExceeded = availableBalance > 0 && investableBudget < totalRequiredBudget;
+  const maxSupportedPositions = localMinMargin > 0 ? Math.floor(investableBudget / localMinMargin) : 0;
+  const estimatedPerSlot = localMaxPositions > 0 ? investableBudget / localMaxPositions : 0;
+  const isPositionConfigDirty =
+    localMaxPositions !== serverMaxPositions || localMinMargin !== serverMinMargin;
+
   // 候选币种池（持久化在 localStorage）
   const [candidateCoins, setCandidateCoins] = useState<string[]>(DEFAULT_COINS);
 
@@ -42,6 +60,15 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
   useEffect(() => {
     setLocalLeverage(serverLeverage);
   }, [serverLeverage]);
+
+  // 注释：同步服务端最大持仓数与单仓最低金额到本地
+  useEffect(() => {
+    setLocalMaxPositions(serverMaxPositions);
+  }, [serverMaxPositions]);
+
+  useEffect(() => {
+    setLocalMinMargin(serverMinMargin);
+  }, [serverMinMargin]);
 
   // 注释：从本地存储加载候选币种池并与服务端选中的币种合并
   useEffect(() => {
@@ -172,6 +199,51 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
     } catch (e: any) {
       await modal.error('修改杠杆失败: ' + (e?.message || '未知错误'), '杠杆设置异常');
       setLocalLeverage(serverLeverage);
+      await onRefresh();
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // 注释：保存持仓槽位与单仓最低金额配置
+  // 时间：2026/11/24
+  // 作者：郭翰林
+  async function handleSavePositionConfig() {
+    if (isBudgetExceeded) {
+      await modal.error(
+        `当前可用资金 ${availableBalance.toFixed(2)} USDT（扣除风控安全垫后预算 ${investableBudget.toFixed(2)} USDT），不足以支撑同时开 ${localMaxPositions} 个仓位（单仓最低 ${localMinMargin} USDT，共需预算 ${totalRequiredBudget.toFixed(2)} USDT）！\n当前资金最多仅能支持 ${maxSupportedPositions} 个仓位。请减少最大持仓数或调低单仓最低金额后再提交。`,
+        '仓位资金不足阻断'
+      );
+      return;
+    }
+
+    if (onUpdateStatus) {
+      onUpdateStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              maxActivePositions: localMaxPositions,
+              minMarginAmount: localMinMargin,
+            }
+          : null
+      );
+    }
+
+    setLoading(true);
+    try {
+      await NetWorkController.updateStrategyConfig({
+        maxActivePositions: localMaxPositions,
+        minMarginAmount: localMinMargin,
+      });
+      await modal.success(
+        `持仓参数配置已更新：最多允许 ${localMaxPositions} 仓，单仓最低 ${localMinMargin} USDT`,
+        '配置保存成功'
+      );
+      await onRefresh();
+    } catch (e: any) {
+      await modal.error('更新持仓配置失败: ' + (e?.message || '未知错误'), '配置异常');
+      setLocalMaxPositions(serverMaxPositions);
+      setLocalMinMargin(serverMinMargin);
       await onRefresh();
     } finally {
       setLoading(false);
@@ -407,6 +479,151 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
     );
   }
 
+  // 注释：渲染并发持仓与单仓资金配置面板
+  // 时间：2026/11/24
+  // 作者：郭翰林
+  function renderPositionAllocationSettings() {
+    const positionPresets = [1, 2, 3, 4, 5];
+    const marginPresets = [10, 20, 30, 50, 100];
+
+    return (
+      <div className="py-3.5 border-b border-crypto-border text-xs">
+        <div className="flex items-center justify-between mb-2">
+          <div className="flex items-center gap-2">
+            <span className="font-medium text-gray-300">并发持仓与单仓资金风控</span>
+            <span className="text-[11px] text-gray-500 font-mono">(1~5 仓可配，单仓最低保底)</span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {isPositionConfigDirty && (
+              <button
+                onClick={handleSavePositionConfig}
+                disabled={loading || isBudgetExceeded}
+                className={`px-3 py-1 rounded-md text-[11px] font-bold shadow-sm transition-all flex items-center gap-1 ${
+                  isBudgetExceeded
+                    ? 'bg-red-950/40 border border-red-700/60 text-red-400 cursor-not-allowed'
+                    : 'bg-yellow-500 hover:bg-yellow-400 text-gray-950 cursor-pointer'
+                }`}
+              >
+                {loading ? (
+                  <RefreshCw className="w-3 h-3 animate-spin" />
+                ) : isBudgetExceeded ? (
+                  <AlertTriangle className="w-3 h-3" />
+                ) : (
+                  <Check className="w-3 h-3" />
+                )}
+                {isBudgetExceeded ? '资金不足无法保存' : '保存持仓配置'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 持仓数与单仓金额两列网格 */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
+          {/* 左侧：最大并发持仓数量 */}
+          <div className="bg-gray-900/60 border border-crypto-border rounded-lg p-3">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-gray-400 font-medium">最大允许持仓数量</span>
+              <span className="text-sm font-mono font-bold text-yellow-400 px-2 py-0.5 rounded bg-yellow-500/10 border border-yellow-500/30">
+                {localMaxPositions} 仓
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 pt-1">
+              {positionPresets.map((count) => (
+                <button
+                  key={count}
+                  onClick={() => setLocalMaxPositions(count)}
+                  disabled={loading}
+                  className={`px-3 py-1 rounded border text-[11px] font-mono font-bold transition-all ${
+                    localMaxPositions === count
+                      ? 'bg-yellow-500/20 border-yellow-500 text-yellow-400 shadow-sm'
+                      : 'bg-gray-800/80 border-gray-700 text-gray-400 hover:text-white hover:border-gray-600'
+                  }`}
+                >
+                  {count} 仓
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 右侧：单仓最低开仓金额 (USDT) */}
+          <div className="bg-gray-900/60 border border-crypto-border rounded-lg p-3">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-gray-400 font-medium">单仓最低保证金</span>
+              <div className="flex items-center gap-1">
+                <input
+                  type="number"
+                  min={5}
+                  max={5000}
+                  step={5}
+                  value={localMinMargin}
+                  onChange={(e) => setLocalMinMargin(Math.max(5, parseFloat(e.target.value) || 5))}
+                  disabled={loading}
+                  className="w-20 bg-gray-950 border border-yellow-500/40 rounded px-2 py-0.5 text-right font-mono font-bold text-yellow-400 text-sm focus:outline-none focus:border-yellow-400"
+                />
+                <span className="text-gray-400 text-xs font-mono">USDT</span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 pt-1">
+              {marginPresets.map((margin) => (
+                <button
+                  key={margin}
+                  onClick={() => setLocalMinMargin(margin)}
+                  disabled={loading}
+                  className={`px-2.5 py-1 rounded border text-[11px] font-mono font-bold transition-all ${
+                    localMinMargin === margin
+                      ? 'bg-yellow-500/20 border-yellow-500 text-yellow-400 shadow-sm'
+                      : 'bg-gray-800/80 border-gray-700 text-gray-400 hover:text-white hover:border-gray-600'
+                  }`}
+                >
+                  {margin}U
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* 动态资金测算条 */}
+        <div className="mt-3 p-2.5 rounded-lg bg-gray-950/60 border border-gray-800 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+          <div className="flex items-center gap-3 text-gray-400">
+            <span>
+              可用余额: <strong className="text-gray-200">{availableBalance.toFixed(2)}U</strong>
+            </span>
+            <span className="text-gray-600">|</span>
+            <span>
+              风控安全垫(15%): <strong className="text-gray-400">{safetyBuffer.toFixed(2)}U</strong>
+            </span>
+            <span className="text-gray-600">|</span>
+            <span>
+              可投总预算: <strong className="text-emerald-400">{investableBudget.toFixed(2)}U</strong>
+            </span>
+          </div>
+
+          <div className="text-gray-400">
+            预计单仓分配: <strong className="text-yellow-400">~{estimatedPerSlot.toFixed(2)} USDT</strong>
+          </div>
+        </div>
+
+        {/* 阻断警告提示 */}
+        {isBudgetExceeded && (
+          <div className="mt-2.5 p-3 rounded-lg bg-red-950/40 border border-red-700/60 flex items-start gap-2.5 text-xs text-red-300 animate-in fade-in duration-200">
+            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="font-bold text-red-200">仓位过多阻断警告</div>
+              <div className="text-[11px] text-red-300/90 leading-relaxed">
+                按当前可用余额 <strong>{availableBalance.toFixed(2)} USDT</strong>（扣除安全垫后预算 <strong>{investableBudget.toFixed(2)} USDT</strong>），
+                同时开 <strong>{localMaxPositions}</strong> 个仓位（单仓最低 <strong>{localMinMargin} USDT</strong>）共需预算 <strong>{totalRequiredBudget.toFixed(2)} USDT</strong>，已超出当前预算！
+                当前资金最多仅能支持 <strong>{maxSupportedPositions}</strong> 个仓位。请减少最大持仓数或调低单仓最低金额，否则策略无法按该标准开仓。
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   // 注释：渲染候选币种池与添加按钮
   function renderCandidateCoinPool() {
     return (
@@ -477,6 +694,7 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
       {renderMainToggle()}
       {renderEnvironmentToggle()}
       {renderLeverageSlider()}
+      {renderPositionAllocationSettings()}
       {renderCandidateCoinPool()}
 
       {/* 币种选择与搜索添加弹窗 */}

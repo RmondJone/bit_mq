@@ -13,5 +13,6 @@ export interface StrategyStatusResponse {
   todayPnlPct: number;
   activePositionsCount: number;
   maxActivePositions?: number;
+  minMarginAmount?: number;
   circuitBreakerActive: number;
 }

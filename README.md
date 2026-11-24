@@ -13,57 +13,65 @@ flowchart TD
     Start(["定时调度 strategyTickLoop (每秒轮询)"]) --> CheckRunning{"策略状态是否为 RUNNING?"}
     
     CheckRunning -- 否 --> EndLoop(["结束本轮轮询"])
-    CheckRunning -- 是 --> CheckPosition{"是否存在 OPEN 活动持仓?"}
+    CheckRunning -- 是 --> CheckHoldingCount{"活动持仓数量 < 最大允许持仓数 maxActivePositions (默认2)?"}
     
-    CheckPosition -- 是 --> MonitorPos["进入持仓监控流程 (浮盈监控 / 止盈止损)"]
-    MonitorPos --> EndLoop
+    CheckHoldingCount -- 否 (仓位已满) --> MonitorAllPos["全量监控当前持仓 (浮盈盯盘 / 止盈止损)"] --> EndLoop
+    CheckHoldingCount -- 是 (存在空闲槽位) --> ScanCandidate["扫描候选币种列表 (targetSymbols)"]
     
-    CheckPosition -- 否 --> ScanCandidate["扫描候选币种列表 (targetSymbols)"]
-    ScanCandidate --> FilterCooldown["过滤处于冷却期的币种 (止损冷却15分钟 / 止盈冷却10分钟)"]
-    FilterCooldown --> CalcMomentum["技术指标动量打分 (EMA / RSI / MACD)，选取评分最高的目标币种"]
+    ScanCandidate --> FilterExcluded["过滤已持仓币种 (holdingSymbols) 与处于冷却期的币种 (止损冷却15分钟 / 止盈冷却10分钟)"]
+    FilterExcluded --> CheckAvailableCoins{"是否有可开仓的目标候选币?"}
+    CheckAvailableCoins -- 否 --> EndLoop
     
+    CheckAvailableCoins -- 是 --> CalcMomentum["技术指标动量打分 (EMA / RSI / MACD)，选取评分最高的目标币种"]
     CalcMomentum --> EvalBrain["调用大模型大脑 QuantBrainService.evaluateSymbol"]
     EvalBrain --> ModelCount{"配置的大模型数量?"}
     
     %% 单模型模式
     ModelCount -- 单模型 --> SingleLLM["单模型执行量化推演"]
-    SingleLLM --> SingleConfidence{"模型置信度 >= 80% 且 方向为 BUY_LONG 或 SELL_SHORT?"}
-    SingleConfidence -- 否 --> HoldSingle["降级为 HOLD (置信度门禁拦截)"] --> EndLoop
+    SingleLLM --> SingleConfidence{"模型置信度 >= 75% 且 方向为 BUY_LONG 或 SELL_SHORT?"}
+    SingleConfidence -- 否 --> HoldSingle["降级为 HOLD (置信度门禁拦截或建议观望)"] --> EndLoop
     
     %% 双模型交叉验证
     ModelCount -- 双模型 --> DualLLM["Model A 与 Model B 双模型推演"]
     DualLLM --> CheckDirection{"两模型方向是否完全一致? (同为 BUY_LONG 或同为 SELL_SHORT)"}
     CheckDirection -- 否 (分歧) --> HoldDualDiff["降级为 HOLD (双模型分歧拦截)"] --> EndLoop
     
-    CheckDirection -- 是 (共识) --> CheckDualConf{"双模型置信度各自 >= 80% 且 平均置信度 >= 80%?"}
+    CheckDirection -- 是 (共识) --> CheckDualConf{"双模型置信度各自 >= 75% 且 平均置信度 >= 75%?"}
     CheckDualConf -- 否 --> HoldDualConf["降级为 HOLD (置信度门禁拦截)"] --> EndLoop
     
     %% 风控守卫
-    SingleConfidence -- 是 --> RiskGuard{"黑天鹅风控守卫 (BlackSwanRiskGuard): 点差 <= 0.3%, 杠杆 1x~10x, 价格有效"}
+    SingleConfidence -- 是 --> RiskGuard{"黑天鹅风控守卫 (BlackSwanRiskGuard): 点差 <= 0.3%, 杠杆 1x~20x, 价格有效"}
     CheckDualConf -- 是 --> RiskGuard
     
     RiskGuard -- 不通过 --> InterceptRisk["黑天鹅风控拦截 (记录告警日志)"] --> EndLoop
     
-    %% 资金校验与开仓执行
-    RiskGuard -- 通过 --> CheckBalance{"账户可用资金 >= 100 USDT?"}
-    CheckBalance -- 否 --> InterceptBalance["资金不足告警，暂不开仓"] --> EndLoop
+    %% 资金预算与槽位均分仓控
+    RiskGuard -- 通过 --> CalcSafetyBuffer["核算风控安全垫与可投预算:<br/>safetyBuffer = max(可用余额 * 15%, 5 USDT)<br/>investableBudget = 可用余额 - safetyBuffer"]
     
-    CheckBalance -- 是 --> CalcPosition["资金仓控计算: 保证金 = 可用资金 * 10%, 按建议杠杆计算数量"]
-    CalcPosition --> PlaceOrder["向交易所网关提交市价委托单 (MARKET)"]
+    CalcSafetyBuffer --> CheckBudget{"investableBudget >= 单仓最低要求 minMarginAmount (默认 10 USDT)?"}
+    CheckBudget -- 否 --> InterceptBudget["可用预算不足单仓最低门槛，暂不开新仓"] --> EndLoop
+    
+    CheckBudget -- 是 --> CalcSlotMargin["动态槽位均分计算:<br/>remainingSlots = maxActivePositions - 当前活动持仓数<br/>rawSlotMargin = investableBudget / remainingSlots<br/>marginToUse = max(rawSlotMargin, minMarginAmount)<br/>总名义开仓价值 = marginToUse * leverage"]
+    
+    CalcSlotMargin --> PlaceOrder["向交易所网关提交市价委托单 (MARKET)"]
     PlaceOrder --> OrderSuccess{"下单是否成功?"}
-    OrderSuccess -- 否 --> RecordFail["记录失败日志"] --> EndLoop
+    OrderSuccess -- 否 --> RecordFail["记录失败日志，进入冷却"] --> EndLoop
     OrderSuccess -- 是 --> InsertPosition["数据库写入 TradingPosition (OPEN) 与成交记录"]
     InsertPosition --> SwitchState["策略状态切换为持仓监控"] --> EndLoop
 ```
 
 ### 2. 开仓节点核心说明
-1. **单持仓排他防护**：系统遵循同一时刻最多持有一笔活动持仓原则。存在 `OPEN` 持仓时，系统全力监控现有持仓，绝不开启新仓，见 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java#L109-L121)。
+1. **多持仓并发与槽位管理**：系统支持并发多币种持仓，默认最大 **2 个仓位**（用户可在前端自由调整为 1~5 仓）。存在空闲槽位时系统才轮巡扫描新币种；已持仓币种（`holdingSymbols`）严格排他，绝不重复加仓，见 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java#L210-L225)。
 2. **候选币优选与冷却**：结合 EMA / RSI / MACD 动量加权评分优选标的，并自动跳过处于冷却期的币种（止损冷却 15 分钟、止盈冷却 10 分钟），见 [CandidateCoinScanner.java](bit-mq-backend/src/main/java/com/bitmq/strategy/scanner/CandidateCoinScanner.java#L37-L65)。
-3. **大模型 $\ge 80\%$ 置信度红线**：
-   * **单模型模式**：置信度必须 $\ge 80\%$，否则降级为 `HOLD`。
-   * **双模型模式**：两模型方向必须 100% 一致（共识），且各自及平均置信度均需 $\ge 80\%$，见 [QuantBrainService.java](bit-mq-backend/src/main/java/com/bitmq/brain/service/QuantBrainService.java#L141-L260)。
+3. **大模型 $\ge 75\%$ 置信度红线**：
+   * **单模型模式**：置信度必须 $\ge 75\%$，且方向为 `BUY_LONG` 或 `SELL_SHORT`，否则自动降级为 `HOLD`。
+   * **双模型模式**：两模型方向必须 100% 一致（共识），且各自及平均置信度均需 $\ge 75\%$，见 [QuantBrainService.java](bit-mq-backend/src/main/java/com/bitmq/brain/service/QuantBrainService.java#L141-L260)。
 4. **黑天鹅风控守卫**：买卖点差率 $> 0.3\%$、杠杆违规或价格异常时熔断拦截，见 [BlackSwanRiskGuard.java](bit-mq-backend/src/main/java/com/bitmq/strategy/risk/BlackSwanRiskGuard.java#L17-L38)。
-5. **资金仓控**：账户可用资金 $\ge 100\text{ USDT}$，单笔占用 $10\%$ 保证金市价开仓，见 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java#L198-L250)。
+5. **动态槽位资金分配与 15% 安全垫（小资金自适应）**：
+   * 彻底告别原 100U 硬编码门槛；
+   * 系统自动扣除 **$15\%$ 或最低 $5\text{ USDT}$** 作为安全缓冲垫，应对逐仓开平仓 Taker 手续费、资金费率和滑点；
+   * 剩余预算由可用槽位均分，单仓最低保证不低于 `minMarginAmount`（默认 $10\text{ USDT}$），保证小资金（如 20U~50U）用户亦能顺畅开仓并拥有良好盈亏感知；
+   * 若账户资金不足以支撑所设单仓底限，前后端均提供实时阻断防护，见 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java#L339-L380)。
 
 ---
 

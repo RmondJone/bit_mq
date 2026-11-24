@@ -155,7 +155,8 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
                     .todayPnl(pnlStats.getTodayPnl())
                     .todayPnlPct(pnlStats.getTodayPnlPct())
                     .activePositionsCount(posList != null ? posList.size() : 0)
-                    .maxActivePositions(config.getMaxActivePositions() != null ? config.getMaxActivePositions() : 3)
+                    .maxActivePositions(config.getMaxActivePositions() != null ? config.getMaxActivePositions() : 2)
+                    .minMarginAmount(config.getMinMarginAmount() != null ? config.getMinMarginAmount() : new BigDecimal("10.00"))
                     .circuitBreakerActive(config.getCircuitBreakerActive())
                     .build();
 
