@@ -8,6 +8,7 @@ export interface LivePositionResponse {
   quantity: number;
   marginAmount: number;
   leverage: number;
+  marginMode?: string;
   liquidationPrice?: number;
   unrealizedPnl: number;
   unrealizedPnlPct: number;

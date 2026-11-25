@@ -21,6 +21,7 @@ import com.bitmq.strategy.risk.BlackSwanRiskGuard;
 import com.bitmq.strategy.rule.HardStopLossRule;
 import com.bitmq.strategy.rule.LadderRetraceProfitRule;
 import com.bitmq.strategy.scanner.CandidateCoinScanner;
+import com.bitmq.strategy.service.LivePositionSyncService;
 import com.bitmq.strategy.statemachine.StrategyState;
 import com.bitmq.market.client.MarketWebSocketClient;
 import lombok.AllArgsConstructor;
@@ -35,6 +36,7 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -60,6 +62,7 @@ public class QuantStrategyEngine {
     private final QuantBrainService quantBrainService;
     private final PositionPnLCalculator pnlCalculator;
     private final MarketWebSocketClient marketWebSocketClient;
+    private final LivePositionSyncService livePositionSyncService;
 
     private final AtomicReference<StrategyState> currentState = new AtomicReference<>(StrategyState.IDLE);
     private volatile long lastTradeScanTime = 0L;
@@ -192,6 +195,14 @@ public class QuantStrategyEngine {
         }
         List<TradingPosition> activePositions = tradingPositionMapper.selectList(posWrapper);
 
+        // 1.5 实盘模式下，同步交易所真实持仓快照（开仓均价、标记价格、占用保证金、强平价、未实现盈亏）
+        if (!isPaper && activePositions != null && !activePositions.isEmpty()) {
+            livePositionSyncService.syncPositions(gateway, activePositions, true);
+            activePositions = activePositions.stream()
+                    .filter(p -> "OPEN".equalsIgnoreCase(p.getStatus()))
+                    .collect(Collectors.toList());
+        }
+
         // 2. 遍历监控所有活动持仓（止损、移动止盈、资金费率结算）
         if (activePositions != null && !activePositions.isEmpty()) {
             for (TradingPosition pos : activePositions) {
@@ -223,7 +234,13 @@ public class QuantStrategyEngine {
 
     private void monitorActivePosition(TradingPosition position, ExchangeGateway gateway, StrategyConfig config) {
         String symbol = position.getSymbol();
-        BigDecimal currentPrice = marketDataService.getCurrentPrice(symbol);
+        boolean isLive = !"PAPER".equalsIgnoreCase(position.getExchangeType());
+        BigDecimal currentPrice;
+        if (isLive && position.getMarkPrice() != null && position.getMarkPrice().compareTo(BigDecimal.ZERO) > 0) {
+            currentPrice = position.getMarkPrice();
+        } else {
+            currentPrice = isLive ? marketDataService.getMarkPrice(symbol) : marketDataService.getCurrentPrice(symbol);
+        }
         if (currentPrice == null || currentPrice.compareTo(BigDecimal.ZERO) <= 0) {
             log.warn("【持仓监控保护】币种 {} 当前市场价格尚未就绪，跳过本轮持仓止盈止损巡检", symbol);
             return;
@@ -249,8 +266,10 @@ public class QuantStrategyEngine {
                     symbol, fundingRate.multiply(BigDecimal.valueOf(100)), singleFundingFee, position.getAccumulatedFundingFee());
         }
 
-        // 计算毛利、预估平仓手续费、累计资金费及真实净收益率
-        PositionPnLCalculator.EvaluationResult evalResult = pnlCalculator.evaluatePosition(position, currentPrice, fundingRate);
+        // 计算毛利、预估平仓手续费、累计资金费及真实净收益率（实盘优先使用交易所同步回来的真实未实现盈亏）
+        PositionPnLCalculator.EvaluationResult evalResult = isLive
+                ? pnlCalculator.evaluateLivePosition(position)
+                : pnlCalculator.evaluatePosition(position, currentPrice, fundingRate);
         position.setUnrealizedPnl(evalResult.getGrossPnl());
         position.setUnrealizedPnlPct(evalResult.getGrossPnlPct());
         position.setNetUnrealizedPnl(evalResult.getNetPnl());
@@ -292,8 +311,31 @@ public class QuantStrategyEngine {
     }
 
     private void scanAndExecuteNewTrade(ExchangeGateway gateway, StrategyConfig config, Set<String> holdingSymbols) {
-        List<String> candidates = Arrays.asList(config.getTargetSymbols().split(","));
-        String selectedSymbol = coinScanner.selectBestCandidate(candidates, holdingSymbols);
+        if (config.getTargetSymbols() == null || config.getTargetSymbols().trim().isEmpty()) {
+            return;
+        }
+        List<String> rawCandidates = Arrays.asList(config.getTargetSymbols().split(","));
+        List<String> supportedCandidates = new ArrayList<>();
+        for (String rawSym : rawCandidates) {
+            String sym = rawSym != null ? rawSym.trim() : "";
+            if (sym.isEmpty()) {
+                continue;
+            }
+            if (!gateway.isSymbolSupported(sym)) {
+                if (!coinScanner.isCooldown(sym)) {
+                    coinScanner.putCooldown(sym, 5 * 60 * 1000L, "当前交易所(" + gateway.getExchangeType() + ")不支持该合约");
+                }
+                continue;
+            }
+            supportedCandidates.add(sym);
+        }
+
+        if (supportedCandidates.isEmpty()) {
+            log.debug("【多币种扫描选币】当前候选池中没有 {} 支持的交易对", gateway.getExchangeType());
+            return;
+        }
+
+        String selectedSymbol = coinScanner.selectBestCandidate(supportedCandidates, holdingSymbols);
 
         if (selectedSymbol == null) {
             log.debug("【多币种扫描选币】所有候选币种均处于冷却观察池或已全部持仓，等待冷却结束");
@@ -316,6 +358,15 @@ public class QuantStrategyEngine {
 
         // 调用大模型量化大脑进行综合技术面研判
         LlmDecisionDto decision = quantBrainService.evaluateSymbol(selectedSymbol);
+
+        // 大模型 API 耗时期间策略可能被用户手动暂停，开仓前必须二次确认状态仍为 RUNNING
+        StrategyConfig latestConfig = getOrCreateConfig();
+        if (!"RUNNING".equalsIgnoreCase(latestConfig.getStatus())) {
+            log.info("【策略引擎】大模型推演期间策略已停止 (当前状态: {})，取消本次开仓执行: symbol={}", latestConfig.getStatus(), selectedSymbol);
+            currentState.set(StrategyState.STOPPED);
+            return;
+        }
+
         if ("BUY_LONG".equalsIgnoreCase(decision.getDecision()) || "SELL_SHORT".equalsIgnoreCase(decision.getDecision())) {
             // 策略使用的LLM无论1个还是2个交叉验证，置信度在 75% 以上才去进行仓位操作
             if (decision.getConfidence() >= QuantBrainService.CONFIDENCE_THRESHOLD) {
@@ -323,7 +374,7 @@ public class QuantStrategyEngine {
                         selectedSymbol, decision.getDecision(), decision.getConfidence(), decision.getReasoning());
 
                 currentState.set(StrategyState.POSITION_OPENING);
-                executeOpenPosition(gateway, selectedSymbol, decision, config);
+                executeOpenPosition(gateway, selectedSymbol, decision, latestConfig);
             } else {
                 log.info("【大模型量化决策拦截】币种: {}, 动作: {}, 置信度: {}% 低于 {}% 门槛，暂不开仓",
                         selectedSymbol, decision.getDecision(), decision.getConfidence(), QuantBrainService.CONFIDENCE_THRESHOLD);
@@ -405,46 +456,100 @@ public class QuantStrategyEngine {
                 .orderType("MARKET")
                 .quantity(quantity)
                 .leverage(leverage)
+                .marginMode(config.getMarginMode())
                 .clientOrderId("OPEN_" + System.currentTimeMillis())
                 .triggerReason("AI_DECISION_" + decision.getConfidence())
                 .build();
 
-        // 实盘开仓前同步杠杆倍数与保证金模式到交易所服务端
+        // 实盘开仓前同步保证金模式与杠杆倍数到交易所服务端 (先设保证金模式再同步杠杆，避免首次沿用旧模式)
         if (!"PAPER".equalsIgnoreCase(gateway.getExchangeType())) {
-            gateway.setLeverage(symbol, leverage);
             if (config.getMarginMode() != null) {
                 gateway.setMarginMode(symbol, config.getMarginMode());
             }
+            boolean levOk = gateway.setLeverage(symbol, leverage);
+            if (!levOk) {
+                log.warn("【策略引擎】{} 同步杠杆 {}x 返回失败，开仓后将按交易所实际持仓杠杆对齐", symbol, leverage);
+            }
+        }
+
+        // 兜底检查：防止准备下单期间策略被用户手动停止
+        StrategyConfig latestConfig = getOrCreateConfig();
+        if (!"RUNNING".equalsIgnoreCase(latestConfig.getStatus())) {
+            log.info("【策略引擎】下单前检测到策略已停止，放弃本次开仓: symbol={}", symbol);
+            currentState.set(StrategyState.STOPPED);
+            return;
         }
 
         ExchangeOrderResult result = gateway.placeOrder(param);
-        if (result.isSuccess()) {
-            BigDecimal entryPrice = result.getAvgPrice() != null ? result.getAvgPrice() : price;
+        if (result != null && result.isSuccess()) {
+            boolean isLiveGateway = !"PAPER".equalsIgnoreCase(gateway.getExchangeType());
+            if (isLiveGateway) {
+                livePositionSyncService.invalidateCache(gateway.getExchangeType());
+            }
+            ExchangePositionInfo livePos = isLiveGateway ? fetchLivePositionAfterOpen(gateway, symbol) : null;
+
+            BigDecimal entryPrice = resolvePositive(
+                    livePos != null ? livePos.getEntryPrice() : null,
+                    resolvePositive(result.getAvgPrice(), price)
+            );
+            BigDecimal markPrice = resolvePositive(
+                    livePos != null ? livePos.getMarkPrice() : null,
+                    entryPrice
+            );
+            BigDecimal actualQty = resolvePositive(
+                    livePos != null ? livePos.getQuantity() : null,
+                    resolvePositive(result.getExecutedQty(), quantity)
+            );
+            int actualLeverage = (livePos != null && livePos.getLeverage() != null && livePos.getLeverage() > 0)
+                    ? livePos.getLeverage()
+                    : leverage;
+            BigDecimal fallbackMargin = isLiveGateway
+                    ? entryPrice.multiply(actualQty).divide(BigDecimal.valueOf(actualLeverage), 4, RoundingMode.HALF_UP)
+                    : marginToUse;
+            BigDecimal actualMargin = resolvePositive(
+                    livePos != null ? livePos.getMarginAmount() : null,
+                    fallbackMargin
+            );
+            BigDecimal actualLiqPrice = (livePos != null && livePos.getLiquidationPrice() != null)
+                    ? livePos.getLiquidationPrice()
+                    : (isLiveGateway ? BigDecimal.ZERO : calculateLiqPrice(entryPrice, posSide, actualLeverage));
+            BigDecimal actualUpl = (livePos != null && livePos.getUnrealizedPnl() != null)
+                    ? livePos.getUnrealizedPnl()
+                    : BigDecimal.ZERO;
+            BigDecimal actualUplPct = (livePos != null && livePos.getUnrealizedPnlPct() != null
+                    && livePos.getUnrealizedPnlPct().compareTo(BigDecimal.ZERO) != 0)
+                    ? livePos.getUnrealizedPnlPct()
+                    : (actualMargin.compareTo(BigDecimal.ZERO) > 0 && actualUpl.compareTo(BigDecimal.ZERO) != 0
+                            ? actualUpl.divide(actualMargin, 4, RoundingMode.HALF_UP)
+                            : BigDecimal.ZERO);
+
             BigDecimal openFee = (result.getFee() != null && result.getFee().compareTo(BigDecimal.ZERO) > 0)
                     ? result.getFee()
-                    : pnlCalculator.calculateTakerFee(entryPrice, quantity);
+                    : pnlCalculator.calculateTakerFee(entryPrice, actualQty);
 
             TradingPosition newPos = new TradingPosition();
             newPos.setExchangeType(gateway.getExchangeType());
             newPos.setSymbol(symbol);
             newPos.setSide(posSide);
             newPos.setEntryPrice(entryPrice);
-            newPos.setMarkPrice(price);
-            newPos.setQuantity(quantity);
-            newPos.setMarginAmount(marginToUse);
+            newPos.setMarkPrice(markPrice);
+            newPos.setQuantity(actualQty);
+            newPos.setMarginAmount(actualMargin);
             newPos.setOpenFee(openFee);
             newPos.setAccumulatedFundingFee(BigDecimal.ZERO);
             newPos.setLastFundingTime(LocalDateTime.now());
-            newPos.setLeverage(leverage);
-            newPos.setLiquidationPrice(calculateLiqPrice(newPos.getEntryPrice(), posSide, leverage));
-            newPos.setUnrealizedPnl(BigDecimal.ZERO);
-            newPos.setUnrealizedPnlPct(BigDecimal.ZERO);
+            newPos.setLeverage(actualLeverage);
+            newPos.setLiquidationPrice(actualLiqPrice);
+            newPos.setUnrealizedPnl(actualUpl);
+            newPos.setUnrealizedPnlPct(actualUplPct);
 
-            // 开仓初始净盈亏: 扣除开仓手续费与预估平仓手续费
-            BigDecimal estCloseFee = pnlCalculator.calculateTakerFee(entryPrice, quantity);
-            BigDecimal initialNetPnl = openFee.add(estCloseFee).negate();
+            // 开仓初始净盈亏: 真实浮盈扣除开仓手续费与预估平仓手续费
+            BigDecimal estCloseFee = pnlCalculator.calculateTakerFee(markPrice, actualQty);
+            BigDecimal initialNetPnl = actualUpl.subtract(openFee).subtract(estCloseFee).setScale(4, RoundingMode.HALF_UP);
             newPos.setNetUnrealizedPnl(initialNetPnl);
-            newPos.setNetUnrealizedPnlPct(initialNetPnl.divide(marginToUse, 4, RoundingMode.HALF_UP));
+            newPos.setNetUnrealizedPnlPct(actualMargin.compareTo(BigDecimal.ZERO) > 0
+                    ? initialNetPnl.divide(actualMargin, 4, RoundingMode.HALF_UP)
+                    : BigDecimal.ZERO);
 
             newPos.setPeakPnlPct(BigDecimal.ZERO);
             newPos.setHighestLadderTier(BigDecimal.ZERO);
@@ -476,13 +581,15 @@ public class QuantStrategyEngine {
             orderRecord.setAction("OPEN");
             orderRecord.setOrderType("MARKET");
             orderRecord.setPrice(newPos.getEntryPrice());
-            orderRecord.setQuantity(quantity);
+            orderRecord.setQuantity(actualQty);
             orderRecord.setFee(openFee);
             orderRecord.setFundingFee(BigDecimal.ZERO);
             orderRecord.setRealizedPnl(BigDecimal.ZERO);
             orderRecord.setRealizedPnlPct(BigDecimal.ZERO);
             orderRecord.setNetRealizedPnl(openFee.negate());
-            orderRecord.setNetRealizedPnlPct(openFee.negate().divide(marginToUse, 4, RoundingMode.HALF_UP));
+            orderRecord.setNetRealizedPnlPct(actualMargin.compareTo(BigDecimal.ZERO) > 0
+                    ? openFee.negate().divide(actualMargin, 4, RoundingMode.HALF_UP)
+                    : BigDecimal.ZERO);
             orderRecord.setTriggerReason("AI_DECISION_" + decision.getConfidence());
             orderRecord.setStatus("FILLED");
             orderRecord.setIsPaper(config.getIsPaperMode());
@@ -490,17 +597,34 @@ public class QuantStrategyEngine {
             tradeOrderMapper.insert(orderRecord);
 
             currentState.set(StrategyState.MONITORING_NORMAL);
-            log.info("【开仓成功】交易对: {}, 方向: {}, 开仓价: {}, 数量: {}, 杠杆: {}x, 开仓手续费: {} USDT",
-                    symbol, posSide, newPos.getEntryPrice(), quantity, leverage, openFee);
+            log.info("【开仓成功】交易对: {}, 方向: {}, 开仓均价: {}, 数量: {}, 保证金: {} USDT, 杠杆: {}x, 开仓手续费: {} USDT",
+                    symbol, posSide, newPos.getEntryPrice(), actualQty, actualMargin, actualLeverage, openFee);
         } else {
-            log.warn("开仓下单未成功: {}", result.getErrorMessage());
+            String errMsg = (result != null && result.getErrorMessage() != null && !result.getErrorMessage().isBlank())
+                    ? result.getErrorMessage()
+                    : "未知下单拒绝原因";
+            log.warn("开仓下单未成功: symbol={}, error={}", symbol, errMsg);
+            long cooldownMs = isUnsupportedInstrumentError(errMsg) ? 10 * 60 * 1000L : 2 * 60 * 1000L;
+            coinScanner.putCooldown(symbol, cooldownMs, "开仓下单失败: " + errMsg);
+            quantBrainService.markExecutionFailure(symbol, errMsg);
             currentState.set(StrategyState.SCANNING);
         }
+    }
+
+    private boolean isUnsupportedInstrumentError(String errMsg) {
+        if (errMsg == null) {
+            return false;
+        }
+        String lower = errMsg.toLowerCase();
+        return lower.contains("51001")
+                || lower.contains("doesn't exist")
+                || lower.contains("不支持");
     }
 
     private void closePosition(TradingPosition position, String reason) {
         String exchangeType = position.getExchangeType() != null ? position.getExchangeType() : "PAPER";
         ExchangeGateway gateway = gatewayFactory.getGateway(exchangeType);
+        StrategyConfig config = getOrCreateConfig();
 
         String closeSide = "LONG".equalsIgnoreCase(position.getSide()) ? "SELL" : "BUY";
         ExchangeOrderParam param = ExchangeOrderParam.builder()
@@ -510,6 +634,7 @@ public class QuantStrategyEngine {
                 .action("CLOSE")
                 .orderType("MARKET")
                 .quantity(position.getQuantity())
+                .marginMode(config.getMarginMode())
                 .clientOrderId("CLOSE_" + System.currentTimeMillis())
                 .triggerReason(reason)
                 .build();
@@ -521,6 +646,9 @@ public class QuantStrategyEngine {
             log.error("【平仓失败】交易所网关平仓下单失败: symbol={}, reason={}, error={}",
                     position.getSymbol(), reason, errMsg);
             return;
+        }
+        if (!"PAPER".equalsIgnoreCase(exchangeType)) {
+            livePositionSyncService.invalidateCache(exchangeType);
         }
 
         position.setStatus("CLOSED");
@@ -575,6 +703,31 @@ public class QuantStrategyEngine {
                 position.getSymbol(), reason, grossRealizedPnl, netRealizedPnl,
                 netRealizedPnlPct.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP),
                 totalFee, accumulatedFunding);
+    }
+
+    private ExchangePositionInfo fetchLivePositionAfterOpen(ExchangeGateway gateway, String symbol) {
+        for (int i = 0; i < 2; i++) {
+            ExchangePositionInfo pos = gateway.getPosition(symbol);
+            if (pos != null && pos.getQuantity() != null && pos.getQuantity().compareTo(BigDecimal.ZERO) > 0) {
+                return pos;
+            }
+            if (i == 0) {
+                try {
+                    Thread.sleep(150L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    private BigDecimal resolvePositive(BigDecimal preferred, BigDecimal fallback) {
+        if (preferred != null && preferred.compareTo(BigDecimal.ZERO) > 0) {
+            return preferred;
+        }
+        return fallback;
     }
 
     private BigDecimal calculateLiqPrice(BigDecimal entryPrice, String side, int leverage) {

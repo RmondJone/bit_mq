@@ -13,8 +13,8 @@ import com.bitmq.mapper.LlmDecisionLogMapper;
 import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.service.MarketDataService;
-import com.bitmq.strategy.calculator.PositionPnLCalculator;
 import com.bitmq.strategy.engine.QuantStrategyEngine;
+import com.bitmq.strategy.service.LivePositionSyncService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -26,8 +26,6 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -42,7 +40,7 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
     private final MarketDataService marketDataService;
     private final ExchangeGatewayFactory gatewayFactory;
     private final LlmDecisionLogMapper decisionLogMapper;
-    private final PositionPnLCalculator pnlCalculator;
+    private final LivePositionSyncService livePositionSyncService;
     private final ObjectMapper objectMapper;
 
     private final Set<WebSocketSession> sessions = ConcurrentHashMap.newKeySet();
@@ -85,57 +83,13 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
             }
             List<TradingPosition> posList = tradingPositionMapper.selectList(posWrapper);
 
-            List<LivePositionResponseDto> positionsDtoList = new ArrayList<>();
+            List<LivePositionResponseDto> positionsDtoList = livePositionSyncService.buildLivePositionDtos(
+                    posList, config, gateway, false
+            );
             LivePositionResponseDto primaryPosDto = null;
             String currentSymbol = config.getActiveSymbol();
 
-            if (posList != null && !posList.isEmpty()) {
-                for (TradingPosition pos : posList) {
-                    String sym = pos.getSymbol();
-                    BigDecimal currentPrice = marketDataService.getCurrentPrice(sym);
-                    pos.setMarkPrice(currentPrice);
-
-                    MarketSnapshot snapshot = marketDataService.getSnapshot(sym);
-                    BigDecimal fundingRate = (snapshot != null && snapshot.getFundingRate() != null) ? snapshot.getFundingRate() : BigDecimal.ZERO;
-                    PositionPnLCalculator.EvaluationResult eval = pnlCalculator.evaluatePosition(pos, currentPrice, fundingRate);
-
-                    pos.setUnrealizedPnl(eval.getGrossPnl());
-                    pos.setUnrealizedPnlPct(eval.getGrossPnlPct());
-                    pos.setNetUnrealizedPnl(eval.getNetPnl());
-                    pos.setNetUnrealizedPnlPct(eval.getNetPnlPct());
-
-                    LivePositionResponseDto posDto = LivePositionResponseDto.builder()
-                            .id(pos.getId())
-                            .exchangeType(pos.getExchangeType())
-                            .symbol(pos.getSymbol())
-                            .side(pos.getSide())
-                            .entryPrice(pos.getEntryPrice())
-                            .markPrice(pos.getMarkPrice())
-                            .quantity(pos.getQuantity())
-                            .marginAmount(pos.getMarginAmount())
-                            .openFee(eval.getOpenFee())
-                            .estimatedCloseFee(eval.getEstimatedCloseFee())
-                            .accumulatedFundingFee(eval.getAccumulatedFundingFee())
-                            .leverage(pos.getLeverage())
-                            .liquidationPrice(pos.getLiquidationPrice())
-                            .unrealizedPnl(eval.getGrossPnl())
-                            .unrealizedPnlPct(eval.getGrossPnlPct())
-                            .netUnrealizedPnl(eval.getNetPnl())
-                            .netUnrealizedPnlPct(eval.getNetPnlPct())
-                            .peakPnlPct(pos.getPeakPnlPct())
-                            .highestLadderTier(pos.getHighestLadderTier())
-                            .retraceCount(pos.getRetraceCount())
-                            .status(pos.getStatus())
-                            .openTime(pos.getOpenTime())
-                            .openReason(pos.getOpenReason())
-                            .llmProvider(pos.getLlmProvider())
-                            .confidence(pos.getConfidence())
-                            .marketRegime(pos.getMarketRegime())
-                            .riskWarning(pos.getRiskWarning())
-                            .build();
-
-                    positionsDtoList.add(posDto);
-                }
+            if (!positionsDtoList.isEmpty()) {
                 primaryPosDto = positionsDtoList.get(0);
                 currentSymbol = primaryPosDto.getSymbol();
             }

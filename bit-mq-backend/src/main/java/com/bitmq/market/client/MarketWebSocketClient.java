@@ -144,12 +144,23 @@ public class MarketWebSocketClient {
                             return;
                         }
                         JsonNode root = objectMapper.readTree(text);
+                        String channel = root.path("arg").path("channel").asText("");
                         if (root.has("data") && root.path("data").isArray()) {
                             for (JsonNode item : root.path("data")) {
                                 String instId = item.path("instId").asText();
+                                if (instId.isEmpty()) {
+                                    continue;
+                                }
+                                String symbol = fromOkxInstId(instId);
+                                if ("mark-price".equalsIgnoreCase(channel)) {
+                                    String markPxStr = item.path("markPx").asText("");
+                                    if (!markPxStr.isEmpty()) {
+                                        marketDataService.updateMarkPrice(symbol, new BigDecimal(markPxStr));
+                                    }
+                                    continue;
+                                }
                                 String lastPrice = item.path("last").asText();
-                                if (!instId.isEmpty() && !lastPrice.isEmpty()) {
-                                    String symbol = fromOkxInstId(instId);
+                                if (!lastPrice.isEmpty()) {
                                     BigDecimal price = new BigDecimal(lastPrice);
 
                                     BigDecimal change24h = null;
@@ -215,7 +226,8 @@ public class MarketWebSocketClient {
             sb.append("{\"op\":\"subscribe\",\"args\":[");
             for (int i = 0; i < symbols.size(); i++) {
                 String instId = toOkxInstId(symbols.get(i));
-                sb.append("{\"channel\":\"tickers\",\"instId\":\"").append(instId).append("\"}");
+                sb.append("{\"channel\":\"tickers\",\"instId\":\"").append(instId).append("\"},");
+                sb.append("{\"channel\":\"mark-price\",\"instId\":\"").append(instId).append("\"}");
                 if (i < symbols.size() - 1) {
                     sb.append(",");
                 }
@@ -297,6 +309,22 @@ public class MarketWebSocketClient {
             }
         } catch (Exception e) {
             log.warn("OKX REST 获取价格失败: symbol={}, err={}", symbol, e.getMessage());
+        }
+
+        String markUrl = OKX_REST_URL + "/api/v5/public/mark-price?instType=SWAP&instId=" + instId;
+        Request markRequest = new Request.Builder().url(markUrl).build();
+        try (Response markResponse = client.newCall(markRequest).execute()) {
+            if (markResponse.isSuccessful() && markResponse.body() != null) {
+                JsonNode root = objectMapper.readTree(markResponse.body().string());
+                if ("0".equals(root.path("code").asText()) && root.path("data").isArray() && !root.path("data").isEmpty()) {
+                    String markPxStr = root.path("data").get(0).path("markPx").asText("");
+                    if (!markPxStr.isEmpty()) {
+                        marketDataService.updateMarkPrice(symbol, new BigDecimal(markPxStr));
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.trace("OKX REST 获取标记价格忽略: symbol={}, err={}", symbol, e.getMessage());
         }
     }
 

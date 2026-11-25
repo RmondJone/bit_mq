@@ -92,6 +92,35 @@ public class PositionPnLCalculator {
             grossPnlPct = grossPnl.divide(marginAmount, 4, RoundingMode.HALF_UP);
         }
 
+        return buildEvaluationResult(position, grossPnl, grossPnlPct, currentPrice);
+    }
+
+    /**
+     * 实盘同步模式下的持仓净值评估：直接使用交易所同步回来的真实未实现盈亏作为毛盈亏
+     */
+    public EvaluationResult evaluateLivePosition(TradingPosition position) {
+        BigDecimal grossPnl = position.getUnrealizedPnl() != null ? position.getUnrealizedPnl() : BigDecimal.ZERO;
+        BigDecimal marginAmount = position.getMarginAmount();
+        BigDecimal grossPnlPct = position.getUnrealizedPnlPct();
+        if ((grossPnlPct == null || grossPnlPct.compareTo(BigDecimal.ZERO) == 0)
+                && grossPnl.compareTo(BigDecimal.ZERO) != 0
+                && marginAmount != null && marginAmount.compareTo(BigDecimal.ZERO) > 0) {
+            grossPnlPct = grossPnl.divide(marginAmount, 4, RoundingMode.HALF_UP);
+        }
+        if (grossPnlPct == null) {
+            grossPnlPct = BigDecimal.ZERO;
+        }
+        BigDecimal refPrice = position.getMarkPrice() != null && position.getMarkPrice().compareTo(BigDecimal.ZERO) > 0
+                ? position.getMarkPrice()
+                : position.getEntryPrice();
+        return buildEvaluationResult(position, grossPnl, grossPnlPct, refPrice);
+    }
+
+    private EvaluationResult buildEvaluationResult(TradingPosition position, BigDecimal grossPnl, BigDecimal grossPnlPct, BigDecimal currentPrice) {
+        BigDecimal entryPrice = position.getEntryPrice();
+        BigDecimal quantity = position.getQuantity();
+        BigDecimal marginAmount = position.getMarginAmount();
+
         // 2. 开仓手续费
         BigDecimal openFee = position.getOpenFee() != null ? position.getOpenFee() : calculateTakerFee(entryPrice, quantity);
 

@@ -40,6 +40,7 @@ public class MarketDataService {
     private final Map<String, BigDecimal> markPrices = new ConcurrentHashMap<>();
     private final Map<String, List<KlineBar>> klineHistory = new ConcurrentHashMap<>();
     private final List<MarketSymbolResponseDto> cachedSymbols = new CopyOnWriteArrayList<>();
+    private final List<MarketSymbolResponseDto> cachedSimulatedSymbols = new CopyOnWriteArrayList<>();
     private final Map<String, BigDecimal> change24hMap = new ConcurrentHashMap<>();
     private final Map<String, BigDecimal> volume24hMap = new ConcurrentHashMap<>();
     private final Map<String, BigDecimal> bid1Map = new ConcurrentHashMap<>();
@@ -97,7 +98,7 @@ public class MarketDataService {
 
     private void initSymbol(String symbol, BigDecimal basePrice, BigDecimal change24h) {
         currentPrices.put(symbol, basePrice);
-        markPrices.put(symbol, basePrice);
+        markPrices.putIfAbsent(symbol, basePrice);
 
         List<KlineBar> bars = new CopyOnWriteArrayList<>();
         long now = System.currentTimeMillis();
@@ -127,7 +128,8 @@ public class MarketDataService {
     public void updatePrice(String symbol, BigDecimal price) {
         if (price == null || price.compareTo(BigDecimal.ZERO) <= 0) return;
         currentPrices.put(symbol, price);
-        markPrices.put(symbol, price);
+        // 仅在尚未收到独立标记价格频道数据时作为兜底初始化，避免用最新成交价覆盖真实 markPx
+        markPrices.putIfAbsent(symbol, price);
 
         List<KlineBar> bars = klineHistory.computeIfAbsent(symbol, k -> new CopyOnWriteArrayList<>());
         if (!bars.isEmpty()) {
@@ -155,6 +157,13 @@ public class MarketDataService {
         } else {
             initSymbol(symbol, price);
         }
+    }
+
+    public void updateMarkPrice(String symbol, BigDecimal markPrice) {
+        if (symbol == null || symbol.trim().isEmpty() || markPrice == null || markPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        markPrices.put(symbol.trim().toUpperCase(), markPrice);
     }
 
     public void updateTicker(String symbol, BigDecimal price, BigDecimal change24h, BigDecimal volume24h, BigDecimal bid1, BigDecimal ask1) {
@@ -407,22 +416,31 @@ public class MarketDataService {
     }
 
     public List<MarketSymbolResponseDto> getAllSupportedSymbols() {
-        if (!cachedSymbols.isEmpty()) {
-            return cachedSymbols;
-        }
-        fetchSymbolsFromOkx();
-        if (cachedSymbols.isEmpty()) {
-            initFallbackSymbols();
-        }
-        return cachedSymbols;
+        return getAllSupportedSymbols(false);
     }
 
-    private synchronized void fetchSymbolsFromOkx() {
-        if (!cachedSymbols.isEmpty()) {
+    public List<MarketSymbolResponseDto> getAllSupportedSymbols(boolean okxSimulated) {
+        List<MarketSymbolResponseDto> targetCache = okxSimulated ? cachedSimulatedSymbols : cachedSymbols;
+        if (!targetCache.isEmpty()) {
+            return targetCache;
+        }
+        fetchSymbolsFromOkx(okxSimulated, targetCache);
+        if (targetCache.isEmpty()) {
+            initFallbackSymbols(targetCache);
+        }
+        return targetCache;
+    }
+
+    private synchronized void fetchSymbolsFromOkx(boolean okxSimulated, List<MarketSymbolResponseDto> targetCache) {
+        if (!targetCache.isEmpty()) {
             return;
         }
         try {
-            Request request = new Request.Builder().url(OKX_INSTRUMENTS_URL).build();
+            Request.Builder reqBuilder = new Request.Builder().url(OKX_INSTRUMENTS_URL);
+            if (okxSimulated) {
+                reqBuilder.addHeader("x-simulated-trading", "1");
+            }
+            Request request = reqBuilder.build();
             try (Response response = httpClient.newCall(request).execute()) {
                 if (response.isSuccessful() && response.body() != null) {
                     JsonNode root = objectMapper.readTree(response.body().string());
@@ -479,8 +497,8 @@ public class MarketDataService {
                             return a.getSymbol().compareTo(b.getSymbol());
                         });
 
-                        cachedSymbols.addAll(list);
-                        log.info("成功从 OKX 加载 {} 个永续合约交易对（含 NVDAUSDT 等）", cachedSymbols.size());
+                        targetCache.addAll(list);
+                        log.info("成功从 OKX ({}) 加载 {} 个永续合约交易对", okxSimulated ? "模拟盘" : "主网", targetCache.size());
                     }
                 }
             }
@@ -500,8 +518,8 @@ public class MarketDataService {
         return 50;
     }
 
-    private synchronized void initFallbackSymbols() {
-        if (!cachedSymbols.isEmpty()) return;
+    private synchronized void initFallbackSymbols(List<MarketSymbolResponseDto> targetCache) {
+        if (!targetCache.isEmpty()) return;
         List<MarketSymbolResponseDto> fallbacks = List.of(
                 MarketSymbolResponseDto.builder().symbol("NVDAUSDT").baseAsset("NVDA").settleCcy("USDT").displayName("NVIDIA Corporation (英伟达)").category("美股合约/合成资产").maxLeverage(50).build(),
                 MarketSymbolResponseDto.builder().symbol("BTCUSDT").baseAsset("BTC").settleCcy("USDT").displayName("Bitcoin").category("主流 Layer1").maxLeverage(100).build(),
@@ -514,6 +532,6 @@ public class MarketDataService {
                 MarketSymbolResponseDto.builder().symbol("SUIUSDT").baseAsset("SUI").settleCcy("USDT").displayName("Sui Network").category("Move公链").maxLeverage(50).build(),
                 MarketSymbolResponseDto.builder().symbol("AVAXUSDT").baseAsset("AVAX").settleCcy("USDT").displayName("Avalanche").category("高性能公链").maxLeverage(50).build()
         );
-        cachedSymbols.addAll(fallbacks);
+        targetCache.addAll(fallbacks);
     }
 }

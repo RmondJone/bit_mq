@@ -263,6 +263,21 @@ export function LivePositionCard({
     );
   }
 
+  // 注释：根据价格量级自适应格式化展示精度
+  // 时间：2026/11/25
+  // 作者：郭翰林
+  function formatPrice(value?: number | null) {
+    if (value === undefined || value === null || Number.isNaN(value) || value <= 0) {
+      return '--';
+    }
+    const abs = Math.abs(value);
+    if (abs >= 1000) return `$${value.toFixed(2)}`;
+    if (abs >= 10) return `$${value.toFixed(3)}`;
+    if (abs >= 1) return `$${value.toFixed(4)}`;
+    if (abs >= 0.01) return `$${value.toFixed(5)}`;
+    return `$${value.toFixed(8)}`;
+  }
+
   // 注释：渲染持仓关键指标网格
   // 时间：2026/11/23
   // 作者：郭翰林
@@ -274,11 +289,11 @@ export function LivePositionCard({
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mt-4 text-xs font-mono">
         <div>
           <div className="text-gray-400">开仓均价</div>
-          <div className="text-sm font-bold text-gray-200 mt-0.5">${pos.entryPrice.toFixed(2)}</div>
+          <div className="text-sm font-bold text-gray-200 mt-0.5">{formatPrice(pos.entryPrice)}</div>
         </div>
         <div>
           <div className="text-gray-400">最新标记价</div>
-          <div className="text-sm font-bold text-gray-200 mt-0.5">${pos.markPrice.toFixed(2)}</div>
+          <div className="text-sm font-bold text-gray-200 mt-0.5">{formatPrice(pos.markPrice)}</div>
         </div>
         <div>
           <div className="text-gray-400">占用保证金</div>
@@ -286,7 +301,7 @@ export function LivePositionCard({
         </div>
         <div>
           <div className="text-gray-400">预估强平价</div>
-          <div className="text-sm font-bold text-amber-400 mt-0.5">${pos.liquidationPrice ? pos.liquidationPrice.toFixed(2) : '--'}</div>
+          <div className="text-sm font-bold text-amber-400 mt-0.5">{formatPrice(pos.liquidationPrice)}</div>
         </div>
         <div>
           <div className="text-gray-400">未实现盈亏 (ROE)</div>
@@ -323,7 +338,7 @@ export function LivePositionCard({
             {isLong ? '做多 (LONG)' : '做空 (SHORT)'}
           </span>
           <span className="text-xs text-gray-400 bg-gray-800 px-2 py-0.5 rounded border border-gray-700">
-            逐仓 {currentPos.leverage}x
+            {currentPos.marginMode === 'CROSS' ? '全仓' : '逐仓'} {currentPos.leverage}x
           </span>
           <span
             className={`px-2 py-0.5 text-xs font-bold rounded border ${

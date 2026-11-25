@@ -52,6 +52,9 @@ public class LivePositionResponseDto {
     @Schema(description = "杠杆倍数")
     private Integer leverage;
 
+    @Schema(description = "保证金模式: ISOLATED, CROSS")
+    private String marginMode;
+
     @Schema(description = "强平预估价格")
     private BigDecimal liquidationPrice;
 

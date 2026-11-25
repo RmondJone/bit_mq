@@ -36,6 +36,9 @@ public class ExchangeOrderParam {
     @Schema(description = "杠杆倍数")
     private Integer leverage;
 
+    @Schema(description = "保证金模式: ISOLATED, CROSS")
+    private String marginMode;
+
     @Schema(description = "委托价格 (限价单必填)")
     private BigDecimal price;
 

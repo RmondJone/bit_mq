@@ -15,8 +15,12 @@ import com.bitmq.common.exception.BusinessException;
 import com.bitmq.common.response.ResultCode;
 import com.bitmq.domain.entity.LlmDecisionLog;
 import com.bitmq.domain.entity.StrategyConfig;
+import com.bitmq.domain.entity.TradingPosition;
+import com.bitmq.exchange.factory.ExchangeGatewayFactory;
+import com.bitmq.exchange.gateway.ExchangeGateway;
 import com.bitmq.mapper.LlmDecisionLogMapper;
 import com.bitmq.mapper.StrategyConfigMapper;
+import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.risk.BlackSwanRiskGuard;
@@ -57,6 +61,8 @@ public class QuantBrainService {
     private final LlmDecisionLogMapper decisionLogMapper;
     private final StrategyConfigMapper strategyConfigMapper;
     private final CandidateCoinScanner coinScanner;
+    private final ExchangeGatewayFactory gatewayFactory;
+    private final TradingPositionMapper tradingPositionMapper;
     private final ObjectMapper objectMapper;
 
     // 内存中缓存最新一次推演结果，供 WebSocket 实时遥测流毫秒级获取
@@ -70,8 +76,8 @@ public class QuantBrainService {
 
     /**
      * 后台自主连续决策推演调度
-     * 仅当量化策略处于 RUNNING 状态时，每 12 秒自动对当前活跃币种进行多模型量化技术推演
-     * 未启动策略时坚决拒绝并终止任何推演，避免无谓消耗大模型 API Token
+     * 仅当量化策略处于 RUNNING 且持仓槽位已满时进行行情观察推演；
+     * 存在空闲槽位时由 QuantStrategyEngine 主导推演并执行开仓，避免后台任务抢占冷却窗口却不下单。
      */
     @Scheduled(fixedRate = 12000)
     public void backgroundAutonomousDecisionLoop() {
@@ -84,10 +90,37 @@ public class QuantBrainService {
             if (System.currentTimeMillis() - lastEvaluationTime.get() < 10000L) {
                 return;
             }
+
+            boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
+            int maxPositions = (config.getMaxActivePositions() != null && config.getMaxActivePositions() > 0)
+                    ? config.getMaxActivePositions() : 2;
+            LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
+                    .eq(TradingPosition::getStatus, "OPEN");
+            if (isPaper) {
+                posWrapper.eq(TradingPosition::getExchangeType, "PAPER");
+            } else {
+                posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
+            }
+            Long holdingCount = tradingPositionMapper.selectCount(posWrapper);
+            if (holdingCount == null || holdingCount < maxPositions) {
+                // 有空闲持仓槽位时交由 QuantStrategyEngine 统一推演与下单执行
+                return;
+            }
+
+            ExchangeGateway gateway = gatewayFactory.resolveGateway(config.getIsPaperMode());
             String symbol = "BTCUSDT";
             if (config.getTargetSymbols() != null && !config.getTargetSymbols().trim().isEmpty()) {
-                List<String> candidates = Arrays.asList(config.getTargetSymbols().split(","));
-                symbol = coinScanner.selectBestCandidate(candidates);
+                List<String> supported = new ArrayList<>();
+                for (String raw : config.getTargetSymbols().split(",")) {
+                    String s = raw != null ? raw.trim() : "";
+                    if (!s.isEmpty() && gateway.isSymbolSupported(s)) {
+                        supported.add(s);
+                    }
+                }
+                if (supported.isEmpty()) {
+                    return;
+                }
+                symbol = coinScanner.selectBestCandidate(supported);
                 if (symbol == null) {
                     return;
                 }
@@ -97,6 +130,43 @@ public class QuantBrainService {
             evaluateSymbol(symbol);
         } catch (Exception e) {
             log.trace("后台大模型自主推演循环心跳: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 当大模型已放行开仓但交易所网关下单被拒时，同步更新内存缓存与最新决策日志，确保前端能直观看到失败原因
+     */
+    public void markExecutionFailure(String symbol, String errorMessage) {
+        if (symbol == null || symbol.trim().isEmpty()) {
+            return;
+        }
+        String reason = "交易所下单失败: " + (errorMessage != null && !errorMessage.isBlank() ? errorMessage : "未知异常");
+        LlmDecisionDto cached = latestDecisionCache.get();
+        if (cached != null && symbol.equalsIgnoreCase(cached.getTargetSymbol())) {
+            cached.setDecision("HOLD");
+            String prev = cached.getReasoning() != null ? cached.getReasoning() : "";
+            if (!prev.startsWith("【交易所下单失败】")) {
+                cached.setReasoning("【交易所下单失败】" + reason + "\n" + prev);
+            }
+        }
+        try {
+            LlmDecisionLog latestLog = decisionLogMapper.selectOne(
+                    new LambdaQueryWrapper<LlmDecisionLog>()
+                            .eq(LlmDecisionLog::getSymbol, symbol)
+                            .orderByDesc(LlmDecisionLog::getId)
+                            .last("LIMIT 1")
+            );
+            if (latestLog != null) {
+                latestLog.setPassedRiskGuard(0);
+                latestLog.setRiskInterceptReason(reason.length() > 250 ? reason.substring(0, 250) : reason);
+                String prevReasoning = latestLog.getReasoning() != null ? latestLog.getReasoning() : "";
+                if (!prevReasoning.startsWith("【交易所下单失败】")) {
+                    latestLog.setReasoning("【交易所下单失败】" + reason + "\n" + prevReasoning);
+                }
+                decisionLogMapper.updateById(latestLog);
+            }
+        } catch (Exception e) {
+            log.warn("回写下单失败原因至决策日志异常: {}", e.getMessage());
         }
     }
 
