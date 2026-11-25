@@ -1,16 +1,20 @@
 package com.bitmq.strategy.service;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.bitmq.domain.dto.LivePositionResponseDto;
 import com.bitmq.domain.entity.StrategyConfig;
+import com.bitmq.domain.entity.TradeOrder;
 import com.bitmq.domain.entity.TradingPosition;
 import com.bitmq.exchange.gateway.ExchangeGateway;
 import com.bitmq.exchange.model.ExchangePositionInfo;
+import com.bitmq.mapper.TradeOrderMapper;
 import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.client.MarketWebSocketClient;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.calculator.PositionPnLCalculator;
-import lombok.RequiredArgsConstructor;
+import com.bitmq.strategy.scanner.CandidateCoinScanner;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -27,7 +31,6 @@ import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class LivePositionSyncService {
 
     private static final long SYNC_CACHE_TTL_MS = 1200L;
@@ -39,6 +42,34 @@ public class LivePositionSyncService {
     private final PositionPnLCalculator pnlCalculator;
     private final MarketDataService marketDataService;
     private final MarketWebSocketClient marketWebSocketClient;
+    private final TradeOrderMapper tradeOrderMapper;
+    private final CandidateCoinScanner coinScanner;
+
+    @Autowired
+    public LivePositionSyncService(
+            TradingPositionMapper tradingPositionMapper,
+            PositionPnLCalculator pnlCalculator,
+            MarketDataService marketDataService,
+            MarketWebSocketClient marketWebSocketClient,
+            TradeOrderMapper tradeOrderMapper,
+            CandidateCoinScanner coinScanner
+    ) {
+        this.tradingPositionMapper = tradingPositionMapper;
+        this.pnlCalculator = pnlCalculator;
+        this.marketDataService = marketDataService;
+        this.marketWebSocketClient = marketWebSocketClient;
+        this.tradeOrderMapper = tradeOrderMapper;
+        this.coinScanner = coinScanner;
+    }
+
+    public LivePositionSyncService(
+            TradingPositionMapper tradingPositionMapper,
+            PositionPnLCalculator pnlCalculator,
+            MarketDataService marketDataService,
+            MarketWebSocketClient marketWebSocketClient
+    ) {
+        this(tradingPositionMapper, pnlCalculator, marketDataService, marketWebSocketClient, null, null);
+    }
 
     private record CachedPositions(List<ExchangePositionInfo> positions, long fetchedAtMs) {
     }
@@ -112,11 +143,12 @@ public class LivePositionSyncService {
                     int nextCount = (prev != null ? prev.count() : 0) + 1;
                     return new MissState(nextCount, snapshot.fetchedAtMs());
                 });
-                if (updated != null && updated.count() >= EXTERNAL_CLOSE_MISS_THRESHOLD) {
+                if (updated != null && updated.count() >= EXTERNAL_CLOSE_MISS_THRESHOLD
+                        && missStates.remove(pos.getId()) != null) {
                     pos.setStatus("CLOSED");
                     pos.setCloseTime(LocalDateTime.now());
                     tradingPositionMapper.updateById(pos);
-                    missStates.remove(pos.getId());
+                    recordExternalOrStopLossClose(pos);
                     log.warn("【实盘持仓对账】交易所 {} 已无 {} ({}) 活动持仓，本地状态同步更新为 CLOSED",
                             gatewayExchange, pos.getSymbol(), pos.getSide());
                 }
@@ -184,6 +216,9 @@ public class LivePositionSyncService {
                     .leverage(pos.getLeverage())
                     .marginMode(marginMode)
                     .liquidationPrice(pos.getLiquidationPrice())
+                    .stopLossPrice(pos.getStopLossPrice())
+                    .stopLossOrderId(pos.getStopLossOrderId())
+                    .exchangeSlSynced(Integer.valueOf(1).equals(pos.getExchangeSlSynced()))
                     .unrealizedPnl(eval.getGrossPnl())
                     .unrealizedPnlPct(eval.getGrossPnlPct())
                     .netUnrealizedPnl(eval.getNetPnl())
@@ -345,6 +380,110 @@ public class LivePositionSyncService {
 
     private boolean isPositive(BigDecimal val) {
         return val != null && val.compareTo(BigDecimal.ZERO) > 0;
+    }
+
+    private void recordExternalOrStopLossClose(TradingPosition pos) {
+        BigDecimal latestMark = marketDataService != null ? marketDataService.getMarkPrice(pos.getSymbol()) : null;
+        BigDecimal closePrice = isPositive(latestMark) ? latestMark
+                : (isPositive(pos.getMarkPrice()) ? pos.getMarkPrice()
+                : (isPositive(pos.getStopLossPrice()) ? pos.getStopLossPrice() : pos.getEntryPrice()));
+
+        boolean triggeredExchangeStopLoss = isExchangeStopLossTriggered(pos, closePrice);
+        if (triggeredExchangeStopLoss && isPositive(pos.getStopLossPrice()) && closePrice != null) {
+            boolean isLong = "LONG".equalsIgnoreCase(pos.getSide());
+            if ((isLong && closePrice.compareTo(pos.getStopLossPrice()) > 0)
+                    || (!isLong && closePrice.compareTo(pos.getStopLossPrice()) < 0)) {
+                closePrice = pos.getStopLossPrice();
+            }
+        }
+
+        if (coinScanner != null && pos.getSymbol() != null) {
+            long cooldownMs = triggeredExchangeStopLoss ? 15 * 60 * 1000L : 5 * 60 * 1000L;
+            String cooldownReason = triggeredExchangeStopLoss ? "触发交易所止损平仓" : "交易所外部平仓";
+            coinScanner.putCooldown(pos.getSymbol(), cooldownMs, cooldownReason);
+        }
+
+        if (tradeOrderMapper == null) {
+            return;
+        }
+        try {
+            LambdaQueryWrapper<TradeOrder> dupCheck = new LambdaQueryWrapper<TradeOrder>()
+                    .eq(TradeOrder::getSymbol, pos.getSymbol())
+                    .eq(TradeOrder::getPositionSide, pos.getSide())
+                    .eq(TradeOrder::getAction, "CLOSE");
+            if (pos.getOpenTime() != null) {
+                dupCheck.ge(TradeOrder::getCreateTime, pos.getOpenTime());
+            }
+            Long existingCloseCount = tradeOrderMapper.selectCount(dupCheck);
+            if (existingCloseCount != null && existingCloseCount > 0) {
+                return;
+            }
+
+            BigDecimal qty = pos.getQuantity() != null ? pos.getQuantity() : BigDecimal.ZERO;
+            BigDecimal grossPnl = pnlCalculator.calculateGrossPnl(pos.getSide(), pos.getEntryPrice(), closePrice, qty);
+            BigDecimal marginAmount = pos.getMarginAmount();
+            BigDecimal grossPnlPct = (marginAmount != null && marginAmount.compareTo(BigDecimal.ZERO) > 0)
+                    ? grossPnl.divide(marginAmount, 4, RoundingMode.HALF_UP)
+                    : BigDecimal.ZERO;
+
+            BigDecimal openFee = pos.getOpenFee() != null ? pos.getOpenFee() : BigDecimal.ZERO;
+            BigDecimal estCloseFee = pnlCalculator.calculateTakerFee(closePrice, qty);
+            BigDecimal totalFee = openFee.add(estCloseFee);
+            BigDecimal accumulatedFunding = pos.getAccumulatedFundingFee() != null ? pos.getAccumulatedFundingFee() : BigDecimal.ZERO;
+            BigDecimal netRealizedPnl = grossPnl.subtract(totalFee).subtract(accumulatedFunding).setScale(4, RoundingMode.HALF_UP);
+            BigDecimal netRealizedPnlPct = (marginAmount != null && marginAmount.compareTo(BigDecimal.ZERO) > 0)
+                    ? netRealizedPnl.divide(marginAmount, 4, RoundingMode.HALF_UP)
+                    : BigDecimal.ZERO;
+
+            TradeOrder closeOrder = new TradeOrder();
+            closeOrder.setExchangeType(pos.getExchangeType());
+            closeOrder.setSymbol(pos.getSymbol());
+            closeOrder.setOrderId(!isEmpty(pos.getStopLossOrderId()) && triggeredExchangeStopLoss
+                    ? pos.getStopLossOrderId()
+                    : "EX_" + System.currentTimeMillis());
+            closeOrder.setClientOrderId("SYNC_CLS_" + (pos.getId() != null ? pos.getId() : System.currentTimeMillis()));
+            closeOrder.setSide("LONG".equalsIgnoreCase(pos.getSide()) ? "SELL" : "BUY");
+            closeOrder.setPositionSide(pos.getSide());
+            closeOrder.setAction("CLOSE");
+            closeOrder.setOrderType(triggeredExchangeStopLoss ? "STOP_MARKET" : "MARKET");
+            closeOrder.setEntryPrice(pos.getEntryPrice());
+            closeOrder.setPrice(closePrice != null ? closePrice : BigDecimal.ZERO);
+            closeOrder.setQuantity(qty);
+            closeOrder.setFee(totalFee);
+            closeOrder.setFundingFee(accumulatedFunding);
+            closeOrder.setRealizedPnl(grossPnl);
+            closeOrder.setRealizedPnlPct(grossPnlPct);
+            closeOrder.setNetRealizedPnl(netRealizedPnl);
+            closeOrder.setNetRealizedPnlPct(netRealizedPnlPct);
+            closeOrder.setTriggerReason(triggeredExchangeStopLoss ? "EXCHANGE_STOP_LOSS_10PCT" : "EXCHANGE_EXTERNAL_CLOSE");
+            closeOrder.setStatus("FILLED");
+            closeOrder.setCreateTime(LocalDateTime.now());
+            tradeOrderMapper.insert(closeOrder);
+        } catch (Exception e) {
+            log.warn("【实盘持仓对账】写入外部/止损平仓流水异常: symbol={}, err={}", pos.getSymbol(), e.getMessage());
+        }
+    }
+
+    private boolean isExchangeStopLossTriggered(TradingPosition pos, BigDecimal closePrice) {
+        if (!Integer.valueOf(1).equals(pos.getExchangeSlSynced()) || !isPositive(pos.getStopLossPrice())) {
+            return false;
+        }
+        if (closePrice != null && closePrice.compareTo(BigDecimal.ZERO) > 0) {
+            boolean isLong = "LONG".equalsIgnoreCase(pos.getSide());
+            BigDecimal tolerance = new BigDecimal("0.004");
+            if (isLong && closePrice.compareTo(pos.getStopLossPrice().multiply(BigDecimal.ONE.add(tolerance))) <= 0) {
+                return true;
+            }
+            if (!isLong && closePrice.compareTo(pos.getStopLossPrice().multiply(BigDecimal.ONE.subtract(tolerance))) >= 0) {
+                return true;
+            }
+        }
+        return pos.getNetUnrealizedPnlPct() != null
+                && pos.getNetUnrealizedPnlPct().compareTo(new BigDecimal("-0.0700")) <= 0;
+    }
+
+    private boolean isEmpty(String str) {
+        return str == null || str.trim().isEmpty();
     }
 
     private boolean decimalsEqual(BigDecimal a, BigDecimal b) {

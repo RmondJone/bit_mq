@@ -6,6 +6,7 @@ import com.bitmq.domain.entity.ExchangeAccount;
 import com.bitmq.exchange.model.ExchangeOrderParam;
 import com.bitmq.exchange.model.ExchangeOrderResult;
 import com.bitmq.exchange.model.ExchangePositionInfo;
+import com.bitmq.exchange.util.ExchangePriceUtils;
 import com.bitmq.mapper.ExchangeAccountMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -39,11 +41,16 @@ public class BybitFuturesGateway implements ExchangeGateway {
 
     private static final String MAINNET_URL = "https://api.bybit.com";
     private static final String TESTNET_URL = "https://api-testnet.bybit.com";
+    private static final long TICK_SIZE_TTL_MS = 5 * 60_000L;
 
     String mainnetUrl = MAINNET_URL;
     String testnetUrl = TESTNET_URL;
 
+    private record TickSizeEntry(BigDecimal tickSize, long fetchedAtMs) {
+    }
+
     private final LiveBalanceCache balanceCache = new LiveBalanceCache();
+    private final ConcurrentHashMap<String, TickSizeEntry> tickSizeCache = new ConcurrentHashMap<>();
 
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
@@ -246,16 +253,40 @@ public class BybitFuturesGateway implements ExchangeGateway {
                 payload.put("orderLinkId", param.getClientOrderId());
             }
 
+            BigDecimal alignedSlPrice = null;
+            if ("OPEN".equalsIgnoreCase(param.getAction())
+                    && param.getStopLossPrice() != null
+                    && param.getStopLossPrice().compareTo(BigDecimal.ZERO) > 0) {
+                BigDecimal tickSize = resolveTickSize(acc, param.getSymbol());
+                String slPosSide = !isEmpty(param.getPositionSide())
+                        ? param.getPositionSide()
+                        : ("BUY".equalsIgnoreCase(param.getSide()) ? "LONG" : "SHORT");
+                alignedSlPrice = ExchangePriceUtils.alignStopLossPrice(param.getStopLossPrice(), tickSize, slPosSide);
+                if (alignedSlPrice != null && alignedSlPrice.compareTo(BigDecimal.ZERO) > 0) {
+                    payload.put("stopLoss", alignedSlPrice.toPlainString());
+                    payload.put("slTriggerBy", "MarkPrice");
+                    payload.put("tpslMode", "Full");
+                    payload.put("slOrderType", "Market");
+                }
+            }
+
             String jsonBody = objectMapper.writeValueAsString(payload);
             JsonNode node = executeBybitPost(acc, "/v5/order/create", jsonBody);
             if (node == null) {
                 return ExchangeOrderResult.builder().success(false).errorMessage("Bybit 下单请求失败").build();
             }
             if (node.path("retCode").asInt(-1) == 0) {
+                boolean slSynced = alignedSlPrice != null && alignedSlPrice.compareTo(BigDecimal.ZERO) > 0;
+                if (slSynced) {
+                    log.info("【Bybit 实盘】开仓已附带止损设置: symbol={}, stopLoss={}",
+                            param.getSymbol(), alignedSlPrice.toPlainString());
+                }
                 return ExchangeOrderResult.builder()
                         .orderId(node.path("result").path("orderId").asText())
                         .clientOrderId(node.path("result").path("orderLinkId").asText())
                         .symbol(param.getSymbol())
+                        .stopLossPrice(slSynced ? alignedSlPrice : null)
+                        .stopLossSynced(slSynced)
                         .status("FILLED")
                         .success(true)
                         .build();
@@ -387,6 +418,41 @@ public class BybitFuturesGateway implements ExchangeGateway {
         } catch (Exception ignored) {
         }
         return BigDecimal.ZERO;
+    }
+
+    private BigDecimal resolveTickSize(ExchangeAccount acc, String symbol) {
+        String envPrefix = Integer.valueOf(1).equals(acc.getIsTestnet()) ? "SIM" : "LIVE";
+        String cacheKey = envPrefix + ":" + symbol.toUpperCase();
+        long now = System.currentTimeMillis();
+        TickSizeEntry cached = tickSizeCache.get(cacheKey);
+        if (cached != null && (now - cached.fetchedAtMs()) < TICK_SIZE_TTL_MS) {
+            return cached.tickSize();
+        }
+        try {
+            String baseUrl = resolveBaseUrl(acc);
+            Request request = new Request.Builder()
+                    .url(baseUrl + "/v5/market/instruments-info?category=linear&symbol=" + symbol.toUpperCase())
+                    .get()
+                    .build();
+            try (Response response = httpClient.newCall(request).execute()) {
+                if (response.isSuccessful() && response.body() != null) {
+                    JsonNode root = objectMapper.readTree(response.body().string());
+                    if (root.path("retCode").asInt(-1) == 0) {
+                        JsonNode list = root.path("result").path("list");
+                        if (list.isArray() && !list.isEmpty()) {
+                            BigDecimal tickSize = parseDecimal(list.get(0).path("priceFilter").path("tickSize").asText("0"));
+                            if (tickSize.compareTo(BigDecimal.ZERO) > 0) {
+                                tickSizeCache.put(cacheKey, new TickSizeEntry(tickSize, now));
+                                return tickSize;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("Bybit 获取合约 tickSize 失败 {}: {}", symbol, e.getMessage());
+        }
+        return cached != null ? cached.tickSize() : null;
     }
 
     private String resolveBaseUrl(ExchangeAccount acc) {

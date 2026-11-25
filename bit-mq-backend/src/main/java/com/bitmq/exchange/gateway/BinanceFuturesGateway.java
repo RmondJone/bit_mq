@@ -6,6 +6,7 @@ import com.bitmq.domain.entity.ExchangeAccount;
 import com.bitmq.exchange.model.ExchangeOrderParam;
 import com.bitmq.exchange.model.ExchangeOrderResult;
 import com.bitmq.exchange.model.ExchangePositionInfo;
+import com.bitmq.exchange.util.ExchangePriceUtils;
 import com.bitmq.mapper.ExchangeAccountMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -25,8 +26,9 @@ import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
-import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -40,11 +42,20 @@ public class BinanceFuturesGateway implements ExchangeGateway {
 
     private static final String MAINNET_URL = "https://fapi.binance.com";
     private static final String TESTNET_URL = "https://testnet.binancefuture.com";
+    private static final long TICK_SIZE_TTL_MS = 5 * 60_000L;
+    private static final long DUAL_SIDE_TTL_MS = 60_000L;
 
     String mainnetUrl = MAINNET_URL;
     String testnetUrl = TESTNET_URL;
 
+    private record TickSizeEntry(BigDecimal tickSize, long fetchedAtMs) {
+    }
+
     private final LiveBalanceCache balanceCache = new LiveBalanceCache();
+    private final ConcurrentHashMap<String, TickSizeEntry> tickSizeCache = new ConcurrentHashMap<>();
+    private volatile Boolean cachedDualSideMode;
+    private volatile String cachedDualSideKey;
+    private volatile long cachedDualSideTimeMs;
 
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
@@ -237,13 +248,33 @@ public class BinanceFuturesGateway implements ExchangeGateway {
                             && cumQuote.compareTo(BigDecimal.ZERO) > 0) {
                         avgPrice = cumQuote.divide(executedQty, 6, RoundingMode.HALF_UP);
                     }
+                    BigDecimal effectiveAvgPrice = avgPrice.compareTo(BigDecimal.ZERO) > 0 ? avgPrice : null;
+                    String ordId = node.path("orderId").asText();
+                    String clOrdId = node.path("clientOrderId").asText();
+
+                    BigDecimal syncedSlPrice = null;
+                    String syncedSlOrderId = null;
+                    boolean slSynced = false;
+
+                    if ("OPEN".equalsIgnoreCase(param.getAction()) && hasStopLossConfig(param)) {
+                        StopLossSyncResult slResult = syncStopLossAfterOpen(acc, param, effectiveAvgPrice);
+                        slSynced = slResult.synced();
+                        syncedSlPrice = slResult.stopLossPrice();
+                        syncedSlOrderId = slResult.algoOrderId();
+                    } else if ("CLOSE".equalsIgnoreCase(param.getAction())) {
+                        cancelOpenAlgoOrders(acc, param.getSymbol());
+                    }
+
                     return ExchangeOrderResult.builder()
-                            .orderId(node.path("orderId").asText())
-                            .clientOrderId(node.path("clientOrderId").asText())
+                            .orderId(ordId)
+                            .clientOrderId(clOrdId)
                             .symbol(param.getSymbol())
-                            .avgPrice(avgPrice.compareTo(BigDecimal.ZERO) > 0 ? avgPrice : null)
+                            .avgPrice(effectiveAvgPrice)
                             .executedQty(executedQty)
                             .cumQuote(cumQuote)
+                            .stopLossPrice(syncedSlPrice)
+                            .stopLossOrderId(syncedSlOrderId)
+                            .stopLossSynced(slSynced)
                             .status(node.path("status").asText())
                             .success(true)
                             .build();
@@ -360,6 +391,211 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             log.error("【币安实盘】设置保证金模式异常: {}", e.getMessage());
         }
         return false;
+    }
+
+    @Override
+    public boolean cancelStopLossOrders(String symbol) {
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey()) || isEmpty(symbol)) {
+            return false;
+        }
+        return cancelOpenAlgoOrders(acc, symbol);
+    }
+
+    private record StopLossSyncResult(boolean synced, BigDecimal stopLossPrice, String algoOrderId) {
+    }
+
+    private boolean hasStopLossConfig(ExchangeOrderParam param) {
+        return (param.getStopLossPrice() != null && param.getStopLossPrice().compareTo(BigDecimal.ZERO) > 0)
+                || (param.getStopLossPct() != null && param.getStopLossPct().compareTo(BigDecimal.ZERO) > 0);
+    }
+
+    private StopLossSyncResult syncStopLossAfterOpen(ExchangeAccount acc, ExchangeOrderParam param, BigDecimal fillPrice) {
+        try {
+            String symbol = param.getSymbol().toUpperCase();
+            String posSide = !isEmpty(param.getPositionSide())
+                    ? param.getPositionSide().toUpperCase()
+                    : ("BUY".equalsIgnoreCase(param.getSide()) ? "LONG" : "SHORT");
+            int leverage = (param.getLeverage() != null && param.getLeverage() > 0) ? param.getLeverage() : 5;
+
+            BigDecimal rawSlPrice = param.getStopLossPrice();
+            if (fillPrice != null && fillPrice.compareTo(BigDecimal.ZERO) > 0
+                    && param.getStopLossPct() != null && param.getStopLossPct().compareTo(BigDecimal.ZERO) > 0) {
+                BigDecimal recalculated = ExchangePriceUtils.calculateStopLossPrice(posSide, fillPrice, leverage, param.getStopLossPct());
+                if (recalculated != null && recalculated.compareTo(BigDecimal.ZERO) > 0) {
+                    rawSlPrice = recalculated;
+                }
+            }
+            if (rawSlPrice == null || rawSlPrice.compareTo(BigDecimal.ZERO) <= 0) {
+                return new StopLossSyncResult(false, null, null);
+            }
+
+            BigDecimal tickSize = resolveTickSize(acc, symbol);
+            BigDecimal alignedSl = ExchangePriceUtils.alignStopLossPrice(rawSlPrice, tickSize, posSide);
+            if (alignedSl == null || alignedSl.compareTo(BigDecimal.ZERO) <= 0) {
+                return new StopLossSyncResult(false, null, null);
+            }
+
+            String closeSide = "LONG".equals(posSide) ? "SELL" : "BUY";
+            String baseUrl = resolveBaseUrl(acc);
+            long timestamp = System.currentTimeMillis();
+
+            StringBuilder sb = new StringBuilder();
+            sb.append("symbol=").append(symbol)
+                    .append("&side=").append(closeSide)
+                    .append("&algoType=CONDITIONAL")
+                    .append("&type=STOP_MARKET")
+                    .append("&triggerPrice=").append(alignedSl.toPlainString())
+                    .append("&closePosition=true")
+                    .append("&workingType=MARK_PRICE");
+
+            if (isDualSidePosition(acc)) {
+                sb.append("&positionSide=").append(posSide);
+            }
+            sb.append("&recvWindow=10000&timestamp=").append(timestamp);
+
+            String query = sb.toString();
+            String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
+
+            RequestBody body = RequestBody.create("", MediaType.parse("application/x-www-form-urlencoded"));
+            Request request = new Request.Builder()
+                    .url(baseUrl + "/fapi/v1/algoOrder?" + query + "&signature=" + signature)
+                    .addHeader("X-MBX-APIKEY", aesCryptoUtil.decrypt(acc.getApiKey()))
+                    .post(body)
+                    .build();
+
+            try (Response response = httpClient.newCall(request).execute()) {
+                String respBody = response.body() != null ? response.body().string() : "";
+                if (response.isSuccessful() && !respBody.isEmpty()) {
+                    JsonNode node = objectMapper.readTree(respBody);
+                    String algoId = node.path("algoId").asText("");
+                    if (algoId.isEmpty()) {
+                        algoId = node.path("clientAlgoId").asText("");
+                    }
+                    log.info("【币安实盘】开仓已同步下发交易所止损条件单: symbol={}, side={}, triggerPrice={}, algoId={}",
+                            symbol, closeSide, alignedSl.toPlainString(), algoId);
+                    return new StopLossSyncResult(true, alignedSl, !algoId.isEmpty() ? algoId : null);
+                }
+                log.error("【币安实盘】开仓已成交但同步止损条件单失败 (将降级为系统代码止损保护): symbol={}, triggerPrice={}, err={}",
+                        symbol, alignedSl.toPlainString(), !respBody.isEmpty() ? respBody : "HTTP " + response.code());
+            }
+        } catch (Exception e) {
+            log.error("【币安实盘】开仓后下发止损条件单异常 (将降级为系统代码止损保护): symbol={}, err={}",
+                    param.getSymbol(), e.getMessage());
+        }
+        return new StopLossSyncResult(false, null, null);
+    }
+
+    private boolean cancelOpenAlgoOrders(ExchangeAccount acc, String symbol) {
+        try {
+            String baseUrl = resolveBaseUrl(acc);
+            long timestamp = System.currentTimeMillis();
+            String query = "symbol=" + symbol.toUpperCase() + "&recvWindow=10000&timestamp=" + timestamp;
+            String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
+
+            Request request = new Request.Builder()
+                    .url(baseUrl + "/fapi/v1/algoOpenOrders?" + query + "&signature=" + signature)
+                    .addHeader("X-MBX-APIKEY", aesCryptoUtil.decrypt(acc.getApiKey()))
+                    .delete()
+                    .build();
+
+            try (Response response = httpClient.newCall(request).execute()) {
+                if (response.isSuccessful()) {
+                    log.debug("【币安实盘】已清理交易对 {} 遗留止损条件单", symbol);
+                    return true;
+                }
+                String err = response.body() != null ? response.body().string() : "HTTP " + response.code();
+                log.debug("【币安实盘】清理条件单返回提示: symbol={}, resp={}", symbol, err);
+            }
+        } catch (Exception e) {
+            log.debug("【币安实盘】清理条件单异常: symbol={}, err={}", symbol, e.getMessage());
+        }
+        return false;
+    }
+
+    private boolean isDualSidePosition(ExchangeAccount acc) {
+        String key = acc.getApiKey() + "|" + acc.getIsTestnet();
+        long now = System.currentTimeMillis();
+        if (cachedDualSideMode != null && Objects.equals(cachedDualSideKey, key) && (now - cachedDualSideTimeMs) < DUAL_SIDE_TTL_MS) {
+            return cachedDualSideMode;
+        }
+        try {
+            String baseUrl = resolveBaseUrl(acc);
+            long timestamp = System.currentTimeMillis();
+            String query = "timestamp=" + timestamp + "&recvWindow=10000";
+            String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
+
+            Request request = new Request.Builder()
+                    .url(baseUrl + "/fapi/v1/positionSide/dual?" + query + "&signature=" + signature)
+                    .addHeader("X-MBX-APIKEY", aesCryptoUtil.decrypt(acc.getApiKey()))
+                    .get()
+                    .build();
+
+            try (Response response = httpClient.newCall(request).execute()) {
+                if (response.isSuccessful() && response.body() != null) {
+                    JsonNode node = objectMapper.readTree(response.body().string());
+                    boolean dual = node.path("dualSidePosition").asBoolean(false);
+                    cachedDualSideMode = dual;
+                    cachedDualSideKey = key;
+                    cachedDualSideTimeMs = now;
+                    return dual;
+                }
+            }
+        } catch (Exception e) {
+            log.debug("币安查询双向持仓模式失败，默认单向持仓: {}", e.getMessage());
+        }
+        return cachedDualSideMode != null && cachedDualSideMode;
+    }
+
+    private BigDecimal resolveTickSize(ExchangeAccount acc, String symbol) {
+        String envPrefix = Integer.valueOf(1).equals(acc.getIsTestnet()) ? "SIM" : "LIVE";
+        String upperSym = symbol.toUpperCase();
+        String cacheKey = envPrefix + ":" + upperSym;
+        long now = System.currentTimeMillis();
+        TickSizeEntry cached = tickSizeCache.get(cacheKey);
+        if (cached != null && (now - cached.fetchedAtMs()) < TICK_SIZE_TTL_MS) {
+            return cached.tickSize();
+        }
+        try {
+            String baseUrl = resolveBaseUrl(acc);
+            Request request = new Request.Builder()
+                    .url(baseUrl + "/fapi/v1/exchangeInfo")
+                    .get()
+                    .build();
+            try (Response response = httpClient.newCall(request).execute()) {
+                if (response.isSuccessful() && response.body() != null) {
+                    JsonNode root = objectMapper.readTree(response.body().string());
+                    JsonNode symbols = root.path("symbols");
+                    if (symbols.isArray()) {
+                        for (JsonNode item : symbols) {
+                            String itemSym = item.path("symbol").asText("");
+                            if (itemSym.isEmpty()) {
+                                continue;
+                            }
+                            JsonNode filters = item.path("filters");
+                            if (filters.isArray()) {
+                                for (JsonNode filter : filters) {
+                                    if ("PRICE_FILTER".equalsIgnoreCase(filter.path("filterType").asText(""))) {
+                                        BigDecimal ts = parseDecimal(filter.path("tickSize").asText("0"));
+                                        if (ts.compareTo(BigDecimal.ZERO) > 0) {
+                                            tickSizeCache.put(envPrefix + ":" + itemSym.toUpperCase(), new TickSizeEntry(ts, now));
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        TickSizeEntry refreshed = tickSizeCache.get(cacheKey);
+                        if (refreshed != null) {
+                            return refreshed.tickSize();
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("币安获取 exchangeInfo tickSize 失败 {}: {}", upperSym, e.getMessage());
+        }
+        return cached != null ? cached.tickSize() : null;
     }
 
     @Override

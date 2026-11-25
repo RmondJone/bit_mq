@@ -31,6 +31,13 @@ public interface ExchangeGateway {
 
     boolean cancelOrder(String symbol, String orderId);
 
+    /**
+     * 平仓后清理交易所遗留的止损条件单（默认空实现，按各交易所特性覆写）
+     */
+    default boolean cancelStopLossOrders(String symbol) {
+        return true;
+    }
+
     boolean setLeverage(String symbol, int leverage);
 
     boolean setMarginMode(String symbol, String marginMode);

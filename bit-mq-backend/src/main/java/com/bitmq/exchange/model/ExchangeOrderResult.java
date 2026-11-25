@@ -51,6 +51,15 @@ public class ExchangeOrderResult {
     @Schema(description = "是否成功")
     private boolean success;
 
+    @Schema(description = "实际同步至交易所的止损触发价格")
+    private BigDecimal stopLossPrice;
+
+    @Schema(description = "交易所止损条件单ID")
+    private String stopLossOrderId;
+
+    @Schema(description = "止损单是否已成功同步至交易所")
+    private boolean stopLossSynced;
+
     @Schema(description = "错误消息")
     private String errorMessage;
 }

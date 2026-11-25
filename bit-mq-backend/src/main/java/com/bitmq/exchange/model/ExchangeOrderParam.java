@@ -45,6 +45,12 @@ public class ExchangeOrderParam {
     @Schema(description = "触发价格 (止损单使用)")
     private BigDecimal triggerPrice;
 
+    @Schema(description = "开仓同步止损触发价格")
+    private BigDecimal stopLossPrice;
+
+    @Schema(description = "开仓硬止损比例 (如 0.10 代表 10%)")
+    private BigDecimal stopLossPct;
+
     @Schema(description = "自定义客户端订单ID")
     private String clientOrderId;
 

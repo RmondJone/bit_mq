@@ -271,8 +271,12 @@ public class QuantStrategyEngine {
             position.setPeakPnlPct(currentNetRoi);
         }
 
-        // 2. 检查严格硬止损 (基于扣费后的净收益率: -10% 净值立即平仓)
-        if (hardStopLossRule.shouldStopLoss(position, currentNetRoi)) {
+        // 2. 检查硬止损：若开仓已同步止损至交易所，常规-10%由交易所直接触发，代码仅做极端兜底；若未同步，则回退代码-10%硬止损
+        BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
+        boolean triggerCodeStopLoss = Integer.valueOf(1).equals(position.getExchangeSlSynced())
+                ? hardStopLossRule.shouldFallbackStopLoss(position, currentNetRoi, hardStopLossPct)
+                : hardStopLossRule.shouldStopLoss(position, currentNetRoi);
+        if (triggerCodeStopLoss) {
             closePosition(position, "STOP_LOSS_10PCT");
             coinScanner.putCooldown(symbol, 15 * 60 * 1000L); // 冷却15分钟
             currentState.set(StrategyState.SCANNING);
@@ -453,6 +457,8 @@ public class QuantStrategyEngine {
 
         String side = "BUY_LONG".equalsIgnoreCase(decision.getDecision()) ? "BUY" : "SELL";
         String posSide = "BUY".equals(side) ? "LONG" : "SHORT";
+        BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
+        BigDecimal estStopLossPrice = hardStopLossRule.calculateStopLossPrice(posSide, price, leverage, hardStopLossPct);
 
         ExchangeOrderParam param = ExchangeOrderParam.builder()
                 .symbol(symbol)
@@ -463,6 +469,9 @@ public class QuantStrategyEngine {
                 .quantity(quantity)
                 .leverage(leverage)
                 .marginMode(config.getMarginMode())
+                .price(price)
+                .stopLossPrice(estStopLossPrice)
+                .stopLossPct(hardStopLossPct)
                 .clientOrderId("OPEN_" + System.currentTimeMillis())
                 .triggerReason("AI_DECISION_" + decision.getConfidence())
                 .build();
@@ -556,6 +565,15 @@ public class QuantStrategyEngine {
             newPos.setRetraceCount(0);
             newPos.setStatus("OPEN");
 
+            boolean slSynced = result.isStopLossSynced();
+            BigDecimal syncedSlPrice = resolvePositive(
+                    result.getStopLossPrice(),
+                    slSynced ? estStopLossPrice : null
+            );
+            newPos.setStopLossPrice(syncedSlPrice);
+            newPos.setStopLossOrderId(result.getStopLossOrderId());
+            newPos.setExchangeSlSynced(slSynced ? 1 : 0);
+
             // 记录大模型开仓决策原因与依据
             newPos.setOpenReason(decision.getReasoning());
             String providerLabel = decision.getPrimaryProvider() != null ? decision.getPrimaryProvider() : config.getLlmProvider();
@@ -597,8 +615,9 @@ public class QuantStrategyEngine {
             tradeOrderMapper.insert(orderRecord);
 
             currentState.set(StrategyState.MONITORING_NORMAL);
-            log.info("【开仓成功】交易对: {}, 方向: {}, 开仓均价: {}, 数量: {}, 保证金: {} USDT, 杠杆: {}x, 开仓手续费: {} USDT",
-                    symbol, posSide, newPos.getEntryPrice(), actualQty, actualMargin, actualLeverage, openFee);
+            log.info("【开仓成功】交易对: {}, 方向: {}, 开仓均价: {}, 数量: {}, 保证金: {} USDT, 杠杆: {}x, 开仓手续费: {} USDT, 交易所止损同步: {}, 止损触发价: {}",
+                    symbol, posSide, newPos.getEntryPrice(), actualQty, actualMargin, actualLeverage, openFee,
+                    slSynced ? "已同步" : "未同步(代码兜底)", syncedSlPrice);
         } else {
             String errMsg = (result != null && result.getErrorMessage() != null && !result.getErrorMessage().isBlank())
                     ? result.getErrorMessage()
@@ -651,6 +670,11 @@ public class QuantStrategyEngine {
             return;
         }
         livePositionSyncService.invalidateCache(exchangeType);
+        try {
+            gateway.cancelStopLossOrders(position.getSymbol());
+        } catch (Exception e) {
+            log.warn("【平仓清理】清理 {} 交易所止损条件单异常: {}", position.getSymbol(), e.getMessage());
+        }
 
         position.setStatus("CLOSED");
         position.setCloseTime(LocalDateTime.now());

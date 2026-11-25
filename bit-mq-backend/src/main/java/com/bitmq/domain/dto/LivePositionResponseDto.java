@@ -58,6 +58,15 @@ public class LivePositionResponseDto {
     @Schema(description = "强平预估价格")
     private BigDecimal liquidationPrice;
 
+    @Schema(description = "交易所同步止损触发价格")
+    private BigDecimal stopLossPrice;
+
+    @Schema(description = "交易所止损条件单ID")
+    private String stopLossOrderId;
+
+    @Schema(description = "是否已同步止损至交易所")
+    private Boolean exchangeSlSynced;
+
     @Schema(description = "未实现盈亏 USDT")
     private BigDecimal unrealizedPnl;
 

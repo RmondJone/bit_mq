@@ -6,9 +6,11 @@ import com.bitmq.domain.entity.ExchangeAccount;
 import com.bitmq.exchange.model.ExchangeOrderParam;
 import com.bitmq.exchange.model.ExchangeOrderResult;
 import com.bitmq.exchange.model.ExchangePositionInfo;
+import com.bitmq.exchange.util.ExchangePriceUtils;
 import com.bitmq.mapper.ExchangeAccountMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -52,7 +54,7 @@ public class OkxFuturesGateway implements ExchangeGateway {
 
     String restBaseUrl = REST_BASE_URL;
 
-    private record InstrumentMeta(BigDecimal ctVal, BigDecimal lotSz, BigDecimal minSz) {
+    private record InstrumentMeta(BigDecimal ctVal, BigDecimal lotSz, BigDecimal minSz, BigDecimal tickSz) {
     }
 
     private record SupportedInstrumentsEntry(Set<String> instIds, long fetchedAtMs) {
@@ -301,6 +303,30 @@ public class OkxFuturesGateway implements ExchangeGateway {
                 payload.put("clOrdId", sanitizeOkxClOrdId(param.getClientOrderId()));
             }
 
+            BigDecimal alignedSlPrice = null;
+            if ("OPEN".equalsIgnoreCase(param.getAction())
+                    && param.getStopLossPrice() != null
+                    && param.getStopLossPrice().compareTo(BigDecimal.ZERO) > 0) {
+                InstrumentMeta meta = resolveInstrumentMeta(instId, isSimulated);
+                BigDecimal tickSz = meta != null ? meta.tickSz() : null;
+                String slPosSide = !isEmpty(param.getPositionSide())
+                        ? param.getPositionSide()
+                        : ("BUY".equalsIgnoreCase(param.getSide()) ? "LONG" : "SHORT");
+                alignedSlPrice = ExchangePriceUtils.alignStopLossPrice(param.getStopLossPrice(), tickSz, slPosSide);
+                if (alignedSlPrice != null && alignedSlPrice.compareTo(BigDecimal.ZERO) > 0) {
+                    ObjectNode slAlgo = objectMapper.createObjectNode();
+                    slAlgo.put("slTriggerPx", alignedSlPrice.toPlainString());
+                    slAlgo.put("slOrdPx", "-1");
+                    slAlgo.put("slTriggerPxType", "mark");
+                    if (!isEmpty(param.getClientOrderId())) {
+                        slAlgo.put("attachAlgoClOrdId", sanitizeOkxClOrdId("SL" + param.getClientOrderId()));
+                    }
+                    ArrayNode attachAlgoOrds = objectMapper.createArrayNode();
+                    attachAlgoOrds.add(slAlgo);
+                    payload.set("attachAlgoOrds", attachAlgoOrds);
+                }
+            }
+
             String jsonBody = objectMapper.writeValueAsString(payload);
             Request request = buildSignedRequest(acc, "POST", path, jsonBody);
 
@@ -323,6 +349,11 @@ public class OkxFuturesGateway implements ExchangeGateway {
                     String ordId = dataItem.path("ordId").asText();
                     String clOrdId = dataItem.path("clOrdId").asText();
                     OrderExecutionDetail detail = fetchOrderExecution(acc, instId, ordId, contractSz, isSimulated);
+                    boolean slSynced = alignedSlPrice != null && alignedSlPrice.compareTo(BigDecimal.ZERO) > 0;
+                    if (slSynced) {
+                        log.info("【OKX 实盘】开仓已附带止损设置: instId={}, slTriggerPx={}, attachAlgoId={}",
+                                instId, alignedSlPrice.toPlainString(), detail.attachAlgoId());
+                    }
                     return ExchangeOrderResult.builder()
                             .orderId(ordId)
                             .clientOrderId(clOrdId)
@@ -332,6 +363,9 @@ public class OkxFuturesGateway implements ExchangeGateway {
                             .cumQuote(detail.cumQuote())
                             .fee(detail.fee())
                             .realizedPnl(detail.realizedPnl())
+                            .stopLossPrice(slSynced ? alignedSlPrice : null)
+                            .stopLossOrderId(detail.attachAlgoId())
+                            .stopLossSynced(slSynced)
                             .status("FILLED")
                             .success(true)
                             .build();
@@ -518,9 +552,10 @@ public class OkxFuturesGateway implements ExchangeGateway {
                                 BigDecimal ctVal = parseDecimal(item.path("ctVal").asText("1"));
                                 BigDecimal lotSz = parseDecimal(item.path("lotSz").asText("1"));
                                 BigDecimal minSz = parseDecimal(item.path("minSz").asText("1"));
+                                BigDecimal tickSz = parseDecimal(item.path("tickSz").asText("0"));
                                 if (ctVal.compareTo(BigDecimal.ZERO) > 0 && lotSz.compareTo(BigDecimal.ZERO) > 0) {
                                     instrumentCache.put(envKey + ":" + instId,
-                                            new InstrumentMeta(ctVal, lotSz, minSz.compareTo(BigDecimal.ZERO) > 0 ? minSz : lotSz));
+                                            new InstrumentMeta(ctVal, lotSz, minSz.compareTo(BigDecimal.ZERO) > 0 ? minSz : lotSz, tickSz));
                                 }
                             }
                         }
@@ -558,8 +593,9 @@ public class OkxFuturesGateway implements ExchangeGateway {
                         BigDecimal ctVal = parseDecimal(item.path("ctVal").asText("1"));
                         BigDecimal lotSz = parseDecimal(item.path("lotSz").asText("1"));
                         BigDecimal minSz = parseDecimal(item.path("minSz").asText("1"));
+                        BigDecimal tickSz = parseDecimal(item.path("tickSz").asText("0"));
                         if (ctVal.compareTo(BigDecimal.ZERO) > 0 && lotSz.compareTo(BigDecimal.ZERO) > 0) {
-                            InstrumentMeta meta = new InstrumentMeta(ctVal, lotSz, minSz.compareTo(BigDecimal.ZERO) > 0 ? minSz : lotSz);
+                            InstrumentMeta meta = new InstrumentMeta(ctVal, lotSz, minSz.compareTo(BigDecimal.ZERO) > 0 ? minSz : lotSz, tickSz);
                             instrumentCache.put(cacheKey, meta);
                             return meta;
                         }
@@ -609,7 +645,8 @@ public class OkxFuturesGateway implements ExchangeGateway {
             BigDecimal executedQty,
             BigDecimal cumQuote,
             BigDecimal fee,
-            BigDecimal realizedPnl
+            BigDecimal realizedPnl,
+            String attachAlgoId
     ) {
     }
 
@@ -623,7 +660,7 @@ public class OkxFuturesGateway implements ExchangeGateway {
         InstrumentMeta meta = resolveInstrumentMeta(instId, isSimulated);
         BigDecimal fallbackQty = contractsToCoinQty(meta, fallbackContracts);
         if (isEmpty(ordId)) {
-            return new OrderExecutionDetail(null, fallbackQty, null, null, null);
+            return new OrderExecutionDetail(null, fallbackQty, null, null, null, null);
         }
         String queryPath = "/api/v5/trade/order?instId=" + instId + "&ordId=" + ordId;
         for (int attempt = 0; attempt < 3; attempt++) {
@@ -654,7 +691,18 @@ public class OkxFuturesGateway implements ExchangeGateway {
                             BigDecimal validFee = rawFee.compareTo(BigDecimal.ZERO) != 0 ? rawFee.abs() : null;
                             String pnlStr = item.path("pnl").asText("");
                             BigDecimal realizedPnl = !pnlStr.isEmpty() ? parseDecimal(pnlStr) : null;
-                            return new OrderExecutionDetail(validAvgPx, executedQty, cumQuote, validFee, realizedPnl);
+                            String attachAlgoId = null;
+                            JsonNode attachArr = item.path("attachAlgoOrds");
+                            if (attachArr.isArray() && !attachArr.isEmpty()) {
+                                String rawAttachId = attachArr.get(0).path("attachAlgoId").asText("");
+                                if (rawAttachId.isEmpty()) {
+                                    rawAttachId = attachArr.get(0).path("algoId").asText("");
+                                }
+                                if (!rawAttachId.isEmpty()) {
+                                    attachAlgoId = rawAttachId;
+                                }
+                            }
+                            return new OrderExecutionDetail(validAvgPx, executedQty, cumQuote, validFee, realizedPnl, attachAlgoId);
                         }
                     }
                 }
@@ -667,7 +715,7 @@ public class OkxFuturesGateway implements ExchangeGateway {
             }
             break;
         }
-        return new OrderExecutionDetail(null, fallbackQty, null, null, null);
+        return new OrderExecutionDetail(null, fallbackQty, null, null, null, null);
     }
 
     private BigDecimal contractsToCoinQty(InstrumentMeta meta, BigDecimal contracts) {
