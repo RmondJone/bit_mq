@@ -115,7 +115,8 @@ services:
     ports:
       - "${WEB_PORT:-3300}:3300"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     networks:
       - bitmq-network
 
