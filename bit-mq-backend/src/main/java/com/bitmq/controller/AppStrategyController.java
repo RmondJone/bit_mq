@@ -5,11 +5,13 @@ import com.bitmq.common.exception.BusinessException;
 import com.bitmq.common.response.Result;
 import com.bitmq.domain.dto.StrategyStatusResponseDto;
 import com.bitmq.domain.dto.StrategyUpdateParamDto;
+import com.bitmq.domain.entity.ExchangeAccount;
 import com.bitmq.domain.entity.StrategyConfig;
 import com.bitmq.domain.entity.TradeOrder;
 import com.bitmq.domain.entity.TradingPosition;
 import com.bitmq.exchange.factory.ExchangeGatewayFactory;
 import com.bitmq.exchange.gateway.ExchangeGateway;
+import com.bitmq.mapper.ExchangeAccountMapper;
 import com.bitmq.mapper.StrategyConfigMapper;
 import com.bitmq.mapper.TradeOrderMapper;
 import com.bitmq.mapper.TradingPositionMapper;
@@ -41,6 +43,7 @@ public class AppStrategyController {
 
     private final QuantStrategyEngine strategyEngine;
     private final StrategyConfigMapper strategyConfigMapper;
+    private final ExchangeAccountMapper exchangeAccountMapper;
     private final TradingPositionMapper tradingPositionMapper;
     private final TradeOrderMapper tradeOrderMapper;
     private final ExchangeGatewayFactory gatewayFactory;
@@ -126,6 +129,29 @@ public class AppStrategyController {
         if (param.getLlmProvider() != null && !param.getLlmProvider().trim().isEmpty()) {
             config.setLlmProvider(param.getLlmProvider().trim());
         }
+        if (param.getActiveExchange() != null && !param.getActiveExchange().trim().isEmpty()) {
+            String targetExchange = param.getActiveExchange().trim().toUpperCase();
+            if (!"BINANCE".equals(targetExchange) && !"OKX".equals(targetExchange) && !"BYBIT".equals(targetExchange)) {
+                throw new BusinessException("不支持的交易所类型: " + targetExchange);
+            }
+            ExchangeAccount targetAcc = exchangeAccountMapper.selectOne(
+                    new LambdaQueryWrapper<ExchangeAccount>().eq(ExchangeAccount::getExchangeType, targetExchange)
+            );
+            if (targetAcc == null || targetAcc.getApiKey() == null || targetAcc.getApiKey().trim().isEmpty()) {
+                throw new BusinessException("请先在系统设置中配置并保存 " + targetExchange + " 的 API 凭证后再启用接入");
+            }
+            config.setActiveExchange(targetExchange);
+            List<ExchangeAccount> liveAccounts = exchangeAccountMapper.selectList(
+                    new LambdaQueryWrapper<ExchangeAccount>().ne(ExchangeAccount::getExchangeType, "PAPER")
+            );
+            for (ExchangeAccount acc : liveAccounts) {
+                String nextStatus = targetExchange.equalsIgnoreCase(acc.getExchangeType()) ? "ACTIVE" : "INACTIVE";
+                if (!nextStatus.equalsIgnoreCase(acc.getStatus())) {
+                    acc.setStatus(nextStatus);
+                    exchangeAccountMapper.updateById(acc);
+                }
+            }
+        }
         strategyConfigMapper.updateById(config);
         return Result.success();
     }
@@ -161,6 +187,7 @@ public class AppStrategyController {
                 .leverage(config.getLeverage())
                 .isPaperMode(config.getIsPaperMode())
                 .llmProvider(config.getLlmProvider())
+                .activeExchange(gatewayFactory.getActiveLiveExchangeType())
                 .totalBalance(totalBalance != null ? totalBalance : BigDecimal.ZERO)
                 .availableBalance(availableBalance != null ? availableBalance : BigDecimal.ZERO)
                 .todayPnl(pnlStats.getTodayPnl())

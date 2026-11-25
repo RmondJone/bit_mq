@@ -7,6 +7,7 @@ export interface StrategyStatusResponse {
   leverage: number;
   isPaperMode: number;
   llmProvider: string;
+  activeExchange?: string;
   totalBalance: number;
   availableBalance: number;
   todayPnl: number;

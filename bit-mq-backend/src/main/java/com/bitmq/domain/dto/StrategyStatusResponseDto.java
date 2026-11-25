@@ -39,6 +39,9 @@ public class StrategyStatusResponseDto {
     @Schema(description = "当前选用的大模型量化大脑: DEEPSEEK, OPENAI, CLAUDE, GEMINI")
     private String llmProvider;
 
+    @Schema(description = "当前激活接入的实盘交易所: BINANCE, OKX, BYBIT")
+    private String activeExchange;
+
     @Schema(description = "账户总权益 USDT")
     private BigDecimal totalBalance;
 

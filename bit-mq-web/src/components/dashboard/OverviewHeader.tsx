@@ -167,7 +167,7 @@ export function OverviewHeader({ status, isConnected, onUpdateStatus, onOpenSett
             title="切换为交易所实盘"
           >
             <span className={`w-1.5 h-1.5 rounded-full ${!isPaper ? 'bg-blue-400 animate-pulse' : 'bg-gray-500'}`} />
-            交易所实盘
+            {status?.activeExchange ? `交易所实盘 · ${status.activeExchange}` : '交易所实盘'}
           </button>
         </div>
 

@@ -149,6 +149,7 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
                     .leverage(config.getLeverage())
                     .isPaperMode(config.getIsPaperMode())
                     .llmProvider(config.getLlmProvider())
+                    .activeExchange(gatewayFactory.getActiveLiveExchangeType())
                     .totalBalance(totalBalance != null ? totalBalance : BigDecimal.ZERO)
                     .availableBalance(availableBalance != null ? availableBalance : BigDecimal.ZERO)
                     .todayPnl(pnlStats.getTodayPnl())

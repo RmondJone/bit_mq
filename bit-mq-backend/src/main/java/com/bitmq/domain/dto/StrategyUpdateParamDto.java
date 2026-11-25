@@ -34,4 +34,7 @@ public class StrategyUpdateParamDto {
 
     @Schema(description = "大模型提供商: DEEPSEEK, OPENAI, CLAUDE, GEMINI", example = "DEEPSEEK")
     private String llmProvider;
+
+    @Schema(description = "当前激活接入的实盘交易所: BINANCE, OKX, BYBIT", example = "BINANCE")
+    private String activeExchange;
 }

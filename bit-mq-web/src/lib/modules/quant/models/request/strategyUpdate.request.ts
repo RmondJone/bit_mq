@@ -5,4 +5,5 @@ export interface StrategyUpdateRequest {
   maxActivePositions?: number;
   minMarginAmount?: number;
   llmProvider?: string;
+  activeExchange?: string;
 }

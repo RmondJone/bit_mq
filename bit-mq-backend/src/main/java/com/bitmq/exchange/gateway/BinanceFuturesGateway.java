@@ -53,7 +53,7 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             return BigDecimal.ZERO;
         }
         try {
-            String baseUrl = acc.getIsTestnet() == 1 ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
             long timestamp = System.currentTimeMillis();
             String query = "timestamp=" + timestamp;
             String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
@@ -90,7 +90,7 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             return BigDecimal.ZERO;
         }
         try {
-            String baseUrl = acc.getIsTestnet() == 1 ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
             long timestamp = System.currentTimeMillis();
             String query = "timestamp=" + timestamp;
             String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
@@ -132,7 +132,7 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             return result;
         }
         try {
-            String baseUrl = acc.getIsTestnet() == 1 ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
             long timestamp = System.currentTimeMillis();
             String query = "timestamp=" + timestamp;
             String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
@@ -180,7 +180,7 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             return ExchangeOrderResult.builder().success(false).errorMessage("币安账户凭证未配置").build();
         }
         try {
-            String baseUrl = acc.getIsTestnet() == 1 ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
             long timestamp = System.currentTimeMillis();
             String side = param.getSide().toUpperCase();
             String type = param.getOrderType().toUpperCase();
@@ -246,7 +246,7 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             return false;
         }
         try {
-            String baseUrl = acc.getIsTestnet() == 1 ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
             long timestamp = System.currentTimeMillis();
             String query = "symbol=" + symbol + "&leverage=" + leverage + "&timestamp=" + timestamp;
             String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
@@ -280,7 +280,7 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             return false;
         }
         try {
-            String baseUrl = acc.getIsTestnet() == 1 ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
             long timestamp = System.currentTimeMillis();
             String type = "ISOLATED".equalsIgnoreCase(marginMode) ? "ISOLATED" : "CROSSED";
             String query = "symbol=" + symbol + "&marginType=" + type + "&timestamp=" + timestamp;

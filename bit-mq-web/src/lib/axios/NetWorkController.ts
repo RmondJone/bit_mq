@@ -7,6 +7,7 @@ import { SaveExchangeAccountRequest } from '../modules/quant/models/request/save
 import { SaveSystemConfigRequest } from '../modules/quant/models/request/saveSystemConfig.request';
 import { ResetPaperRequest } from '../modules/quant/models/request/resetPaper.request';
 import { CheckLlmRequest } from '../modules/quant/models/request/checkLlm.request';
+import { CheckExchangeRequest, SelectExchangeRequest } from '../modules/quant/models/request/checkExchange.request';
 import { LlmDecisionPageRequest } from '../modules/quant/models/request/llmDecisionPage.request';
 
 import { StrategyStatusResponse } from '../modules/quant/models/response/strategyStatus.response';
@@ -17,6 +18,7 @@ import { SystemConfigListResponse } from '../modules/quant/models/response/syste
 import { LlmDecisionResponse, LlmDecisionLogListResponse } from '../modules/quant/models/response/llmDecision.response';
 import { LlmDecisionPageResponse } from '../modules/quant/models/response/llmDecisionPage.response';
 import { CheckLlmResponse, CodePlanQuotaInfo } from '../modules/quant/models/response/checkLlm.response';
+import { CheckExchangeResponse, ExchangeAccountInfo } from '../modules/quant/models/response/checkExchange.response';
 import { MarketSymbolResponse } from '../modules/quant/models/response/marketSymbol.response';
 
 export class NetWorkController {
@@ -76,6 +78,21 @@ export class NetWorkController {
   /// 注释：保存交易所凭证配置
   static async saveExchangeConfig(request: SaveExchangeAccountRequest): Promise<ApiResponse<void>> {
     return post<void>('/api/exchange/saveConfig', request);
+  }
+
+  /// 注释：切换当前唯一激活接入的实盘交易所
+  static async selectActiveExchange(request: SelectExchangeRequest): Promise<ApiResponse<void>> {
+    return post<void>('/api/exchange/select', request);
+  }
+
+  /// 注释：测试交易所 API 连通性并拉取账户余额与用户信息
+  static async checkExchangeConfig(request: CheckExchangeRequest): Promise<ApiResponse<CheckExchangeResponse>> {
+    return post<CheckExchangeResponse>('/api/exchange/check', request);
+  }
+
+  /// 注释：实时查询交易所账户余额与用户信息
+  static async checkExchangeAccountInfo(request: CheckExchangeRequest): Promise<ApiResponse<ExchangeAccountInfo>> {
+    return post<ExchangeAccountInfo>('/api/exchange/account-info', request);
   }
 
   /// 注释：重置模拟仓资金

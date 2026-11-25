@@ -57,6 +57,9 @@ public class StrategyConfig implements Serializable {
     @Schema(description = "大模型提供商: DEEPSEEK, OPENAI, CLAUDE, GEMINI")
     private String llmProvider;
 
+    @Schema(description = "当前激活接入的实盘交易所: BINANCE, OKX, BYBIT")
+    private String activeExchange;
+
     @Schema(description = "是否模拟模式: 1-模拟, 0-实盘")
     private Integer isPaperMode;
 

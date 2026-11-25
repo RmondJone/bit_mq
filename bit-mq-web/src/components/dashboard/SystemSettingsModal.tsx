@@ -5,7 +5,6 @@ import {
   X,
   Key,
   Cpu,
-  RotateCcw,
   Save,
   ShieldCheck,
   Check,
@@ -21,6 +20,7 @@ import {
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 import type { CheckLlmResponse, CodePlanQuotaInfo } from '@/lib/modules/quant/models/response/checkLlm.response';
 import { useModal } from '@/components/common/ModalContext';
+import { ExchangeSettingsTab } from './ExchangeSettingsTab';
 
 interface Props {
   isOpen: boolean;
@@ -102,11 +102,6 @@ const LLM_PROVIDERS: ProviderMeta[] = [
 export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
   const modal = useModal();
   const [activeTab, setActiveTab] = useState<'EXCHANGE' | 'LLM'>('EXCHANGE');
-  const [exchangeType, setExchangeType] = useState('BINANCE');
-  const [apiKey, setApiKey] = useState('');
-  const [secretKey, setSecretKey] = useState('');
-  const [passphrase, setPassphrase] = useState('');
-  const [isTestnet, setIsTestnet] = useState(0);
 
   // 策略当前启用的 LLM 列表 (最多2个，用于交叉验证)
   const [selectedStrategyProviders, setSelectedStrategyProviders] = useState<string[]>(['DEEPSEEK']);
@@ -192,52 +187,6 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
     setLlmFormKey(existing?.key || '');
     setLlmFormModel(existing?.model || meta?.defaultModel || '');
     setLlmFormBaseUrl(existing?.baseUrl || meta?.defaultBaseUrl || '');
-  }
-
-  // 注释：保存交易所凭证配置
-  // 时间：2026/11/23
-  // 作者：郭翰林
-  async function handleSaveExchange() {
-    setSaving(true);
-    try {
-      await NetWorkController.saveExchangeConfig({
-        exchangeType,
-        apiKey,
-        secretKey,
-        passphrase: exchangeType === 'OKX' ? passphrase : '',
-        isTestnet,
-      });
-      await modal.success(`${exchangeType} 凭证配置已加密保存并热生效！`, '保存成功');
-      setApiKey('');
-      setSecretKey('');
-      setPassphrase('');
-      onRefresh();
-    } catch (e: any) {
-      await modal.error('保存失败: ' + (e?.message || '未知错误'), '保存异常');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  // 注释：重置模拟仓
-  // 时间：2026/11/23
-  // 作者：郭翰林
-  async function handleResetPaper() {
-    const confirmed = await modal.confirm({
-      title: '重置模拟仓确认',
-      content: '确定要重置模拟仓资金为 10,000 USDT 吗？这将恢复初始本金并重新初始化状态。',
-      type: 'warning',
-      confirmText: '确认重置',
-      cancelText: '取消',
-    });
-    if (!confirmed) return;
-    try {
-      await NetWorkController.resetPaperTrading({ amount: 10000.0 });
-      await modal.success('模拟仓资金已成功重置为 10,000 USDT！', '重置成功');
-      onRefresh();
-    } catch (e: any) {
-      await modal.error('重置失败: ' + (e?.message || '未知错误'), '重置异常');
-    }
   }
 
   // 注释：保存单个大模型配置 (Key, Model, BaseUrl)
@@ -418,93 +367,6 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
     } finally {
       setSaving(false);
     }
-  }
-
-  // 注释：渲染交易所配置表单
-  function renderExchangeTab() {
-    return (
-      <div className="space-y-4 text-xs font-mono">
-        <div>
-          <label className="block text-gray-300 mb-1 font-sans">选择交易所</label>
-          <div className="flex gap-2">
-            {['BINANCE', 'OKX', 'BYBIT'].map((type) => (
-              <button
-                key={type}
-                onClick={() => setExchangeType(type)}
-                className={`flex-1 py-2 rounded border font-bold transition-all ${exchangeType === type ? 'bg-yellow-500/20 border-yellow-500 text-yellow-400' : 'bg-gray-800 border-gray-700 text-gray-400'}`}
-              >
-                {type}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div>
-          <label className="block text-gray-300 mb-1 font-sans">API Key</label>
-          <input
-            type="password"
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            placeholder="填入交易所只读+期货交易权限的 API Key"
-            className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-white placeholder-gray-500 focus:outline-none focus:border-yellow-500"
-          />
-        </div>
-
-        <div>
-          <label className="block text-gray-300 mb-1 font-sans">Secret Key</label>
-          <input
-            type="password"
-            value={secretKey}
-            onChange={(e) => setSecretKey(e.target.value)}
-            placeholder="填入对应 Secret Key (AES-256 加密落库)"
-            className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-white placeholder-gray-500 focus:outline-none focus:border-yellow-500"
-          />
-        </div>
-
-        {exchangeType === 'OKX' && (
-          <div>
-            <label className="block text-gray-300 mb-1 font-sans">Passphrase (欧易专属口令密码)</label>
-            <input
-              type="password"
-              value={passphrase}
-              onChange={(e) => setPassphrase(e.target.value)}
-              placeholder="创建 OKX API 时设置的 Passphrase"
-              className="w-full bg-gray-900 border border-gray-700 rounded p-2 text-white placeholder-gray-500 focus:outline-none focus:border-yellow-500"
-            />
-          </div>
-        )}
-
-        <div className="flex items-center gap-2 pt-1 font-sans">
-          <input
-            type="checkbox"
-            id="testnetCheck"
-            checked={isTestnet === 1}
-            onChange={(e) => setIsTestnet(e.target.checked ? 1 : 0)}
-            className="rounded"
-          />
-          <label htmlFor="testnetCheck" className="text-gray-300 text-xs">使用该交易所官方 Testnet 测试网环境</label>
-        </div>
-
-        <div className="flex items-center justify-between pt-4 border-t border-gray-800">
-          <button
-            onClick={handleResetPaper}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs rounded border border-gray-700 font-sans"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            重置模拟仓资金 (10,000 USDT)
-          </button>
-
-          <button
-            onClick={handleSaveExchange}
-            disabled={saving}
-            className="flex items-center gap-1.5 px-4 py-1.5 bg-yellow-500 hover:bg-yellow-400 text-black text-xs font-bold rounded font-sans shadow"
-          >
-            <Save className="w-3.5 h-3.5" />
-            保存 {exchangeType} 凭证并热生效
-          </button>
-        </div>
-      </div>
-    );
   }
 
   // 注释：渲染策略决策模型选用卡片 (最多选2个交叉验证)
@@ -979,7 +841,11 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
         </div>
 
         <div className="p-6 overflow-y-auto flex-1">
-          {activeTab === 'EXCHANGE' ? renderExchangeTab() : renderLlmTab()}
+          {activeTab === 'EXCHANGE' ? (
+            <ExchangeSettingsTab isOpen={isOpen} onRefresh={onRefresh} />
+          ) : (
+            renderLlmTab()
+          )}
         </div>
       </div>
     </div>

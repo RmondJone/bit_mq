@@ -51,7 +51,7 @@ public class BybitFuturesGateway implements ExchangeGateway {
             return BigDecimal.ZERO;
         }
         try {
-            String baseUrl = acc.getIsTestnet() == 1 ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
             long timestamp = System.currentTimeMillis();
             String path = "/v5/account/wallet-balance?accountType=UNIFIED&coin=USDT";
             String query = "accountType=UNIFIED&coin=USDT";
@@ -96,7 +96,7 @@ public class BybitFuturesGateway implements ExchangeGateway {
             return BigDecimal.ZERO;
         }
         try {
-            String baseUrl = acc.getIsTestnet() == 1 ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
             long timestamp = System.currentTimeMillis();
             String path = "/v5/account/wallet-balance?accountType=UNIFIED&coin=USDT";
             String query = "accountType=UNIFIED&coin=USDT";
@@ -153,7 +153,7 @@ public class BybitFuturesGateway implements ExchangeGateway {
             return result;
         }
         try {
-            String baseUrl = acc.getIsTestnet() == 1 ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
             long timestamp = System.currentTimeMillis();
             String path = "/v5/position/list?category=linear&settleCoin=USDT";
             String query = "category=linear&settleCoin=USDT";
@@ -208,7 +208,7 @@ public class BybitFuturesGateway implements ExchangeGateway {
             return ExchangeOrderResult.builder().success(false).errorMessage("Bybit 账户凭证未配置").build();
         }
         try {
-            String baseUrl = acc.getIsTestnet() == 1 ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
             long timestamp = System.currentTimeMillis();
             String path = "/v5/order/create";
             String side = "BUY".equalsIgnoreCase(param.getSide()) ? "Buy" : "Sell";

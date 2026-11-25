@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS `t_strategy_config` (
     `retrace_count_limit` INT NOT NULL DEFAULT 2 COMMENT '连续回退容忍次数 (默认 2次)',
     `hard_stop_loss_pct` DECIMAL(6, 4) NOT NULL DEFAULT 0.1000 COMMENT '硬止损阈值 (默认 10%)',
     `llm_provider` VARCHAR(32) NOT NULL DEFAULT 'DEEPSEEK' COMMENT '大模型提供商: DEEPSEEK, OPENAI, CLAUDE, GEMINI',
+    `active_exchange` VARCHAR(32) NULL COMMENT '当前激活接入的实盘交易所: BINANCE, OKX, BYBIT',
     `is_paper_mode` TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否模拟仓运行: 1-是, 0-实盘',
     `circuit_breaker_active` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '黑天鹅熔断状态: 0-正常, 1-熔断防守',
     `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',

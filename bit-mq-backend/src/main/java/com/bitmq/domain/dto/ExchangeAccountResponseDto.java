@@ -27,6 +27,15 @@ public class ExchangeAccountResponseDto {
     @Schema(description = "脱敏后的 API Key (如 abc***xyz)")
     private String maskedApiKey;
 
+    @Schema(description = "是否已配置 Secret Key")
+    private boolean hasSecretKey;
+
+    @Schema(description = "脱敏后的 Secret Key (如 ***xyz)")
+    private String maskedSecretKey;
+
+    @Schema(description = "是否已配置 Passphrase (OKX专用)")
+    private boolean hasPassphrase;
+
     @Schema(description = "是否测试网: 0-否, 1-是")
     private Integer isTestnet;
 
@@ -36,6 +45,12 @@ public class ExchangeAccountResponseDto {
     @Schema(description = "账户权益 USDT")
     private BigDecimal balanceUsdt;
 
+    @Schema(description = "可用余额 USDT")
+    private BigDecimal availableBalanceUsdt;
+
     @Schema(description = "状态: ACTIVE, INACTIVE")
     private String status;
+
+    @Schema(description = "是否为当前唯一激活接入的实盘交易所")
+    private boolean isActive;
 }

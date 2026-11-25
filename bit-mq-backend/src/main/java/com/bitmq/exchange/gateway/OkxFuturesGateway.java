@@ -62,7 +62,7 @@ public class OkxFuturesGateway implements ExchangeGateway {
                     .addHeader("OK-ACCESS-SIGN", sign)
                     .addHeader("OK-ACCESS-TIMESTAMP", timestamp)
                     .addHeader("OK-ACCESS-PASSPHRASE", aesCryptoUtil.decrypt(acc.getPassphrase()))
-                    .addHeader("x-simulated-trading", acc.getIsTestnet() == 1 ? "1" : "0")
+                    .addHeader("x-simulated-trading", Integer.valueOf(1).equals(acc.getIsTestnet()) ? "1" : "0")
                     .get()
                     .build();
 
@@ -100,7 +100,7 @@ public class OkxFuturesGateway implements ExchangeGateway {
                     .addHeader("OK-ACCESS-SIGN", sign)
                     .addHeader("OK-ACCESS-TIMESTAMP", timestamp)
                     .addHeader("OK-ACCESS-PASSPHRASE", aesCryptoUtil.decrypt(acc.getPassphrase()))
-                    .addHeader("x-simulated-trading", acc.getIsTestnet() == 1 ? "1" : "0")
+                    .addHeader("x-simulated-trading", Integer.valueOf(1).equals(acc.getIsTestnet()) ? "1" : "0")
                     .get()
                     .build();
 
@@ -155,7 +155,7 @@ public class OkxFuturesGateway implements ExchangeGateway {
                     .addHeader("OK-ACCESS-SIGN", sign)
                     .addHeader("OK-ACCESS-TIMESTAMP", timestamp)
                     .addHeader("OK-ACCESS-PASSPHRASE", aesCryptoUtil.decrypt(acc.getPassphrase()))
-                    .addHeader("x-simulated-trading", acc.getIsTestnet() == 1 ? "1" : "0")
+                    .addHeader("x-simulated-trading", Integer.valueOf(1).equals(acc.getIsTestnet()) ? "1" : "0")
                     .get()
                     .build();
 
@@ -220,7 +220,7 @@ public class OkxFuturesGateway implements ExchangeGateway {
                     .addHeader("OK-ACCESS-SIGN", sign)
                     .addHeader("OK-ACCESS-TIMESTAMP", timestamp)
                     .addHeader("OK-ACCESS-PASSPHRASE", aesCryptoUtil.decrypt(acc.getPassphrase()))
-                    .addHeader("x-simulated-trading", acc.getIsTestnet() == 1 ? "1" : "0")
+                    .addHeader("x-simulated-trading", Integer.valueOf(1).equals(acc.getIsTestnet()) ? "1" : "0")
                     .post(body)
                     .build();
 

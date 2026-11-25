@@ -390,7 +390,9 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
               : 'bg-blue-900/30 border-blue-600 text-blue-300'
           }`}
         >
-          {isPaper ? '当前: 模拟仓测试' : '当前: 真实交易所实盘'}
+          {isPaper
+            ? '当前: 模拟仓测试'
+            : `当前: 真实交易所实盘${status?.activeExchange ? ` (${status.activeExchange})` : ''}`}
         </button>
       </div>
     );
