@@ -67,6 +67,7 @@ export default function DashboardPage() {
           <LlmBrainTerminal
             strategyStatus={telemetry.status?.strategyStatus}
             currentProvider={telemetry.status?.llmProvider}
+            klineTimeframes={telemetry.status?.klineTimeframes}
             latestDecision={telemetry.latestLlmDecision}
             latestConfidence={telemetry.llmConfidence}
             latestReasoning={telemetry.latestLlmReasoning}

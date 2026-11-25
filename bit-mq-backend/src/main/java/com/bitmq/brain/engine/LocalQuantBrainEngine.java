@@ -2,6 +2,7 @@ package com.bitmq.brain.engine;
 
 import com.bitmq.brain.dto.LlmDecisionDto;
 import com.bitmq.market.model.MarketSnapshot;
+import com.bitmq.market.model.TimeframeSnapshot;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -9,6 +10,8 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Component
@@ -18,7 +21,7 @@ public class LocalQuantBrainEngine {
 
     /**
      * 当外部大模型不可用或降级时，执行本地严密的动态量化技术面推演
-     * 严禁使用硬编码假数据，必须根据传入的具体币种、具体时间线、真实价格及各项指标生成具体的因果推断理由
+     * 若存在多周期快照 (timeframeSnapshots)，优先执行自上而下多周期共振评估
      */
     public LlmDecisionDto evaluate(String providerName, String modelName, String symbol, MarketSnapshot snapshot) {
         String effectiveSymbol = (symbol != null && !symbol.trim().isEmpty())
@@ -43,8 +46,164 @@ public class LocalQuantBrainEngine {
                     .build();
         }
 
+        List<TimeframeSnapshot> tfSnapshots = snapshot.getTimeframeSnapshots();
+        if (tfSnapshots != null && tfSnapshots.size() >= 2) {
+            return evaluateMultiTimeframe(providerName, modelName, effectiveSymbol, timeStr, snapshot, tfSnapshots);
+        }
+
+        return evaluateSingleSnapshot(providerName, modelName, effectiveSymbol, timeStr, snapshot);
+    }
+
+    private LlmDecisionDto evaluateMultiTimeframe(
+            String providerName,
+            String modelName,
+            String effectiveSymbol,
+            String timeStr,
+            MarketSnapshot snapshot,
+            List<TimeframeSnapshot> tfSnapshots
+    ) {
         BigDecimal currentPrice = snapshot.getCurrentPrice() != null ? snapshot.getCurrentPrice() : BigDecimal.ZERO;
-        BigDecimal markPrice = snapshot.getMarkPrice() != null ? snapshot.getMarkPrice() : currentPrice;
+        // tfSnapshots 已按周期从大到小排序：0=大周期(趋势), mid=主结构周期, last=小周期(入场时机)
+        TimeframeSnapshot macroTf = tfSnapshots.get(0);
+        TimeframeSnapshot structureTf = tfSnapshots.size() >= 3 ? tfSnapshots.get(1) : tfSnapshots.get(tfSnapshots.size() - 1);
+        TimeframeSnapshot timingTf = tfSnapshots.get(tfSnapshots.size() - 1);
+
+        TrendState macroTrend = assessTrend(currentPrice, macroTf);
+        TrendState structureTrend = assessTrend(currentPrice, structureTf);
+
+        boolean timingOverbought = timingTf.getRsi14() != null && timingTf.getRsi14().compareTo(new BigDecimal("72.0")) > 0;
+        boolean timingOversold = timingTf.getRsi14() != null && timingTf.getRsi14().compareTo(new BigDecimal("28.0")) < 0;
+
+        String tfChain = tfSnapshots.stream().map(TimeframeSnapshot::getTimeframe).collect(Collectors.joining("->"));
+        String decision;
+        int confidence;
+        int suggestedLeverage;
+        String marketRegime;
+        String reasoning;
+        String riskWarning;
+
+        boolean bullishAligned = macroTrend.bullish && structureTrend.bullish && !macroTrend.bearish && !timingOverbought;
+        boolean bearishAligned = macroTrend.bearish && structureTrend.bearish && !macroTrend.bullish && !timingOversold;
+
+        if (bullishAligned) {
+            decision = "BUY_LONG";
+            confidence = 82;
+            suggestedLeverage = resolveSafeLeverage(structureTf);
+            marketRegime = "TRENDING_UP";
+            reasoning = String.format(
+                    "【%s | 时间: %s | 市场价: %s USDT | 多周期: %s】\n%s多周期共振推演：大周期(%s)均线呈多头支撑(EMA20=%s > EMA50=%s, RSI=%s)；结构周期(%s)MACD红柱放大(Hist=%s, RSI=%s)；入场周期(%s)RSI=%s未超买且量比=%sx，多周期顺势共振确立，执行顺势做多。",
+                    effectiveSymbol, timeStr, currentPrice, tfChain, providerName,
+                    macroTf.getTimeframe(), safeStr(macroTf.getEma20()), safeStr(macroTf.getEma50()), safeStr(macroTf.getRsi14()),
+                    structureTf.getTimeframe(), safeStr(structureTf.getMacdHist()), safeStr(structureTf.getRsi14()),
+                    timingTf.getTimeframe(), safeStr(timingTf.getRsi14()), safeStr(timingTf.getVolumeRatio()));
+            riskWarning = String.format("上方关注 %s 近期阻力 %s USDT，下方防守关注 %s EMA20(%s USDT) 及近期低点 %s USDT，ATR波动=%s%%。",
+                    macroTf.getTimeframe(), safeStr(macroTf.getRecentHigh()),
+                    structureTf.getTimeframe(), safeStr(structureTf.getEma20()), safeStr(structureTf.getRecentLow()),
+                    pctStr(structureTf.getAtrPct()));
+        } else if (bearishAligned) {
+            decision = "SELL_SHORT";
+            confidence = 82;
+            suggestedLeverage = resolveSafeLeverage(structureTf);
+            marketRegime = "TRENDING_DOWN";
+            reasoning = String.format(
+                    "【%s | 时间: %s | 市场价: %s USDT | 多周期: %s】\n%s多周期共振推演：大周期(%s)受均线反压呈空头格局(EMA20=%s < EMA50=%s, RSI=%s)；结构周期(%s)MACD绿柱下行(Hist=%s, RSI=%s)；入场周期(%s)RSI=%s未超卖盲区，空头多周期共振明确，执行顺势做空。",
+                    effectiveSymbol, timeStr, currentPrice, tfChain, providerName,
+                    macroTf.getTimeframe(), safeStr(macroTf.getEma20()), safeStr(macroTf.getEma50()), safeStr(macroTf.getRsi14()),
+                    structureTf.getTimeframe(), safeStr(structureTf.getMacdHist()), safeStr(structureTf.getRsi14()),
+                    timingTf.getTimeframe(), safeStr(timingTf.getRsi14()), safeStr(timingTf.getVolumeRatio()));
+            riskWarning = String.format("下方关注 %s 近期支撑 %s USDT，上方阻力关注 %s EMA20(%s USDT) 及近期高点 %s USDT，ATR波动=%s%%。",
+                    macroTf.getTimeframe(), safeStr(macroTf.getRecentLow()),
+                    structureTf.getTimeframe(), safeStr(structureTf.getEma20()), safeStr(structureTf.getRecentHigh()),
+                    pctStr(structureTf.getAtrPct()));
+        } else {
+            decision = "HOLD";
+            confidence = 65;
+            suggestedLeverage = 3;
+            marketRegime = "CHOPPY";
+            String conflictDesc;
+            if (timingOverbought) {
+                conflictDesc = String.format("入场周期(%s) RSI=%s 已处于超买区间(>72)，拒绝高位追多", timingTf.getTimeframe(), safeStr(timingTf.getRsi14()));
+            } else if (timingOversold) {
+                conflictDesc = String.format("入场周期(%s) RSI=%s 已触及超卖盲区(<28)，拒绝地板追空", timingTf.getTimeframe(), safeStr(timingTf.getRsi14()));
+            } else {
+                conflictDesc = String.format("大周期(%s:%s)与结构周期(%s:%s)未形成顺势共振",
+                        macroTf.getTimeframe(), macroTrend.label, structureTf.getTimeframe(), structureTrend.label);
+            }
+            reasoning = String.format(
+                    "【%s | 时间: %s | 市场价: %s USDT | 多周期: %s】\n%s多周期联合研判：%s。为防范逆大势开仓或震荡摩擦触发硬止损，当前保持 HOLD 观望。",
+                    effectiveSymbol, timeStr, currentPrice, tfChain, providerName, conflictDesc);
+            riskWarning = String.format("当前 %s 震荡区间参考 [%s ~ %s] USDT，等待 %s 与 %s 形成同向放量共振。",
+                    effectiveSymbol, safeStr(structureTf.getRecentLow()), safeStr(structureTf.getRecentHigh()),
+                    macroTf.getTimeframe(), structureTf.getTimeframe());
+        }
+
+        return LlmDecisionDto.builder()
+                .decision(decision)
+                .targetSymbol(effectiveSymbol)
+                .confidence(confidence)
+                .suggestedLeverage(suggestedLeverage)
+                .marketRegime(marketRegime)
+                .reasoning(reasoning)
+                .riskWarning(riskWarning)
+                .primaryProvider(providerName + "(" + modelName + "-MtfQuantEngine)")
+                .rawResponse(String.format("{\"decision\":\"%s\",\"confidence\":%d,\"symbol\":\"%s\",\"regime\":\"%s\"}",
+                        decision, confidence, effectiveSymbol, marketRegime))
+                .build();
+    }
+
+    private TrendState assessTrend(BigDecimal price, TimeframeSnapshot snap) {
+        if (snap == null || price == null || price.compareTo(BigDecimal.ZERO) <= 0) {
+            return new TrendState(false, false, "数据不足");
+        }
+        BigDecimal ema20 = snap.getEma20();
+        BigDecimal ema50 = snap.getEma50();
+        BigDecimal rsi = snap.getRsi14();
+        BigDecimal macdHist = snap.getMacdHist();
+        BigDecimal macdDif = snap.getMacdDif();
+        BigDecimal macdDea = snap.getMacdDea();
+
+        boolean emaBull = ema20 != null && ema50 != null && price.compareTo(ema20) > 0 && ema20.compareTo(ema50) > 0;
+        boolean emaBear = ema20 != null && ema50 != null && price.compareTo(ema20) < 0 && ema20.compareTo(ema50) < 0;
+        boolean rsiBull = rsi != null && rsi.compareTo(new BigDecimal("45.0")) >= 0 && rsi.compareTo(new BigDecimal("70.0")) <= 0;
+        boolean rsiBear = rsi != null && rsi.compareTo(new BigDecimal("30.0")) >= 0 && rsi.compareTo(new BigDecimal("55.0")) <= 0;
+        boolean macdBull = macdHist != null && macdDif != null && macdDea != null
+                && macdHist.compareTo(BigDecimal.ZERO) > 0 && macdDif.compareTo(macdDea) > 0;
+        boolean macdBear = macdHist != null && macdDif != null && macdDea != null
+                && macdHist.compareTo(BigDecimal.ZERO) < 0 && macdDif.compareTo(macdDea) < 0;
+
+        boolean isBull = emaBull && rsiBull && macdBull;
+        boolean isBear = emaBear && rsiBear && macdBear;
+        String label = isBull ? "多头共振" : (isBear ? "空头共振" : "震荡分歧");
+        return new TrendState(isBull, isBear, label);
+    }
+
+    private int resolveSafeLeverage(TimeframeSnapshot snap) {
+        if (snap != null && snap.getAtrPct() != null) {
+            double atrPct = snap.getAtrPct().doubleValue();
+            if (atrPct >= 0.025) {
+                return 2;
+            }
+            if (atrPct >= 0.015) {
+                return 3;
+            }
+        }
+        return 5;
+    }
+
+    private String safeStr(BigDecimal val) {
+        return val != null ? val.setScale(4, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() : "0";
+    }
+
+    private String pctStr(BigDecimal val) {
+        return val != null ? val.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP).toPlainString() : "0";
+    }
+
+    private record TrendState(boolean bullish, boolean bearish, String label) {
+    }
+
+    private LlmDecisionDto evaluateSingleSnapshot(String providerName, String modelName, String effectiveSymbol,
+                                                String timeStr, MarketSnapshot snapshot) {
+        BigDecimal currentPrice = snapshot.getCurrentPrice() != null ? snapshot.getCurrentPrice() : BigDecimal.ZERO;
         BigDecimal ema20 = snapshot.getEma20();
         BigDecimal ema50 = snapshot.getEma50();
         BigDecimal ema200 = snapshot.getEma200();
@@ -53,9 +212,7 @@ public class LocalQuantBrainEngine {
         BigDecimal macdDea = snapshot.getMacdDea();
         BigDecimal macdHist = snapshot.getMacdHist();
         BigDecimal upper = snapshot.getBollingerUpper();
-        BigDecimal middle = snapshot.getBollingerMiddle();
         BigDecimal lower = snapshot.getBollingerLower();
-        BigDecimal atr = snapshot.getAtr();
 
         // 1. 判断均线排列趋势
         boolean hasEma = ema20 != null && ema50 != null && ema200 != null && currentPrice.compareTo(BigDecimal.ZERO) > 0;
@@ -87,7 +244,6 @@ public class LocalQuantBrainEngine {
         String riskWarning;
 
         if (isBullishEma && isRsiHealthyBull && isMacdBullish && !isRsiOverbought) {
-            // 多头强共振信号
             decision = "BUY_LONG";
             confidence = 82;
             suggestedLeverage = 5;
@@ -106,7 +262,6 @@ public class LocalQuantBrainEngine {
                     effectiveSymbol, currentPrice, upperStr, ema20Str);
 
         } else if (isBearishEma && isRsiHealthyBear && isMacdBearish && !isRsiOversold) {
-            // 空头强共振信号
             decision = "SELL_SHORT";
             confidence = 82;
             suggestedLeverage = 5;
@@ -125,7 +280,6 @@ public class LocalQuantBrainEngine {
                     effectiveSymbol, currentPrice, lowerStr, ema20Str);
 
         } else {
-            // 震荡整理或指标背离 -> 严格 HOLD 防守，置信度在 75% 以下
             decision = "HOLD";
             confidence = 68;
             suggestedLeverage = 3;

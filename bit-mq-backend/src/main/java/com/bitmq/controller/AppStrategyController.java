@@ -16,6 +16,7 @@ import com.bitmq.mapper.ExchangeAccountMapper;
 import com.bitmq.mapper.StrategyConfigMapper;
 import com.bitmq.mapper.TradeOrderMapper;
 import com.bitmq.mapper.TradingPositionMapper;
+import com.bitmq.market.model.KlineTimeframe;
 import com.bitmq.strategy.engine.QuantStrategyEngine;
 import com.bitmq.market.client.MarketWebSocketClient;
 import io.swagger.v3.oas.annotations.Operation;
@@ -134,6 +135,15 @@ public class AppStrategyController {
             updateWrapper.set(StrategyConfig::getLlmProvider, param.getLlmProvider().trim());
             hasUpdate = true;
         }
+        if (param.getKlineTimeframes() != null) {
+            try {
+                String normalizedTimeframes = KlineTimeframe.validateAndNormalize(param.getKlineTimeframes());
+                updateWrapper.set(StrategyConfig::getKlineTimeframes, normalizedTimeframes);
+                hasUpdate = true;
+            } catch (IllegalArgumentException ex) {
+                throw new BusinessException(ex.getMessage());
+            }
+        }
         if (param.getActiveExchange() != null && !param.getActiveExchange().trim().isEmpty()) {
             String targetExchange = param.getActiveExchange().trim().toUpperCase();
             if (!"BINANCE".equals(targetExchange) && !"OKX".equals(targetExchange) && !"BYBIT".equals(targetExchange)) {
@@ -188,6 +198,9 @@ public class AppStrategyController {
                 .targetSymbols(config.getTargetSymbols())
                 .leverage(config.getLeverage())
                 .llmProvider(config.getLlmProvider())
+                .klineTimeframes(config.getKlineTimeframes() != null && !config.getKlineTimeframes().isBlank()
+                        ? config.getKlineTimeframes()
+                        : KlineTimeframe.DEFAULT_TIMEFRAMES_STR)
                 .activeExchange(gatewayFactory.getActiveLiveExchangeType())
                 .totalBalance(totalBalance != null ? totalBalance : BigDecimal.ZERO)
                 .availableBalance(availableBalance != null ? availableBalance : BigDecimal.ZERO)

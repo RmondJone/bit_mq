@@ -32,6 +32,9 @@ public class StrategyUpdateParamDto {
     @Schema(description = "大模型提供商: DEEPSEEK, OPENAI, CLAUDE, GEMINI", example = "DEEPSEEK")
     private String llmProvider;
 
+    @Schema(description = "喂给大模型的K线周期组合逗号分隔 (可选: 1m,5m,15m,1h,4h,1d，建议2~3个)", example = "15m,1h,4h")
+    private String klineTimeframes;
+
     @Schema(description = "当前激活接入的实盘交易所: BINANCE, OKX, BYBIT", example = "BINANCE")
     private String activeExchange;
 }

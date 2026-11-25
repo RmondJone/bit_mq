@@ -4,7 +4,11 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.bitmq.domain.entity.TradingPosition;
 import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.indicator.TechnicalIndicatorCalculator;
+import com.bitmq.market.model.KlineBar;
+import com.bitmq.market.model.KlineTimeframe;
+import com.bitmq.market.model.TimeframeSnapshot;
 import com.bitmq.market.service.MarketDataService;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 public class MarketDataServiceTest {
 
@@ -53,5 +58,45 @@ public class MarketDataServiceTest {
 
         BigDecimal price = marketDataService.getCurrentPrice("UNKNOWNCOINUSDT");
         Assertions.assertEquals(0, new BigDecimal("5.3100").compareTo(price), "应该回退到持仓开仓价 5.3100");
+    }
+
+    @Test
+    @DisplayName("测试OKX K线响应解析按时间升序排列，并正确保留已收盘/未收盘状态与成交额")
+    public void testParseOkxCandlesOrderAndClosedState() throws Exception {
+        String okxResp = """
+                {
+                  "code": "0",
+                  "data": [
+                    ["1732539600000", "95100", "95300", "95050", "95250", "120", "12", "1142000", "0"],
+                    ["1732536000000", "94800", "95150", "94750", "95100", "200", "20", "1900000", "1"]
+                  ]
+                }
+                """;
+        JsonNode root = new ObjectMapper().readTree(okxResp);
+        List<KlineBar> bars = marketDataService.parseOkxCandles(root, KlineTimeframe.H1);
+
+        Assertions.assertEquals(2, bars.size());
+        Assertions.assertEquals(1732536000000L, bars.get(0).getOpenTime(), "较早的K线应在前面");
+        Assertions.assertTrue(bars.get(0).isClosed(), "confirm=1 应标记为已收盘");
+        Assertions.assertEquals(0, new BigDecimal("1900000").compareTo(bars.get(0).getVolume()));
+
+        Assertions.assertEquals(1732539600000L, bars.get(1).getOpenTime(), "最新的K线应在最后");
+        Assertions.assertFalse(bars.get(1).isClosed(), "confirm=0 应标记为进行中未收盘");
+        Assertions.assertEquals(0, new BigDecimal("95250").compareTo(bars.get(1).getClose()));
+
+        TimeframeSnapshot tfSnap = marketDataService.buildTimeframeSnapshot(
+                KlineTimeframe.H1, bars, new BigDecimal("95250"), true);
+        Assertions.assertEquals("1h", tfSnap.getTimeframe());
+        Assertions.assertTrue(tfSnap.isRealKline());
+        Assertions.assertEquals(2, tfSnap.getRecentBars().size());
+    }
+
+    @Test
+    @DisplayName("测试K线周期组合校验与规范化排序")
+    public void testKlineTimeframeValidation() {
+        Assertions.assertEquals("15m,1h,4h", KlineTimeframe.validateAndNormalize("4h, 15m, 1H, 15m"));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> KlineTimeframe.validateAndNormalize(""));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> KlineTimeframe.validateAndNormalize("2h"));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> KlineTimeframe.validateAndNormalize("1m,5m,15m,1h,4h"));
     }
 }

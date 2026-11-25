@@ -57,6 +57,9 @@ public class StrategyConfig implements Serializable {
     @Schema(description = "大模型提供商: DEEPSEEK, OPENAI, CLAUDE, GEMINI")
     private String llmProvider;
 
+    @Schema(description = "喂给大模型的K线周期组合逗号分隔: 1m,5m,15m,1h,4h,1d")
+    private String klineTimeframes;
+
     @Schema(description = "当前激活接入的实盘交易所: BINANCE, OKX, BYBIT")
     private String activeExchange;
 

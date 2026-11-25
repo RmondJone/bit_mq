@@ -17,6 +17,7 @@ import com.bitmq.exchange.model.ExchangePositionInfo;
 import com.bitmq.mapper.StrategyConfigMapper;
 import com.bitmq.mapper.TradeOrderMapper;
 import com.bitmq.mapper.TradingPositionMapper;
+import com.bitmq.market.model.KlineTimeframe;
 import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.calculator.PositionPnLCalculator;
@@ -324,7 +325,8 @@ public class QuantStrategyEngine {
             return;
         }
 
-        String selectedSymbol = coinScanner.selectBestCandidate(supportedCandidates, holdingSymbols);
+        List<KlineTimeframe> configuredTimeframes = KlineTimeframe.parseListOrDefault(config.getKlineTimeframes());
+        String selectedSymbol = coinScanner.selectBestCandidate(supportedCandidates, holdingSymbols, configuredTimeframes);
 
         if (selectedSymbol == null) {
             log.debug("【多币种扫描选币】所有候选币种均处于冷却观察池或已全部持仓，等待冷却结束");
@@ -348,9 +350,10 @@ public class QuantStrategyEngine {
             return;
         }
 
-        // 开仓大模型研判节流控制：避免无持仓状态下每秒循环重复调用高开销的 LLM API (至少间隔 10 秒)
+        // 开仓大模型研判节流控制：根据最小启用K线周期动态计算节流间隔，避免无效刷屏或高频踏空
+        long throttleMs = KlineTimeframe.resolveMinThrottleMs(configuredTimeframes);
         long now = System.currentTimeMillis();
-        if (now - lastTradeScanTime < 10000L) {
+        if (now - lastTradeScanTime < throttleMs) {
             return;
         }
         lastTradeScanTime = now;
@@ -745,6 +748,7 @@ public class QuantStrategyEngine {
             config.setRetraceCountLimit(2);
             config.setHardStopLossPct(new BigDecimal("0.1000"));
             config.setLlmProvider("DEEPSEEK");
+            config.setKlineTimeframes(KlineTimeframe.DEFAULT_TIMEFRAMES_STR);
             config.setCircuitBreakerActive(0);
             strategyConfigMapper.insert(config);
         } else {
@@ -759,6 +763,11 @@ public class QuantStrategyEngine {
             if (config.getMinMarginAmount() == null) {
                 config.setMinMarginAmount(new BigDecimal("10.00"));
                 patchWrapper.set(StrategyConfig::getMinMarginAmount, new BigDecimal("10.00"));
+                needUpdate = true;
+            }
+            if (config.getKlineTimeframes() == null || config.getKlineTimeframes().isBlank()) {
+                config.setKlineTimeframes(KlineTimeframe.DEFAULT_TIMEFRAMES_STR);
+                patchWrapper.set(StrategyConfig::getKlineTimeframes, KlineTimeframe.DEFAULT_TIMEFRAMES_STR);
                 needUpdate = true;
             }
             if (needUpdate) {

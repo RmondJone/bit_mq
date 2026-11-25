@@ -17,7 +17,9 @@ import com.bitmq.domain.entity.LlmDecisionLog;
 import com.bitmq.domain.entity.StrategyConfig;
 import com.bitmq.mapper.LlmDecisionLogMapper;
 import com.bitmq.mapper.StrategyConfigMapper;
+import com.bitmq.market.model.KlineTimeframe;
 import com.bitmq.market.model.MarketSnapshot;
+import com.bitmq.market.model.MultiTimeframeMarketContext;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.risk.BlackSwanRiskGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -116,7 +118,21 @@ public class QuantBrainService {
         }
 
         long startTime = System.currentTimeMillis();
-        MarketSnapshot snapshot = marketDataService.getSnapshot(symbol);
+        List<KlineTimeframe> timeframes = KlineTimeframe.parseListOrDefault(config.getKlineTimeframes());
+        MultiTimeframeMarketContext mtfContext = marketDataService.getMultiTimeframeContext(symbol, timeframes);
+        MarketSnapshot snapshot = (mtfContext != null && mtfContext.getBaseSnapshot() != null)
+                ? mtfContext.getBaseSnapshot()
+                : marketDataService.getSnapshot(symbol);
+        if (snapshot != null && mtfContext != null && mtfContext.getTimeframeSnapshots() != null) {
+            snapshot.setTimeframeSnapshots(mtfContext.getTimeframeSnapshots());
+        }
+
+        String systemPrompt = (mtfContext != null && mtfContext.getTimeframeSnapshots() != null && !mtfContext.getTimeframeSnapshots().isEmpty())
+                ? promptBuilder.buildMultiTimeframeSystemPrompt(timeframes)
+                : promptBuilder.buildSystemPrompt();
+        String userPrompt = (mtfContext != null && mtfContext.getTimeframeSnapshots() != null && !mtfContext.getTimeframeSnapshots().isEmpty())
+                ? promptBuilder.buildMultiTimeframeUserPrompt(mtfContext, symbol)
+                : promptBuilder.buildUserPrompt(snapshot, symbol);
 
         String providerStr = "DEEPSEEK";
         if (config.getLlmProvider() != null && !config.getLlmProvider().trim().isEmpty()) {
@@ -127,9 +143,11 @@ public class QuantBrainService {
 
         LlmDecisionDto finalDecision;
         if (providers.size() >= 2) {
-            finalDecision = executeDualLlmCrossValidation(providers.get(0), providers.get(1), symbol, snapshot, startTime);
+            finalDecision = executeDualLlmCrossValidation(
+                    providers.get(0), providers.get(1), symbol, snapshot, mtfContext, systemPrompt, userPrompt, startTime);
         } else {
-            finalDecision = executeSingleLlmEvaluation(providers.get(0), symbol, snapshot, startTime);
+            finalDecision = executeSingleLlmEvaluation(
+                    providers.get(0), symbol, snapshot, mtfContext, systemPrompt, userPrompt, startTime);
         }
 
         // 若外部大模型 API 耗时期间用户已停止策略，拒绝更新缓存与落库，避免停机后仍出现新推演结果
@@ -168,10 +186,10 @@ public class QuantBrainService {
     /**
      * 单大模型量化决策推演
      */
-    private LlmDecisionDto executeSingleLlmEvaluation(String provider, String symbol, MarketSnapshot snapshot, long startTime) {
+    private LlmDecisionDto executeSingleLlmEvaluation(String provider, String symbol, MarketSnapshot snapshot,
+                                                      MultiTimeframeMarketContext mtfContext,
+                                                      String systemPrompt, String userPrompt, long startTime) {
         LlmClient client = getClient(provider);
-        String systemPrompt = promptBuilder.buildSystemPrompt();
-        String userPrompt = promptBuilder.buildUserPrompt(snapshot, symbol);
 
         LlmDecisionDto decision = client.generateDecision(systemPrompt, userPrompt, snapshot, symbol);
         long latency = System.currentTimeMillis() - startTime;
@@ -212,7 +230,8 @@ public class QuantBrainService {
         decision.setIsCrossValidated(0);
         decision.setCrossValidationDetail("单模型运行模式 (" + CONFIDENCE_THRESHOLD + "%置信度门禁)");
 
-        saveDecisionLog(provider, provider, symbol, snapshot, decision, passed, interceptReason, latency);
+        Object logContext = mtfContext != null ? mtfContext : snapshot;
+        saveDecisionLog(provider, provider, symbol, logContext, decision, passed, interceptReason, latency);
         return decision;
     }
 
@@ -224,10 +243,8 @@ public class QuantBrainService {
      * 3. 任一条件不满足则判定交叉验证未通过，综合决策强制降级为 HOLD，不进行仓位操作。
      */
     private LlmDecisionDto executeDualLlmCrossValidation(String providerA, String providerB, String symbol,
-                                                         MarketSnapshot snapshot, long startTime) {
-        String systemPrompt = promptBuilder.buildSystemPrompt();
-        String userPrompt = promptBuilder.buildUserPrompt(snapshot, symbol);
-
+                                                         MarketSnapshot snapshot, MultiTimeframeMarketContext mtfContext,
+                                                         String systemPrompt, String userPrompt, long startTime) {
         LlmClient clientA = getClient(providerA);
         LlmClient clientB = getClient(providerB);
 
@@ -297,13 +314,14 @@ public class QuantBrainService {
             providerLabel = providerLabel.substring(0, 32);
         }
 
+        Object logContext = mtfContext != null ? mtfContext : snapshot;
         saveDecisionLog(providerLabel, "Dual-CrossValidate(" + providerA + "," + providerB + ")",
-                symbol, snapshot, finalResult, passed, interceptReason, latency);
+                symbol, logContext, finalResult, passed, interceptReason, latency);
 
         return finalResult;
     }
 
-    private void saveDecisionLog(String provider, String modelName, String symbol, MarketSnapshot snapshot,
+    private void saveDecisionLog(String provider, String modelName, String symbol, Object marketContext,
                                  LlmDecisionDto decision, boolean passed, String interceptReason, long latency) {
         if (!isStrategyRunning()) {
             log.info("【大模型大脑】策略已停止，跳过写入推演日志: symbol={}", symbol);
@@ -314,7 +332,7 @@ public class QuantBrainService {
             logEntity.setProvider(provider);
             logEntity.setModelName(modelName);
             logEntity.setSymbol(symbol);
-            logEntity.setMarketContextJson(objectMapper.writeValueAsString(snapshot));
+            logEntity.setMarketContextJson(objectMapper.writeValueAsString(marketContext));
             logEntity.setDecision(decision.getDecision());
             logEntity.setConfidence(decision.getConfidence());
             logEntity.setReasoning(decision.getReasoning());

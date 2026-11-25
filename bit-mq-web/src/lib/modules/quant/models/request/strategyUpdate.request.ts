@@ -4,5 +4,6 @@ export interface StrategyUpdateRequest {
   maxActivePositions?: number;
   minMarginAmount?: number;
   llmProvider?: string;
+  klineTimeframes?: string;
   activeExchange?: string;
 }

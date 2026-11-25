@@ -11,6 +11,7 @@ import com.bitmq.exchange.factory.ExchangeGatewayFactory;
 import com.bitmq.exchange.gateway.ExchangeGateway;
 import com.bitmq.mapper.LlmDecisionLogMapper;
 import com.bitmq.mapper.TradingPositionMapper;
+import com.bitmq.market.model.KlineTimeframe;
 import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.engine.QuantStrategyEngine;
@@ -96,6 +97,9 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
                     .targetSymbols(config.getTargetSymbols())
                     .leverage(config.getLeverage())
                     .llmProvider(config.getLlmProvider())
+                    .klineTimeframes(config.getKlineTimeframes() != null && !config.getKlineTimeframes().isBlank()
+                            ? config.getKlineTimeframes()
+                            : KlineTimeframe.DEFAULT_TIMEFRAMES_STR)
                     .activeExchange(gatewayFactory.getActiveLiveExchangeType())
                     .totalBalance(totalBalance != null ? totalBalance : BigDecimal.ZERO)
                     .availableBalance(availableBalance != null ? availableBalance : BigDecimal.ZERO)

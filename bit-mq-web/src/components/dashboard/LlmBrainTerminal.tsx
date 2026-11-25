@@ -9,6 +9,7 @@ import { NetWorkController } from '@/lib/axios/NetWorkController';
 interface Props {
   strategyStatus?: string;
   currentProvider?: string;
+  klineTimeframes?: string;
   latestDecision?: string;
   latestConfidence?: number;
   latestReasoning?: string;
@@ -25,6 +26,7 @@ interface Props {
 export function LlmBrainTerminal({
   strategyStatus = 'STOPPED',
   currentProvider = 'DEEPSEEK',
+  klineTimeframes = '15m,1h,4h',
   latestDecision = 'HOLD',
   latestConfidence = 75,
   latestReasoning,
@@ -137,6 +139,9 @@ export function LlmBrainTerminal({
                 单模型驱动
               </span>
             )}
+            <span className="px-1.5 py-0.5 rounded text-[10px] bg-purple-950/70 text-purple-200 border border-purple-700/60 font-mono whitespace-nowrap">
+              K线: {(klineTimeframes || '15m,1h,4h').replace(/,/g, '+')}
+            </span>
           </div>
         </div>
 

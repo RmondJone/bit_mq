@@ -32,6 +32,7 @@ import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -160,7 +161,7 @@ class QuantStrategyEngineLlmControlTest {
 
         // 第二轮：仓位平仓/止盈/止损后持仓为空 (0/1)，且策略仍 RUNNING，应恢复 LLM 推演
         when(tradingPositionMapper.selectList(any())).thenReturn(Collections.emptyList());
-        when(coinScanner.selectBestCandidate(any(), anySet())).thenReturn("ETHUSDT");
+        when(coinScanner.selectBestCandidate(any(), anySet(), anyList())).thenReturn("ETHUSDT");
         when(quantBrainService.evaluateSymbol("ETHUSDT")).thenReturn(
                 LlmDecisionDto.builder().decision("HOLD").confidence(60).reasoning("观望").build()
         );

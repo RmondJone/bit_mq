@@ -35,4 +35,8 @@ public class KlineBar {
 
     @Schema(description = "收盘时间戳")
     private long closeTime;
+
+    @Builder.Default
+    @Schema(description = "是否已收盘: true-已确认收盘, false-当前周期进行中")
+    private boolean closed = true;
 }

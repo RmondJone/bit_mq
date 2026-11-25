@@ -15,6 +15,28 @@ interface Props {
 
 const DEFAULT_COINS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'DOGEUSDT'];
 const CANDIDATE_STORAGE_KEY = 'bitmq_candidate_coins';
+const DEFAULT_TIMEFRAMES = ['15m', '1h', '4h'];
+const KLINE_TIMEFRAME_OPTIONS = [
+  { code: '1m', label: '1m', role: '微观入场' },
+  { code: '5m', label: '5m', role: '短线动能' },
+  { code: '15m', label: '15m', role: '波段结构' },
+  { code: '1h', label: '1h', role: '主力结构' },
+  { code: '4h', label: '4h', role: '趋势背景' },
+  { code: '1d', label: '1d', role: '宏观方向' },
+];
+const TIMEFRAME_ORDER: Record<string, number> = {
+  '1m': 1,
+  '5m': 2,
+  '15m': 3,
+  '1h': 4,
+  '4h': 5,
+  '1d': 6,
+};
+const KLINE_PRESETS = [
+  { label: '短线', frames: ['5m', '15m', '1h'] },
+  { label: '波段推荐', frames: ['15m', '1h', '4h'] },
+  { label: '大趋势', frames: ['1h', '4h', '1d'] },
+];
 
 // 注释：策略控制与多币种风控参数面板
 // 时间：2026/11/23
@@ -34,6 +56,11 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
 
   const serverMinMargin = status?.minMarginAmount ?? 10;
   const [localMinMargin, setLocalMinMargin] = useState<number>(serverMinMargin);
+
+  // LLM 多周期 K 线组合配置状态
+  const serverTimeframesStr = normalizeTimeframesCsv(status?.klineTimeframes || DEFAULT_TIMEFRAMES.join(','));
+  const [localTimeframes, setLocalTimeframes] = useState<string[]>(serverTimeframesStr.split(','));
+  const isTimeframesDirty = normalizeTimeframesCsv(localTimeframes.join(',')) !== serverTimeframesStr;
 
   // 资金安全预算与阻断校验测算
   const availableBalance = status?.availableBalance ?? 0;
@@ -68,6 +95,10 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
   useEffect(() => {
     setLocalMinMargin(serverMinMargin);
   }, [serverMinMargin]);
+
+  useEffect(() => {
+    setLocalTimeframes(serverTimeframesStr.split(','));
+  }, [serverTimeframesStr]);
 
   // 注释：从本地存储加载候选币种池并与服务端选中的币种合并
   useEffect(() => {
@@ -299,6 +330,61 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
       } finally {
         setLoading(false);
       }
+    }
+  }
+
+  // 注释：规范化并按周期从小到大排序 K 线周期列表
+  function normalizeTimeframesCsv(raw: string): string {
+    const items = raw
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => Boolean(TIMEFRAME_ORDER[s]));
+    const unique = Array.from(new Set(items));
+    if (unique.length === 0) {
+      return DEFAULT_TIMEFRAMES.join(',');
+    }
+    unique.sort((a, b) => TIMEFRAME_ORDER[a] - TIMEFRAME_ORDER[b]);
+    return unique.join(',');
+  }
+
+  // 注释：切换单个 K 线周期选中状态
+  async function handleToggleTimeframe(code: string) {
+    if (localTimeframes.includes(code)) {
+      if (localTimeframes.length <= 1) {
+        await modal.warning('至少需保留 1 个 K 线周期用于大模型研判', '提示');
+        return;
+      }
+      setLocalTimeframes(localTimeframes.filter((item) => item !== code));
+    } else {
+      if (localTimeframes.length >= 4) {
+        await modal.warning('最多同时选择 4 个 K 线周期，建议 2~3 个跨度组合即可', '提示');
+        return;
+      }
+      const next = [...localTimeframes, code].sort((a, b) => TIMEFRAME_ORDER[a] - TIMEFRAME_ORDER[b]);
+      setLocalTimeframes(next);
+    }
+  }
+
+  // 注释：提交保存 K 线周期组合到后端
+  async function handleSaveTimeframes(targetFrames?: string[]) {
+    const framesToSave = targetFrames || localTimeframes;
+    const normalized = normalizeTimeframesCsv(framesToSave.join(','));
+    setLocalTimeframes(normalized.split(','));
+
+    if (onUpdateStatus) {
+      onUpdateStatus((prev) => (prev ? { ...prev, klineTimeframes: normalized } : null));
+    }
+    setLoading(true);
+    try {
+      await NetWorkController.updateStrategyConfig({ klineTimeframes: normalized });
+      await modal.success(`LLM 多周期 K 线已更新为: ${normalized}`, '周期配置已保存');
+      await onRefresh();
+    } catch (e: any) {
+      await modal.error('修改 K 线周期失败: ' + (e?.message || '未知错误'), '配置异常');
+      setLocalTimeframes(serverTimeframesStr.split(','));
+      await onRefresh();
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -561,6 +647,80 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
     );
   }
 
+  // 注释：渲染 LLM 多周期 K 线组合选择器
+  function renderKlineTimeframeSettings() {
+    return (
+      <div className="py-3.5 border-b border-crypto-border text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div className="flex items-center gap-2">
+            <span className="font-medium text-gray-300">LLM 多周期 K 线决策组合</span>
+            <span className="text-[11px] text-gray-500 font-mono">(可选 1~4 个，建议大+中+小组合)</span>
+          </div>
+          {isTimeframesDirty && (
+            <button
+              onClick={() => handleSaveTimeframes()}
+              disabled={loading}
+              className="px-3 py-1 rounded-md text-[11px] font-bold bg-yellow-500 hover:bg-yellow-400 text-gray-950 shadow-sm transition-all flex items-center gap-1"
+            >
+              {loading ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+              保存K线周期
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-2 mt-2">
+          {KLINE_TIMEFRAME_OPTIONS.map((opt) => {
+            const active = localTimeframes.includes(opt.code);
+            return (
+              <button
+                key={opt.code}
+                type="button"
+                onClick={() => handleToggleTimeframe(opt.code)}
+                disabled={loading}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-mono transition-all ${
+                  active
+                    ? 'bg-purple-500/20 border-purple-400 text-purple-200 font-bold shadow-sm'
+                    : 'bg-gray-800/80 border-gray-700 text-gray-400 hover:text-gray-200 hover:border-gray-600'
+                }`}
+              >
+                <span>{opt.label}</span>
+                <span className={`text-[10px] font-sans ${active ? 'text-purple-300' : 'text-gray-500'}`}>
+                  {opt.role}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex items-center gap-1.5">
+            <span className="text-gray-400">快捷组合:</span>
+            {KLINE_PRESETS.map((preset) => {
+              const presetCsv = preset.frames.join(',');
+              const isCurrent = normalizeTimeframesCsv(localTimeframes.join(',')) === presetCsv;
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => handleSaveTimeframes(preset.frames)}
+                  disabled={loading}
+                  className={`px-2 py-0.5 rounded border font-mono transition-all ${
+                    isCurrent
+                      ? 'bg-purple-500/20 border-purple-400 text-purple-300'
+                      : 'bg-gray-800/80 border-gray-700 text-gray-400 hover:text-white hover:border-gray-600'
+                  }`}
+                >
+                  {preset.label} ({preset.frames.join('+')})
+                </button>
+              );
+            })}
+          </div>
+          <span className="text-gray-500">大周期定方向 · 中周期看结构 · 小周期找入场</span>
+        </div>
+      </div>
+    );
+  }
+
   // 注释：渲染候选币种池与添加按钮
   function renderCandidateCoinPool() {
     return (
@@ -631,6 +791,7 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
       {renderMainToggle()}
       {renderLeverageSlider()}
       {renderPositionAllocationSettings()}
+      {renderKlineTimeframeSettings()}
       {renderCandidateCoinPool()}
 
       {/* 币种选择与搜索添加弹窗 */}

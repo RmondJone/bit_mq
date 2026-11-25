@@ -2,12 +2,14 @@ package com.bitmq.brain.engine;
 
 import com.bitmq.brain.dto.LlmDecisionDto;
 import com.bitmq.market.model.MarketSnapshot;
+import com.bitmq.market.model.TimeframeSnapshot;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 public class LocalQuantBrainEngineTest {
 
@@ -111,5 +113,42 @@ public class LocalQuantBrainEngineTest {
         Assertions.assertNotNull(decision);
         Assertions.assertEquals("HOLD", decision.getDecision());
         Assertions.assertEquals("CHOPPY", decision.getMarketRegime());
+    }
+
+    @Test
+    @DisplayName("测试多周期联合推演：大周期空头而小周期反弹时，禁止逆势开多并输出HOLD")
+    public void testMultiTimeframeConflictHold() {
+        TimeframeSnapshot h4Bear = TimeframeSnapshot.builder()
+                .timeframe("4h")
+                .ema20(new BigDecimal("105"))
+                .ema50(new BigDecimal("110"))
+                .rsi14(new BigDecimal("42"))
+                .macdDif(new BigDecimal("-2.0"))
+                .macdDea(new BigDecimal("-1.0"))
+                .macdHist(new BigDecimal("-1.5"))
+                .recentHigh(new BigDecimal("112"))
+                .recentLow(new BigDecimal("96"))
+                .build();
+
+        TimeframeSnapshot m15Bull = TimeframeSnapshot.builder()
+                .timeframe("15m")
+                .ema20(new BigDecimal("99"))
+                .ema50(new BigDecimal("98"))
+                .rsi14(new BigDecimal("58"))
+                .macdDif(new BigDecimal("0.6"))
+                .macdDea(new BigDecimal("0.3"))
+                .macdHist(new BigDecimal("0.5"))
+                .recentHigh(new BigDecimal("102"))
+                .recentLow(new BigDecimal("97"))
+                .build();
+
+        MarketSnapshot snapshot = MarketSnapshot.builder()
+                .symbol("ETHUSDT")
+                .currentPrice(new BigDecimal("100"))
+                .timeframeSnapshots(List.of(h4Bear, m15Bull))
+                .build();
+
+        LlmDecisionDto decision = engine.evaluate("TEST", "test", "ETHUSDT", snapshot);
+        Assertions.assertEquals("HOLD", decision.getDecision(), "跨周期冲突应拦截为 HOLD");
     }
 }

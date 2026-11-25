@@ -6,7 +6,10 @@ import com.bitmq.domain.entity.TradingPosition;
 import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.indicator.TechnicalIndicatorCalculator;
 import com.bitmq.market.model.KlineBar;
+import com.bitmq.market.model.KlineTimeframe;
 import com.bitmq.market.model.MarketSnapshot;
+import com.bitmq.market.model.MultiTimeframeMarketContext;
+import com.bitmq.market.model.TimeframeSnapshot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
@@ -21,6 +24,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -39,6 +43,12 @@ public class MarketDataService {
     private final Map<String, BigDecimal> currentPrices = new ConcurrentHashMap<>();
     private final Map<String, BigDecimal> markPrices = new ConcurrentHashMap<>();
     private final Map<String, List<KlineBar>> klineHistory = new ConcurrentHashMap<>();
+    private final Map<String, Map<String, List<KlineBar>>> multiTfKlineHistory = new ConcurrentHashMap<>();
+    private final Map<String, Boolean> klineSourceRealMap = new ConcurrentHashMap<>();
+    private final Map<String, Long> klineLastSyncTimeMap = new ConcurrentHashMap<>();
+    private final Map<String, BigDecimal> fundingRateMap = new ConcurrentHashMap<>();
+    private final Map<String, Long> fundingRateLastSyncMap = new ConcurrentHashMap<>();
+
     private final List<MarketSymbolResponseDto> cachedSymbols = new CopyOnWriteArrayList<>();
     private final List<MarketSymbolResponseDto> cachedSimulatedSymbols = new CopyOnWriteArrayList<>();
     private final Map<String, BigDecimal> change24hMap = new ConcurrentHashMap<>();
@@ -52,6 +62,9 @@ public class MarketDataService {
             .build();
 
     private static final String OKX_INSTRUMENTS_URL = "https://www.okx.com/api/v5/public/instruments?instType=SWAP";
+    private static final int KLINE_HISTORY_LIMIT = 240;
+    private static final long FUNDING_RATE_TTL_MS = 5 * 60_000L;
+    private static final BigDecimal DEFAULT_FUNDING_RATE = new BigDecimal("0.0001");
 
     private static final Map<String, BigDecimal> DEFAULT_BASE_PRICES = Map.of(
             "BTCUSDT", new BigDecimal("60000.00"),
@@ -64,7 +77,7 @@ public class MarketDataService {
 
     @PostConstruct
     public void init() {
-        // 初始化基准预设价格
+        // 初始化基准预设价格（不阻塞启动，真实历史K线在首次读取时按需拉取）
         DEFAULT_BASE_PRICES.forEach(this::initSymbol);
     }
 
@@ -72,20 +85,21 @@ public class MarketDataService {
         if (realPrice == null || realPrice.compareTo(BigDecimal.ZERO) <= 0) {
             return;
         }
+        String sym = symbol.trim().toUpperCase();
         if (change24h != null) {
-            change24hMap.put(symbol, change24h);
+            change24hMap.put(sym, change24h);
         }
         if (volume24h != null) {
-            volume24hMap.put(symbol, volume24h);
+            volume24hMap.put(sym, volume24h);
         }
         if (bid1 != null && bid1.compareTo(BigDecimal.ZERO) > 0) {
-            bid1Map.put(symbol, bid1);
+            bid1Map.put(sym, bid1);
         }
         if (ask1 != null && ask1.compareTo(BigDecimal.ZERO) > 0) {
-            ask1Map.put(symbol, ask1);
+            ask1Map.put(sym, ask1);
         }
-        initSymbol(symbol, realPrice, change24h);
-        log.info("币种 {} 市场基准行情已更新为真实行情: price={}, change24h={}, volume24h={}", symbol, realPrice, change24h, volume24h);
+        initSymbol(sym, realPrice, change24h);
+        log.info("币种 {} 市场基准行情已更新为真实行情: price={}, change24h={}, volume24h={}", sym, realPrice, change24h, volume24h);
     }
 
     public synchronized void resetSymbolWithRealPrice(String symbol, BigDecimal realPrice) {
@@ -97,14 +111,28 @@ public class MarketDataService {
     }
 
     private void initSymbol(String symbol, BigDecimal basePrice, BigDecimal change24h) {
-        currentPrices.put(symbol, basePrice);
-        markPrices.putIfAbsent(symbol, basePrice);
+        String sym = symbol.trim().toUpperCase();
+        currentPrices.put(sym, basePrice);
+        markPrices.putIfAbsent(sym, basePrice);
 
+        List<KlineBar> bars = buildFallbackBars(basePrice, change24h, KlineTimeframe.M1);
+        klineHistory.put(sym, bars);
+        Map<String, List<KlineBar>> tfMap = multiTfKlineHistory.computeIfAbsent(sym, k -> new ConcurrentHashMap<>());
+        // 仅在尚未拉取到真实 1m K线时先放置兜底缓冲，防止覆盖真实K线
+        tfMap.putIfAbsent(KlineTimeframe.M1.getCode(), bars);
+    }
+
+    private List<KlineBar> buildFallbackBars(BigDecimal basePrice, BigDecimal change24h, KlineTimeframe tf) {
         List<KlineBar> bars = new CopyOnWriteArrayList<>();
         long now = System.currentTimeMillis();
-        int totalBars = 240;
+        int totalBars = KLINE_HISTORY_LIMIT;
+        long stepMs = tf.getDurationMs();
 
-        double driftPct = (change24h != null) ? change24h.doubleValue() * (240.0 / 1440.0) : 0.0;
+        double ratioOfDay = Math.min(1.0, (double) (totalBars * stepMs) / 86_400_000.0);
+        double driftPct = (change24h != null) ? change24h.doubleValue() * ratioOfDay : 0.0;
+        if (Math.abs(1.0 + driftPct) < 0.05) {
+            driftPct = 0.0;
+        }
         BigDecimal startPrice = basePrice.divide(BigDecimal.valueOf(1.0 + driftPct), 4, RoundingMode.HALF_UP);
         BigDecimal priceStep = basePrice.subtract(startPrice).divide(BigDecimal.valueOf(totalBars), 4, RoundingMode.HALF_UP);
 
@@ -112,50 +140,83 @@ public class MarketDataService {
             BigDecimal trendPrice = startPrice.add(priceStep.multiply(BigDecimal.valueOf(totalBars - i)));
             BigDecimal noise = BigDecimal.valueOf((Math.random() - 0.49) * 0.002).multiply(trendPrice);
             BigDecimal price = trendPrice.add(noise).setScale(4, RoundingMode.HALF_UP);
+            long openTs = now - i * stepMs;
             bars.add(KlineBar.builder()
-                    .openTime(now - i * 60000L)
+                    .openTime(openTs)
                     .open(price)
                     .high(price.multiply(new BigDecimal("1.001")).setScale(4, RoundingMode.HALF_UP))
                     .low(price.multiply(new BigDecimal("0.999")).setScale(4, RoundingMode.HALF_UP))
                     .close(price)
                     .volume(new BigDecimal("150.00"))
-                    .closeTime(now - i * 60000L + 59999L)
+                    .closeTime(openTs + stepMs - 1)
+                    .closed(i > 0)
                     .build());
         }
-        klineHistory.put(symbol, bars);
+        return bars;
     }
 
     public void updatePrice(String symbol, BigDecimal price) {
-        if (price == null || price.compareTo(BigDecimal.ZERO) <= 0) return;
-        currentPrices.put(symbol, price);
-        // 仅在尚未收到独立标记价格频道数据时作为兜底初始化，避免用最新成交价覆盖真实 markPx
-        markPrices.putIfAbsent(symbol, price);
+        if (symbol == null || symbol.trim().isEmpty() || price == null || price.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        String sym = symbol.trim().toUpperCase();
+        currentPrices.put(sym, price);
+        markPrices.putIfAbsent(sym, price);
 
-        List<KlineBar> bars = klineHistory.computeIfAbsent(symbol, k -> new CopyOnWriteArrayList<>());
-        if (!bars.isEmpty()) {
-            KlineBar last = bars.get(bars.size() - 1);
-            long now = System.currentTimeMillis();
-            if (last.getCloseTime() > 0 && now > last.getCloseTime()) {
-                KlineBar newBar = KlineBar.builder()
-                        .openTime(last.getCloseTime() + 1)
-                        .open(last.getClose())
-                        .high(price.max(last.getClose()))
-                        .low(price.min(last.getClose()))
-                        .close(price)
-                        .volume(new BigDecimal("100.00"))
-                        .closeTime(last.getCloseTime() + 60000L)
-                        .build();
-                bars.add(newBar);
-                if (bars.size() > 300) {
-                    bars.remove(0);
+        long now = System.currentTimeMillis();
+        List<KlineBar> bars1m = klineHistory.computeIfAbsent(sym, k -> new CopyOnWriteArrayList<>());
+        if (!bars1m.isEmpty()) {
+            applyLivePriceToBars(bars1m, price, KlineTimeframe.M1.getDurationMs(), now);
+        } else {
+            initSymbol(sym, price);
+        }
+
+        // 同步更新各已缓存周期的当前活跃K线最新价与高低价
+        Map<String, List<KlineBar>> tfMap = multiTfKlineHistory.get(sym);
+        if (tfMap != null) {
+            for (Map.Entry<String, List<KlineBar>> entry : tfMap.entrySet()) {
+                KlineTimeframe tf = KlineTimeframe.fromCode(entry.getKey());
+                List<KlineBar> tfBars = entry.getValue();
+                if (tf != null && tfBars != null && !tfBars.isEmpty() && tfBars != bars1m) {
+                    applyLivePriceToBars(tfBars, price, tf.getDurationMs(), now);
                 }
-            } else {
-                last.setClose(price);
-                if (price.compareTo(last.getHigh()) > 0) last.setHigh(price);
-                if (price.compareTo(last.getLow()) < 0) last.setLow(price);
+            }
+        }
+    }
+
+    private void applyLivePriceToBars(List<KlineBar> bars, BigDecimal price, long durationMs, long now) {
+        if (bars.isEmpty()) {
+            return;
+        }
+        KlineBar last = bars.get(bars.size() - 1);
+        if (last.getCloseTime() > 0 && now > last.getCloseTime()) {
+            last.setClosed(true);
+            long alignedOpen = last.getCloseTime() + 1;
+            while (alignedOpen + durationMs <= now) {
+                alignedOpen += durationMs;
+            }
+            KlineBar newBar = KlineBar.builder()
+                    .openTime(alignedOpen)
+                    .open(last.getClose())
+                    .high(price.max(last.getClose()))
+                    .low(price.min(last.getClose()))
+                    .close(price)
+                    .volume(BigDecimal.ZERO)
+                    .closeTime(alignedOpen + durationMs - 1)
+                    .closed(false)
+                    .build();
+            bars.add(newBar);
+            if (bars.size() > 300) {
+                bars.remove(0);
             }
         } else {
-            initSymbol(symbol, price);
+            last.setClose(price);
+            if (price.compareTo(last.getHigh()) > 0) {
+                last.setHigh(price);
+            }
+            if (price.compareTo(last.getLow()) < 0) {
+                last.setLow(price);
+            }
         }
     }
 
@@ -246,7 +307,8 @@ public class MarketDataService {
         if (symbol == null || symbol.trim().isEmpty()) {
             return null;
         }
-        String instId = toOkxInstId(symbol.trim().toUpperCase());
+        String sym = symbol.trim().toUpperCase();
+        String instId = toOkxInstId(sym);
         String url = "https://www.okx.com/api/v5/market/ticker?instId=" + instId;
         Request request = new Request.Builder().url(url).build();
         try (Response response = httpClient.newCall(request).execute()) {
@@ -283,17 +345,343 @@ public class MarketDataService {
                                 ask1 = new BigDecimal(askPxStr);
                             }
 
-                            updateTicker(symbol, price, change24h, volume24h, bid1, ask1);
-                            log.info("【OKX REST 即时对齐成功】币种: {}, 真实市场价格: {}, 24h涨跌幅: {}, 24h成交量: {}", symbol, price, change24h, volume24h);
+                            updateTicker(sym, price, change24h, volume24h, bid1, ask1);
+                            log.info("【OKX REST 即时对齐成功】币种: {}, 真实市场价格: {}, 24h涨跌幅: {}, 24h成交量: {}", sym, price, change24h, volume24h);
                             return price;
                         }
                     }
                 }
             }
         } catch (Exception e) {
-            log.warn("OKX REST 即时拉取行情异常: symbol={}, 错误: {}", symbol, e.getMessage());
+            log.warn("OKX REST 即时拉取行情异常: symbol={}, 错误: {}", sym, e.getMessage());
         }
         return null;
+    }
+
+    /**
+     * 按周期拉取并缓存交易所真实历史 K 线 (按时间升序排列，含真实 OHLCV 与是否收盘标记)
+     */
+    public List<KlineBar> getKlineHistory(String symbol, KlineTimeframe timeframe) {
+        if (symbol == null || symbol.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        String sym = symbol.trim().toUpperCase();
+        KlineTimeframe tf = timeframe != null ? timeframe : KlineTimeframe.M1;
+        String cacheKey = sym + ":" + tf.getCode();
+
+        Map<String, List<KlineBar>> tfMap = multiTfKlineHistory.computeIfAbsent(sym, k -> new ConcurrentHashMap<>());
+        List<KlineBar> existing = tfMap.get(tf.getCode());
+        long lastSync = klineLastSyncTimeMap.getOrDefault(cacheKey, 0L);
+        long ttlMs = resolveKlineRefreshTtlMs(tf);
+        boolean isReal = Boolean.TRUE.equals(klineSourceRealMap.get(cacheKey));
+
+        if (existing == null || !isReal || (System.currentTimeMillis() - lastSync) >= ttlMs) {
+            List<KlineBar> realBars = fetchRealKlinesFromOkx(sym, tf, KLINE_HISTORY_LIMIT);
+            if (realBars != null && !realBars.isEmpty()) {
+                List<KlineBar> copy = new CopyOnWriteArrayList<>(realBars);
+                tfMap.put(tf.getCode(), copy);
+                if (tf == KlineTimeframe.M1) {
+                    klineHistory.put(sym, copy);
+                }
+                klineSourceRealMap.put(cacheKey, true);
+                klineLastSyncTimeMap.put(cacheKey, System.currentTimeMillis());
+
+                // 同步最新收盘价到现价映射（仅当现价尚未由 WebSocket 更新过）
+                KlineBar latest = copy.get(copy.size() - 1);
+                if (latest.getClose() != null && latest.getClose().compareTo(BigDecimal.ZERO) > 0) {
+                    currentPrices.putIfAbsent(sym, latest.getClose());
+                    markPrices.putIfAbsent(sym, latest.getClose());
+                }
+                return copy;
+            }
+        }
+
+        if (existing != null && !existing.isEmpty()) {
+            return existing;
+        }
+
+        // 网络不可用时的兜底构造
+        BigDecimal price = getCurrentPrice(sym);
+        List<KlineBar> fallback = buildFallbackBars(price, change24hMap.get(sym), tf);
+        tfMap.putIfAbsent(tf.getCode(), fallback);
+        if (tf == KlineTimeframe.M1) {
+            klineHistory.putIfAbsent(sym, fallback);
+        }
+        klineSourceRealMap.putIfAbsent(cacheKey, false);
+        klineLastSyncTimeMap.put(cacheKey, System.currentTimeMillis());
+        return tfMap.get(tf.getCode());
+    }
+
+    public List<KlineBar> getKlineHistory(String symbol) {
+        return getKlineHistory(symbol, KlineTimeframe.M1);
+    }
+
+    public boolean isRealKlineCached(String symbol, KlineTimeframe timeframe) {
+        if (symbol == null || timeframe == null) {
+            return false;
+        }
+        return Boolean.TRUE.equals(klineSourceRealMap.get(symbol.trim().toUpperCase() + ":" + timeframe.getCode()));
+    }
+
+    public List<KlineBar> fetchRealKlinesFromOkx(String symbol, KlineTimeframe timeframe, int limit) {
+        if (symbol == null || symbol.trim().isEmpty() || timeframe == null) {
+            return Collections.emptyList();
+        }
+        String sym = symbol.trim().toUpperCase();
+        String instId = toOkxInstId(sym);
+        int boundedLimit = Math.max(20, Math.min(limit, 300));
+        String url = "https://www.okx.com/api/v5/market/candles?instId=" + instId
+                + "&bar=" + timeframe.getOkxBar()
+                + "&limit=" + boundedLimit;
+        Request request = new Request.Builder().url(url).get().build();
+        try (Response response = httpClient.newCall(request).execute()) {
+            if (response.isSuccessful() && response.body() != null) {
+                JsonNode root = objectMapper.readTree(response.body().string());
+                List<KlineBar> bars = parseOkxCandles(root, timeframe);
+                if (!bars.isEmpty()) {
+                    log.debug("【OKX 真实K线同步】symbol={}, tf={}, bars={}, latestClose={}, closed={}",
+                            sym, timeframe.getCode(), bars.size(),
+                            bars.get(bars.size() - 1).getClose(),
+                            bars.get(bars.size() - 1).isClosed());
+                }
+                return bars;
+            }
+        } catch (Exception e) {
+            log.warn("OKX 历史K线拉取失败: symbol={}, tf={}, err={}", sym, timeframe.getCode(), e.getMessage());
+        }
+        return Collections.emptyList();
+    }
+
+    /**
+     * 解析 OKX /api/v5/market/candles 响应并反转排列为时间升序
+     */
+    public List<KlineBar> parseOkxCandles(JsonNode root, KlineTimeframe timeframe) {
+        if (root == null || !"0".equals(root.path("code").asText()) || !root.path("data").isArray()) {
+            return Collections.emptyList();
+        }
+        JsonNode data = root.path("data");
+        if (data.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<KlineBar> parsed = new ArrayList<>(data.size());
+        long durationMs = timeframe.getDurationMs();
+        for (int i = data.size() - 1; i >= 0; i--) {
+            JsonNode row = data.get(i);
+            if (!row.isArray() || row.size() < 6) {
+                continue;
+            }
+            long openTs = Long.parseLong(row.get(0).asText("0"));
+            BigDecimal open = new BigDecimal(row.get(1).asText("0"));
+            BigDecimal high = new BigDecimal(row.get(2).asText("0"));
+            BigDecimal low = new BigDecimal(row.get(3).asText("0"));
+            BigDecimal close = new BigDecimal(row.get(4).asText("0"));
+            // 优先使用计价币成交额 volCcyQuote (USDT)，缺失时回退张数 vol
+            BigDecimal volume = BigDecimal.ZERO;
+            if (row.size() > 7 && !row.get(7).asText("").isEmpty()) {
+                volume = new BigDecimal(row.get(7).asText("0"));
+            }
+            if (volume.compareTo(BigDecimal.ZERO) <= 0) {
+                volume = new BigDecimal(row.get(5).asText("0"));
+            }
+            boolean isClosed = row.size() <= 8 || "1".equals(row.get(8).asText("1"));
+
+            parsed.add(KlineBar.builder()
+                    .openTime(openTs)
+                    .open(open)
+                    .high(high)
+                    .low(low)
+                    .close(close)
+                    .volume(volume)
+                    .closeTime(openTs + durationMs - 1)
+                    .closed(isClosed)
+                    .build());
+        }
+        parsed.sort(Comparator.comparingLong(KlineBar::getOpenTime));
+        return parsed;
+    }
+
+    public BigDecimal getFundingRate(String symbol) {
+        if (symbol == null || symbol.trim().isEmpty()) {
+            return DEFAULT_FUNDING_RATE;
+        }
+        String sym = symbol.trim().toUpperCase();
+        long now = System.currentTimeMillis();
+        long lastSync = fundingRateLastSyncMap.getOrDefault(sym, 0L);
+        BigDecimal cached = fundingRateMap.get(sym);
+        if (cached != null && (now - lastSync) < FUNDING_RATE_TTL_MS) {
+            return cached;
+        }
+        BigDecimal realRate = fetchFundingRateFromOkx(sym);
+        if (realRate != null) {
+            fundingRateMap.put(sym, realRate);
+            fundingRateLastSyncMap.put(sym, now);
+            return realRate;
+        }
+        return cached != null ? cached : DEFAULT_FUNDING_RATE;
+    }
+
+    private BigDecimal fetchFundingRateFromOkx(String symbol) {
+        String instId = toOkxInstId(symbol);
+        String url = "https://www.okx.com/api/v5/public/funding-rate?instId=" + instId;
+        Request request = new Request.Builder().url(url).get().build();
+        try (Response response = httpClient.newCall(request).execute()) {
+            if (response.isSuccessful() && response.body() != null) {
+                JsonNode root = objectMapper.readTree(response.body().string());
+                if ("0".equals(root.path("code").asText()) && root.path("data").isArray() && !root.path("data").isEmpty()) {
+                    String rateStr = root.path("data").get(0).path("fundingRate").asText("");
+                    if (!rateStr.isEmpty()) {
+                        return new BigDecimal(rateStr);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.trace("OKX 资金费率拉取忽略: symbol={}, err={}", symbol, e.getMessage());
+        }
+        return null;
+    }
+
+    private long resolveKlineRefreshTtlMs(KlineTimeframe tf) {
+        return switch (tf) {
+            case M1 -> 12_000L;
+            case M5 -> 20_000L;
+            case M15 -> 25_000L;
+            case H1 -> 40_000L;
+            case H4, D1 -> 60_000L;
+        };
+    }
+
+    /**
+     * 构建给大模型与多周期选币器使用的多周期上下文（按周期从大到小排列，方便自上而下研判）
+     */
+    public MultiTimeframeMarketContext getMultiTimeframeContext(String symbol, List<KlineTimeframe> timeframes) {
+        String sym = (symbol != null && !symbol.trim().isEmpty()) ? symbol.trim().toUpperCase() : "BTCUSDT";
+        List<KlineTimeframe> effectiveTfs = (timeframes != null && !timeframes.isEmpty())
+                ? new ArrayList<>(timeframes)
+                : new ArrayList<>(KlineTimeframe.defaultList());
+        // 按周期从大到小排列（如 4h -> 1h -> 15m）
+        effectiveTfs.sort((a, b) -> Integer.compare(b.getSortOrder(), a.getSortOrder()));
+
+        MarketSnapshot baseSnapshot = getSnapshot(sym);
+        BigDecimal currentPrice = baseSnapshot.getCurrentPrice() != null ? baseSnapshot.getCurrentPrice() : BigDecimal.ZERO;
+
+        List<TimeframeSnapshot> tfSnapshots = new ArrayList<>(effectiveTfs.size());
+        for (KlineTimeframe tf : effectiveTfs) {
+            List<KlineBar> bars = getKlineHistory(sym, tf);
+            boolean isReal = isRealKlineCached(sym, tf);
+            tfSnapshots.add(buildTimeframeSnapshot(tf, bars, currentPrice, isReal));
+        }
+
+        return MultiTimeframeMarketContext.builder()
+                .symbol(sym)
+                .baseSnapshot(baseSnapshot)
+                .timeframeSnapshots(tfSnapshots)
+                .build();
+    }
+
+    public TimeframeSnapshot buildTimeframeSnapshot(KlineTimeframe tf, List<KlineBar> bars, BigDecimal currentPrice, boolean isReal) {
+        if (bars == null || bars.isEmpty()) {
+            return TimeframeSnapshot.builder()
+                    .timeframe(tf.getCode())
+                    .roleDescription(tf.getRoleDescription())
+                    .realKline(isReal)
+                    .totalBars(0)
+                    .recentBars(Collections.emptyList())
+                    .build();
+        }
+
+        BigDecimal ema20 = indicatorCalculator.calculateEma(bars, 20);
+        BigDecimal ema50 = indicatorCalculator.calculateEma(bars, 50);
+        BigDecimal ema200 = indicatorCalculator.calculateEma(bars, 200);
+        BigDecimal rsi14 = indicatorCalculator.calculateRsi(bars, 14);
+        BigDecimal atr = indicatorCalculator.calculateAtr(bars, 14);
+        BigDecimal upper = indicatorCalculator.calculateBollingerBand(bars, 20, 2.0, true);
+        BigDecimal lower = indicatorCalculator.calculateBollingerBand(bars, 20, 2.0, false);
+        BigDecimal middle = upper.add(lower).divide(BigDecimal.valueOf(2), 4, RoundingMode.HALF_UP);
+        TechnicalIndicatorCalculator.MacdResult macd = indicatorCalculator.calculateMacd(bars);
+
+        BigDecimal refPrice = (currentPrice != null && currentPrice.compareTo(BigDecimal.ZERO) > 0)
+                ? currentPrice
+                : bars.get(bars.size() - 1).getClose();
+
+        BigDecimal priceVsEma20Pct = (ema20 != null && ema20.compareTo(BigDecimal.ZERO) > 0 && refPrice != null)
+                ? refPrice.subtract(ema20).divide(ema20, 4, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO;
+        BigDecimal atrPct = (refPrice != null && refPrice.compareTo(BigDecimal.ZERO) > 0 && atr != null)
+                ? atr.divide(refPrice, 4, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO;
+
+        int recentCount = Math.min(bars.size(), tf.getPromptBarCount());
+        List<KlineBar> recentBars = new ArrayList<>(bars.subList(bars.size() - recentCount, bars.size()));
+
+        int windowCount = Math.min(bars.size(), Math.max(recentCount, 20));
+        BigDecimal recentHigh = null;
+        BigDecimal recentLow = null;
+        for (int i = bars.size() - windowCount; i < bars.size(); i++) {
+            KlineBar bar = bars.get(i);
+            if (bar.getHigh() != null && (recentHigh == null || bar.getHigh().compareTo(recentHigh) > 0)) {
+                recentHigh = bar.getHigh();
+            }
+            if (bar.getLow() != null && (recentLow == null || bar.getLow().compareTo(recentLow) < 0)) {
+                recentLow = bar.getLow();
+            }
+        }
+
+        BigDecimal volumeRatio = calculateVolumeRatio(bars);
+
+        return TimeframeSnapshot.builder()
+                .timeframe(tf.getCode())
+                .roleDescription(tf.getRoleDescription())
+                .realKline(isReal)
+                .totalBars(bars.size())
+                .ema20(ema20)
+                .ema50(ema50)
+                .ema200(ema200)
+                .priceVsEma20Pct(priceVsEma20Pct)
+                .rsi14(rsi14)
+                .macdDif(macd.getDif())
+                .macdDea(macd.getDea())
+                .macdHist(macd.getHistogram())
+                .atr(atr)
+                .atrPct(atrPct)
+                .bollingerUpper(upper)
+                .bollingerMiddle(middle)
+                .bollingerLower(lower)
+                .volumeRatio(volumeRatio)
+                .recentHigh(recentHigh != null ? recentHigh : BigDecimal.ZERO)
+                .recentLow(recentLow != null ? recentLow : BigDecimal.ZERO)
+                .recentBars(recentBars)
+                .build();
+    }
+
+    private BigDecimal calculateVolumeRatio(List<KlineBar> bars) {
+        if (bars == null || bars.size() < 3) {
+            return BigDecimal.ONE;
+        }
+        KlineBar latest = bars.get(bars.size() - 1);
+        int targetIdx = bars.size() - 1;
+        // 若最后一根仍在运行且尚未积累有效成交量，取上一根已收盘K线做对比
+        if (!latest.isClosed() && bars.size() >= 3 && latest.getVolume() != null && latest.getVolume().compareTo(BigDecimal.ZERO) <= 0) {
+            targetIdx = bars.size() - 2;
+        }
+        BigDecimal targetVol = bars.get(targetIdx).getVolume();
+        if (targetVol == null || targetVol.compareTo(BigDecimal.ZERO) <= 0) {
+            return BigDecimal.ONE;
+        }
+        int start = Math.max(0, targetIdx - 20);
+        BigDecimal sum = BigDecimal.ZERO;
+        int cnt = 0;
+        for (int i = start; i < targetIdx; i++) {
+            BigDecimal vol = bars.get(i).getVolume();
+            if (vol != null && vol.compareTo(BigDecimal.ZERO) > 0) {
+                sum = sum.add(vol);
+                cnt++;
+            }
+        }
+        if (cnt == 0 || sum.compareTo(BigDecimal.ZERO) <= 0) {
+            return BigDecimal.ONE;
+        }
+        BigDecimal avg = sum.divide(BigDecimal.valueOf(cnt), 6, RoundingMode.HALF_UP);
+        return targetVol.divide(avg, 2, RoundingMode.HALF_UP);
     }
 
     private String toOkxInstId(String symbol) {
@@ -327,25 +715,17 @@ public class MarketDataService {
         return null;
     }
 
-    public List<KlineBar> getKlineHistory(String symbol) {
-        List<KlineBar> bars = klineHistory.get(symbol);
-        if (bars == null) {
-            initSymbol(symbol, getCurrentPrice(symbol));
-            bars = klineHistory.get(symbol);
-        }
-        return bars;
-    }
-
     public MarketSnapshot getSnapshot(String symbol) {
-        BigDecimal price = getCurrentPrice(symbol);
-        BigDecimal mark = getMarkPrice(symbol);
-        List<KlineBar> bars = getKlineHistory(symbol);
+        String sym = (symbol != null && !symbol.trim().isEmpty()) ? symbol.trim().toUpperCase() : "BTCUSDT";
+        BigDecimal price = getCurrentPrice(sym);
+        BigDecimal mark = getMarkPrice(sym);
+        List<KlineBar> bars = getKlineHistory(sym, KlineTimeframe.M1);
 
-        BigDecimal bid1 = bid1Map.get(symbol);
+        BigDecimal bid1 = bid1Map.get(sym);
         if (bid1 == null || bid1.compareTo(BigDecimal.ZERO) <= 0) {
             bid1 = price.multiply(new BigDecimal("0.9999")).setScale(4, RoundingMode.HALF_UP);
         }
-        BigDecimal ask1 = ask1Map.get(symbol);
+        BigDecimal ask1 = ask1Map.get(sym);
         if (ask1 == null || ask1.compareTo(BigDecimal.ZERO) <= 0) {
             ask1 = price.multiply(new BigDecimal("1.0001")).setScale(4, RoundingMode.HALF_UP);
         }
@@ -365,7 +745,7 @@ public class MarketDataService {
         BigDecimal macdDea = macd.getDea();
         BigDecimal macdHist = macd.getHistogram();
 
-        BigDecimal change24h = change24hMap.get(symbol);
+        BigDecimal change24h = change24hMap.get(sym);
         if (change24h == null && bars != null && bars.size() >= 2) {
             BigDecimal firstClose = bars.get(0).getClose();
             if (firstClose != null && firstClose.compareTo(BigDecimal.ZERO) > 0) {
@@ -376,7 +756,7 @@ public class MarketDataService {
             change24h = BigDecimal.ZERO;
         }
 
-        BigDecimal volume24h = volume24hMap.get(symbol);
+        BigDecimal volume24h = volume24hMap.get(sym);
         if (volume24h == null && bars != null && !bars.isEmpty()) {
             BigDecimal sumVol = BigDecimal.ZERO;
             for (KlineBar b : bars) {
@@ -391,7 +771,7 @@ public class MarketDataService {
         }
 
         return MarketSnapshot.builder()
-                .symbol(symbol)
+                .symbol(sym)
                 .currentPrice(price)
                 .markPrice(mark)
                 .bid1Price(bid1)
@@ -399,7 +779,7 @@ public class MarketDataService {
                 .spreadPct(spreadPct)
                 .change24hPct(change24h)
                 .volume24h(volume24h)
-                .fundingRate(new BigDecimal("0.0001"))  // 0.01%
+                .fundingRate(getFundingRate(sym))
                 .ema20(ema20)
                 .ema50(ema50)
                 .ema200(ema200)

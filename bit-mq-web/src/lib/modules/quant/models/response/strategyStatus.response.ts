@@ -6,6 +6,7 @@ export interface StrategyStatusResponse {
   targetSymbols: string;
   leverage: number;
   llmProvider: string;
+  klineTimeframes?: string;
   activeExchange?: string;
   totalBalance: number;
   availableBalance: number;
