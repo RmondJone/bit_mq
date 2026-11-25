@@ -64,7 +64,13 @@ public class MarketDataService {
     private static final String OKX_INSTRUMENTS_URL = "https://www.okx.com/api/v5/public/instruments?instType=SWAP";
     private static final int KLINE_HISTORY_LIMIT = 240;
     private static final long FUNDING_RATE_TTL_MS = 5 * 60_000L;
+    private static final long OKX_MIN_REQUEST_INTERVAL_MS = 80L;
+    private static final long OKX_429_COOLDOWN_MS = 15_000L;
     private static final BigDecimal DEFAULT_FUNDING_RATE = new BigDecimal("0.0001");
+
+    private final Object okxRateLimitLock = new Object();
+    private volatile long lastOkxPublicRestCallMs = 0L;
+    private volatile long okxPublicCooldownUntilMs = 0L;
 
     private static final Map<String, BigDecimal> DEFAULT_BASE_PRICES = Map.of(
             "BTCUSDT", new BigDecimal("60000.00"),
@@ -371,11 +377,11 @@ public class MarketDataService {
 
         Map<String, List<KlineBar>> tfMap = multiTfKlineHistory.computeIfAbsent(sym, k -> new ConcurrentHashMap<>());
         List<KlineBar> existing = tfMap.get(tf.getCode());
+        long now = System.currentTimeMillis();
         long lastSync = klineLastSyncTimeMap.getOrDefault(cacheKey, 0L);
         long ttlMs = resolveKlineRefreshTtlMs(tf);
-        boolean isReal = Boolean.TRUE.equals(klineSourceRealMap.get(cacheKey));
 
-        if (existing == null || !isReal || (System.currentTimeMillis() - lastSync) >= ttlMs) {
+        if (existing == null || (now - lastSync) >= ttlMs) {
             List<KlineBar> realBars = fetchRealKlinesFromOkx(sym, tf, KLINE_HISTORY_LIMIT);
             if (realBars != null && !realBars.isEmpty()) {
                 List<KlineBar> copy = new CopyOnWriteArrayList<>(realBars);
@@ -393,6 +399,11 @@ public class MarketDataService {
                     markPrices.putIfAbsent(sym, latest.getClose());
                 }
                 return copy;
+            }
+            // 拉取失败或处于限频冷却期时，也更新 lastSync 避免每秒高频重试雪崩
+            if (existing != null && !existing.isEmpty()) {
+                klineLastSyncTimeMap.put(cacheKey, System.currentTimeMillis());
+                return existing;
             }
         }
 
@@ -427,6 +438,9 @@ public class MarketDataService {
         if (symbol == null || symbol.trim().isEmpty() || timeframe == null) {
             return Collections.emptyList();
         }
+        if (!acquireOkxPublicRestSlot()) {
+            return Collections.emptyList();
+        }
         String sym = symbol.trim().toUpperCase();
         String instId = toOkxInstId(sym);
         int boundedLimit = Math.max(20, Math.min(limit, 300));
@@ -435,6 +449,12 @@ public class MarketDataService {
                 + "&limit=" + boundedLimit;
         Request request = new Request.Builder().url(url).get().build();
         try (Response response = httpClient.newCall(request).execute()) {
+            if (response.code() == 429) {
+                okxPublicCooldownUntilMs = System.currentTimeMillis() + OKX_429_COOLDOWN_MS;
+                log.warn("【OKX 限频保护】触发 HTTP 429，暂停公开 K 线 REST 拉取 {} 秒: symbol={}, tf={}",
+                        OKX_429_COOLDOWN_MS / 1000, sym, timeframe.getCode());
+                return Collections.emptyList();
+            }
             if (response.isSuccessful() && response.body() != null) {
                 JsonNode root = objectMapper.readTree(response.body().string());
                 List<KlineBar> bars = parseOkxCandles(root, timeframe);
@@ -450,6 +470,30 @@ public class MarketDataService {
             log.warn("OKX 历史K线拉取失败: symbol={}, tf={}, err={}", sym, timeframe.getCode(), e.getMessage());
         }
         return Collections.emptyList();
+    }
+
+    private boolean acquireOkxPublicRestSlot() {
+        long now = System.currentTimeMillis();
+        if (now < okxPublicCooldownUntilMs) {
+            return false;
+        }
+        synchronized (okxRateLimitLock) {
+            now = System.currentTimeMillis();
+            if (now < okxPublicCooldownUntilMs) {
+                return false;
+            }
+            long waitMs = (lastOkxPublicRestCallMs + OKX_MIN_REQUEST_INTERVAL_MS) - now;
+            if (waitMs > 0) {
+                try {
+                    Thread.sleep(waitMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            lastOkxPublicRestCallMs = System.currentTimeMillis();
+            return true;
+        }
     }
 
     /**
@@ -512,19 +556,26 @@ public class MarketDataService {
             return cached;
         }
         BigDecimal realRate = fetchFundingRateFromOkx(sym);
+        fundingRateLastSyncMap.put(sym, now);
         if (realRate != null) {
             fundingRateMap.put(sym, realRate);
-            fundingRateLastSyncMap.put(sym, now);
             return realRate;
         }
         return cached != null ? cached : DEFAULT_FUNDING_RATE;
     }
 
     private BigDecimal fetchFundingRateFromOkx(String symbol) {
+        if (!acquireOkxPublicRestSlot()) {
+            return null;
+        }
         String instId = toOkxInstId(symbol);
         String url = "https://www.okx.com/api/v5/public/funding-rate?instId=" + instId;
         Request request = new Request.Builder().url(url).get().build();
         try (Response response = httpClient.newCall(request).execute()) {
+            if (response.code() == 429) {
+                okxPublicCooldownUntilMs = System.currentTimeMillis() + OKX_429_COOLDOWN_MS;
+                return null;
+            }
             if (response.isSuccessful() && response.body() != null) {
                 JsonNode root = objectMapper.readTree(response.body().string());
                 if ("0".equals(root.path("code").asText()) && root.path("data").isArray() && !root.path("data").isEmpty()) {
@@ -542,11 +593,11 @@ public class MarketDataService {
 
     private long resolveKlineRefreshTtlMs(KlineTimeframe tf) {
         return switch (tf) {
-            case M1 -> 12_000L;
-            case M5 -> 20_000L;
-            case M15 -> 25_000L;
-            case H1 -> 40_000L;
-            case H4, D1 -> 60_000L;
+            case M1 -> 15_000L;
+            case M5 -> 30_000L;
+            case M15 -> 45_000L;
+            case H1 -> 60_000L;
+            case H4, D1 -> 120_000L;
         };
     }
 
@@ -715,11 +766,27 @@ public class MarketDataService {
         return null;
     }
 
+    private List<KlineBar> getCached1mBarsWithoutForceRest(String sym, BigDecimal price) {
+        Map<String, List<KlineBar>> tfMap = multiTfKlineHistory.get(sym);
+        if (tfMap != null) {
+            List<KlineBar> cached1m = tfMap.get(KlineTimeframe.M1.getCode());
+            if (cached1m != null && !cached1m.isEmpty()) {
+                return cached1m;
+            }
+        }
+        List<KlineBar> legacy1m = klineHistory.get(sym);
+        if (legacy1m != null && !legacy1m.isEmpty()) {
+            return legacy1m;
+        }
+        initSymbol(sym, price);
+        return klineHistory.getOrDefault(sym, Collections.emptyList());
+    }
+
     public MarketSnapshot getSnapshot(String symbol) {
         String sym = (symbol != null && !symbol.trim().isEmpty()) ? symbol.trim().toUpperCase() : "BTCUSDT";
         BigDecimal price = getCurrentPrice(sym);
         BigDecimal mark = getMarkPrice(sym);
-        List<KlineBar> bars = getKlineHistory(sym, KlineTimeframe.M1);
+        List<KlineBar> bars = getCached1mBarsWithoutForceRest(sym, price);
 
         BigDecimal bid1 = bid1Map.get(sym);
         if (bid1 == null || bid1.compareTo(BigDecimal.ZERO) <= 0) {
