@@ -54,14 +54,17 @@ export function LlmBrainTerminal({
 
   useEffect(() => {
     fetchHistory();
-    // 启动 5 秒静默轮询，实时同步后台自动推演结果
+    if (!isRunning) {
+      return;
+    }
+    // 仅在策略运行中启动 5 秒静默轮询，策略停止后立即关闭轮询
     const timer = setInterval(function silentPoll() {
       fetchHistory();
     }, 5000);
     return function cleanup() {
       clearInterval(timer);
     };
-  }, []);
+  }, [isRunning]);
 
   useEffect(() => {
     if (latestReasoning) {

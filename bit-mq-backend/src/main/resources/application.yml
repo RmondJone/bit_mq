@@ -5,6 +5,11 @@ server:
 spring:
   application:
     name: bit-mq-backend
+  task:
+    scheduling:
+      pool:
+        size: 4
+      thread-name-prefix: bitmq-sched-
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:dev}
   jackson:

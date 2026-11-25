@@ -1,6 +1,7 @@
 package com.bitmq.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.bitmq.common.exception.BusinessException;
 import com.bitmq.common.response.Result;
 import com.bitmq.config.security.AesCryptoUtil;
@@ -140,8 +141,9 @@ public class AppExchangeConfigController {
         // 若系统尚无任何已激活实盘交易所，自动激活当前配置；否则保留原接入选择，仅保存凭证
         if (!hasValidActive || type.equalsIgnoreCase(currentActive)) {
             existing.setStatus("ACTIVE");
-            strategyConfig.setActiveExchange(type);
-            strategyConfigMapper.updateById(strategyConfig);
+            strategyConfigMapper.update(null, new LambdaUpdateWrapper<StrategyConfig>()
+                    .eq(StrategyConfig::getId, strategyConfig.getId())
+                    .set(StrategyConfig::getActiveExchange, type));
         } else {
             existing.setStatus("INACTIVE");
         }
@@ -167,8 +169,9 @@ public class AppExchangeConfigController {
         }
 
         StrategyConfig config = strategyEngine.getOrCreateConfig();
-        config.setActiveExchange(type);
-        strategyConfigMapper.updateById(config);
+        strategyConfigMapper.update(null, new LambdaUpdateWrapper<StrategyConfig>()
+                .eq(StrategyConfig::getId, config.getId())
+                .set(StrategyConfig::getActiveExchange, type));
 
         syncActiveExchangeStatuses(type);
         return Result.success();

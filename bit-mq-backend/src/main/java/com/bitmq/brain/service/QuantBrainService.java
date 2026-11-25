@@ -15,29 +15,21 @@ import com.bitmq.common.exception.BusinessException;
 import com.bitmq.common.response.ResultCode;
 import com.bitmq.domain.entity.LlmDecisionLog;
 import com.bitmq.domain.entity.StrategyConfig;
-import com.bitmq.domain.entity.TradingPosition;
-import com.bitmq.exchange.factory.ExchangeGatewayFactory;
-import com.bitmq.exchange.gateway.ExchangeGateway;
 import com.bitmq.mapper.LlmDecisionLogMapper;
 import com.bitmq.mapper.StrategyConfigMapper;
-import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.risk.BlackSwanRiskGuard;
-import com.bitmq.strategy.scanner.CandidateCoinScanner;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 @Slf4j
@@ -60,77 +52,13 @@ public class QuantBrainService {
     private final BlackSwanRiskGuard riskGuard;
     private final LlmDecisionLogMapper decisionLogMapper;
     private final StrategyConfigMapper strategyConfigMapper;
-    private final CandidateCoinScanner coinScanner;
-    private final ExchangeGatewayFactory gatewayFactory;
-    private final TradingPositionMapper tradingPositionMapper;
     private final ObjectMapper objectMapper;
 
     // 内存中缓存最新一次推演结果，供 WebSocket 实时遥测流毫秒级获取
     private final AtomicReference<LlmDecisionDto> latestDecisionCache = new AtomicReference<>();
-    // 记录最新一次推演时间戳，防止后台定时任务与开仓引擎并发重复推演
-    private final AtomicLong lastEvaluationTime = new AtomicLong(0L);
 
     public LlmDecisionDto getLatestDecision() {
         return latestDecisionCache.get();
-    }
-
-    /**
-     * 后台自主连续决策推演调度
-     * 仅当量化策略处于 RUNNING 且持仓槽位已满时进行行情观察推演；
-     * 存在空闲槽位时由 QuantStrategyEngine 主导推演并执行开仓，避免后台任务抢占冷却窗口却不下单。
-     */
-    @Scheduled(fixedRate = 12000)
-    public void backgroundAutonomousDecisionLoop() {
-        try {
-            StrategyConfig config = strategyConfigMapper.selectById(1L);
-            if (config == null || !"RUNNING".equalsIgnoreCase(config.getStatus())) {
-                return;
-            }
-            // 避免与实时开仓扫描线程高频并发重复推演 (至少间隔 10 秒)
-            if (System.currentTimeMillis() - lastEvaluationTime.get() < 10000L) {
-                return;
-            }
-
-            boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
-            int maxPositions = (config.getMaxActivePositions() != null && config.getMaxActivePositions() > 0)
-                    ? config.getMaxActivePositions() : 2;
-            LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
-                    .eq(TradingPosition::getStatus, "OPEN");
-            if (isPaper) {
-                posWrapper.eq(TradingPosition::getExchangeType, "PAPER");
-            } else {
-                posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
-            }
-            Long holdingCount = tradingPositionMapper.selectCount(posWrapper);
-            if (holdingCount == null || holdingCount < maxPositions) {
-                // 有空闲持仓槽位时交由 QuantStrategyEngine 统一推演与下单执行
-                return;
-            }
-
-            ExchangeGateway gateway = gatewayFactory.resolveGateway(config.getIsPaperMode());
-            String symbol = "BTCUSDT";
-            if (config.getTargetSymbols() != null && !config.getTargetSymbols().trim().isEmpty()) {
-                List<String> supported = new ArrayList<>();
-                for (String raw : config.getTargetSymbols().split(",")) {
-                    String s = raw != null ? raw.trim() : "";
-                    if (!s.isEmpty() && gateway.isSymbolSupported(s)) {
-                        supported.add(s);
-                    }
-                }
-                if (supported.isEmpty()) {
-                    return;
-                }
-                symbol = coinScanner.selectBestCandidate(supported);
-                if (symbol == null) {
-                    return;
-                }
-            } else if (config.getActiveSymbol() != null && !config.getActiveSymbol().trim().isEmpty()) {
-                symbol = config.getActiveSymbol().trim();
-            }
-            evaluateSymbol(symbol);
-        } catch (Exception e) {
-            log.trace("后台大模型自主推演循环心跳: {}", e.getMessage());
-        }
     }
 
     /**
@@ -170,12 +98,16 @@ public class QuantBrainService {
         }
     }
 
+    private boolean isStrategyRunning() {
+        StrategyConfig latest = strategyConfigMapper.selectById(1L);
+        return latest != null && "RUNNING".equalsIgnoreCase(latest.getStatus());
+    }
+
     /**
      * 对指定交易对进行大模型研判，支持 1~2 个大模型，2 个大模型时启用交叉验证
      * 严格防守门禁：量化策略未处于 RUNNING 状态时，拒绝任何大模型推演
      */
     public LlmDecisionDto evaluateSymbol(String symbol) {
-        lastEvaluationTime.set(System.currentTimeMillis());
         StrategyConfig config = strategyConfigMapper.selectById(1L);
         if (config == null || !"RUNNING".equalsIgnoreCase(config.getStatus())) {
             String currentStatus = config != null ? config.getStatus() : "null";
@@ -198,6 +130,12 @@ public class QuantBrainService {
             finalDecision = executeDualLlmCrossValidation(providers.get(0), providers.get(1), symbol, snapshot, startTime);
         } else {
             finalDecision = executeSingleLlmEvaluation(providers.get(0), symbol, snapshot, startTime);
+        }
+
+        // 若外部大模型 API 耗时期间用户已停止策略，拒绝更新缓存与落库，避免停机后仍出现新推演结果
+        if (!isStrategyRunning()) {
+            log.info("【大模型大脑】推演完成前策略已停止，放弃更新缓存与落库: symbol={}", symbol);
+            throw new BusinessException(ResultCode.STRATEGY_NOT_RUNNING.getCode(), "推演期间策略已停止，本次推演已取消");
         }
 
         latestDecisionCache.set(finalDecision);
@@ -367,6 +305,10 @@ public class QuantBrainService {
 
     private void saveDecisionLog(String provider, String modelName, String symbol, MarketSnapshot snapshot,
                                  LlmDecisionDto decision, boolean passed, String interceptReason, long latency) {
+        if (!isStrategyRunning()) {
+            log.info("【大模型大脑】策略已停止，跳过写入推演日志: symbol={}", symbol);
+            return;
+        }
         try {
             LlmDecisionLog logEntity = new LlmDecisionLog();
             logEntity.setProvider(provider);

@@ -1,0 +1,136 @@
+package com.bitmq.brain.service;
+
+import com.bitmq.brain.client.ClaudeLlmClient;
+import com.bitmq.brain.client.DeepSeekLlmClient;
+import com.bitmq.brain.client.GeminiLlmClient;
+import com.bitmq.brain.client.GlmLlmClient;
+import com.bitmq.brain.client.KimiLlmClient;
+import com.bitmq.brain.client.MinimaxLlmClient;
+import com.bitmq.brain.client.OpenAiLlmClient;
+import com.bitmq.brain.dto.LlmDecisionDto;
+import com.bitmq.brain.prompt.QuantPromptBuilder;
+import com.bitmq.common.exception.BusinessException;
+import com.bitmq.common.response.ResultCode;
+import com.bitmq.domain.entity.LlmDecisionLog;
+import com.bitmq.domain.entity.StrategyConfig;
+import com.bitmq.mapper.LlmDecisionLogMapper;
+import com.bitmq.mapper.StrategyConfigMapper;
+import com.bitmq.market.model.MarketSnapshot;
+import com.bitmq.market.service.MarketDataService;
+import com.bitmq.strategy.risk.BlackSwanRiskGuard;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+import java.math.BigDecimal;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+class QuantBrainServiceLifecycleTest {
+
+    private DeepSeekLlmClient deepSeekLlmClient;
+    private LlmDecisionLogMapper decisionLogMapper;
+    private StrategyConfigMapper strategyConfigMapper;
+    private MarketDataService marketDataService;
+    private QuantPromptBuilder promptBuilder;
+    private BlackSwanRiskGuard riskGuard;
+    private QuantBrainService quantBrainService;
+
+    @BeforeEach
+    void setUp() {
+        deepSeekLlmClient = Mockito.mock(DeepSeekLlmClient.class);
+        OpenAiLlmClient openAiLlmClient = Mockito.mock(OpenAiLlmClient.class);
+        ClaudeLlmClient claudeLlmClient = Mockito.mock(ClaudeLlmClient.class);
+        GeminiLlmClient geminiLlmClient = Mockito.mock(GeminiLlmClient.class);
+        MinimaxLlmClient minimaxLlmClient = Mockito.mock(MinimaxLlmClient.class);
+        KimiLlmClient kimiLlmClient = Mockito.mock(KimiLlmClient.class);
+        GlmLlmClient glmLlmClient = Mockito.mock(GlmLlmClient.class);
+        promptBuilder = Mockito.mock(QuantPromptBuilder.class);
+        marketDataService = Mockito.mock(MarketDataService.class);
+        riskGuard = Mockito.mock(BlackSwanRiskGuard.class);
+        decisionLogMapper = Mockito.mock(LlmDecisionLogMapper.class);
+        strategyConfigMapper = Mockito.mock(StrategyConfigMapper.class);
+
+        quantBrainService = new QuantBrainService(
+                deepSeekLlmClient,
+                openAiLlmClient,
+                claudeLlmClient,
+                geminiLlmClient,
+                minimaxLlmClient,
+                kimiLlmClient,
+                glmLlmClient,
+                promptBuilder,
+                marketDataService,
+                riskGuard,
+                decisionLogMapper,
+                strategyConfigMapper,
+                new ObjectMapper()
+        );
+    }
+
+    @Test
+    @DisplayName("策略未启动时直接调用 evaluateSymbol 应直接拒绝推演")
+    void shouldRejectEvaluateWhenStrategyStopped() {
+        StrategyConfig stopped = new StrategyConfig();
+        stopped.setId(1L);
+        stopped.setStatus("STOPPED");
+        when(strategyConfigMapper.selectById(1L)).thenReturn(stopped);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> quantBrainService.evaluateSymbol("BTCUSDT"));
+
+        assertEquals(ResultCode.STRATEGY_NOT_RUNNING.getCode(), ex.getCode());
+        verifyNoInteractions(deepSeekLlmClient, decisionLogMapper);
+    }
+
+    @Test
+    @DisplayName("LLM 推演请求飞行途中用户停止策略，应丢弃本次结果且不落库不更新缓存")
+    void shouldDiscardResultWhenStrategyStoppedMidEvaluation() {
+        StrategyConfig running = new StrategyConfig();
+        running.setId(1L);
+        running.setStatus("RUNNING");
+        running.setLlmProvider("DEEPSEEK");
+
+        StrategyConfig stopped = new StrategyConfig();
+        stopped.setId(1L);
+        stopped.setStatus("STOPPED");
+        stopped.setLlmProvider("DEEPSEEK");
+
+        when(strategyConfigMapper.selectById(1L)).thenReturn(running, stopped, stopped);
+
+        MarketSnapshot snapshot = MarketSnapshot.builder()
+                .symbol("BTCUSDT")
+                .currentPrice(new BigDecimal("95000"))
+                .build();
+        when(marketDataService.getSnapshot("BTCUSDT")).thenReturn(snapshot);
+        when(promptBuilder.buildSystemPrompt()).thenReturn("sys");
+        when(promptBuilder.buildUserPrompt(any(), anyString())).thenReturn("usr");
+        when(riskGuard.isSafeToOpen(any(), Mockito.anyInt())).thenReturn(true);
+
+        LlmDecisionDto mockDecision = LlmDecisionDto.builder()
+                .decision("BUY_LONG")
+                .confidence(85)
+                .suggestedLeverage(5)
+                .reasoning("test")
+                .build();
+        when(deepSeekLlmClient.generateDecision(anyString(), anyString(), any(), anyString()))
+                .thenReturn(mockDecision);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> quantBrainService.evaluateSymbol("BTCUSDT"));
+
+        assertEquals(ResultCode.STRATEGY_NOT_RUNNING.getCode(), ex.getCode());
+        verify(decisionLogMapper, never()).insert(any(LlmDecisionLog.class));
+        assertNull(quantBrainService.getLatestDecision());
+    }
+}

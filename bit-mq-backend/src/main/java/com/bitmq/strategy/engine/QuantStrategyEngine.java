@@ -1,8 +1,11 @@
 package com.bitmq.strategy.engine;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.bitmq.brain.dto.LlmDecisionDto;
 import com.bitmq.brain.service.QuantBrainService;
+import com.bitmq.common.exception.BusinessException;
+import com.bitmq.common.response.ResultCode;
 import com.bitmq.domain.entity.StrategyConfig;
 import com.bitmq.domain.entity.TradeOrder;
 import com.bitmq.domain.entity.TradingPosition;
@@ -118,9 +121,12 @@ public class QuantStrategyEngine {
     }
 
     public synchronized void startStrategy() {
+        getOrCreateConfig();
+        strategyConfigMapper.update(null, new LambdaUpdateWrapper<StrategyConfig>()
+                .eq(StrategyConfig::getId, 1L)
+                .set(StrategyConfig::getStatus, "RUNNING"));
         StrategyConfig config = getOrCreateConfig();
-        config.setStatus("RUNNING");
-        strategyConfigMapper.updateById(config);
+        lastTradeScanTime = 0L;
         currentState.set(StrategyState.SCANNING);
         if (config.getTargetSymbols() != null && !config.getTargetSymbols().trim().isEmpty()) {
             marketWebSocketClient.registerSymbols(Arrays.asList(config.getTargetSymbols().split(",")));
@@ -129,9 +135,10 @@ public class QuantStrategyEngine {
     }
 
     public synchronized void stopStrategy() {
-        StrategyConfig config = getOrCreateConfig();
-        config.setStatus("STOPPED");
-        strategyConfigMapper.updateById(config);
+        getOrCreateConfig();
+        strategyConfigMapper.update(null, new LambdaUpdateWrapper<StrategyConfig>()
+                .eq(StrategyConfig::getId, 1L)
+                .set(StrategyConfig::getStatus, "STOPPED"));
         currentState.set(StrategyState.STOPPED);
         log.info("【策略引擎】BitQuant 合约量化策略已暂停/停止");
     }
@@ -208,9 +215,17 @@ public class QuantStrategyEngine {
             for (TradingPosition pos : activePositions) {
                 monitorActivePosition(pos, gateway, config);
             }
+            activePositions = activePositions.stream()
+                    .filter(p -> "OPEN".equalsIgnoreCase(p.getStatus()))
+                    .collect(Collectors.toList());
         }
 
-        // 3. 动态更新策略引擎状态机阶段
+        // 3. 动态更新策略引擎状态机阶段（更新前二次确认策略仍处于运行状态，防止覆盖手动停止状态）
+        StrategyConfig latestStateCheck = strategyConfigMapper.selectById(1L);
+        if (latestStateCheck == null || !"RUNNING".equalsIgnoreCase(latestStateCheck.getStatus())) {
+            currentState.set(StrategyState.STOPPED);
+            return;
+        }
         if (activePositions == null || activePositions.isEmpty()) {
             currentState.set(StrategyState.SCANNING);
         } else {
@@ -342,11 +357,21 @@ public class QuantStrategyEngine {
             return;
         }
 
-        // 动态同步当前最优动量活跃候选币种至 activeSymbol (若发生变动)
+        // 动态同步当前最优动量活跃候选币种至 activeSymbol (仅更新 activeSymbol 字段，防止并发覆盖 status)
         if (!selectedSymbol.equalsIgnoreCase(config.getActiveSymbol())) {
+            strategyConfigMapper.update(null, new LambdaUpdateWrapper<StrategyConfig>()
+                    .eq(StrategyConfig::getId, 1L)
+                    .eq(StrategyConfig::getStatus, "RUNNING")
+                    .set(StrategyConfig::getActiveSymbol, selectedSymbol));
             config.setActiveSymbol(selectedSymbol);
-            strategyConfigMapper.updateById(config);
             log.info("【多币种扫描选币】动量巡检锁定最优候选币种: {}", selectedSymbol);
+        }
+
+        // 调用大模型前二次确认策略仍处于 RUNNING 状态
+        StrategyConfig preEvalConfig = getOrCreateConfig();
+        if (!"RUNNING".equalsIgnoreCase(preEvalConfig.getStatus())) {
+            currentState.set(StrategyState.STOPPED);
+            return;
         }
 
         // 开仓大模型研判节流控制：避免无持仓状态下每秒循环重复调用高开销的 LLM API (至少间隔 10 秒)
@@ -357,7 +382,17 @@ public class QuantStrategyEngine {
         lastTradeScanTime = now;
 
         // 调用大模型量化大脑进行综合技术面研判
-        LlmDecisionDto decision = quantBrainService.evaluateSymbol(selectedSymbol);
+        LlmDecisionDto decision;
+        try {
+            decision = quantBrainService.evaluateSymbol(selectedSymbol);
+        } catch (BusinessException be) {
+            if (ResultCode.STRATEGY_NOT_RUNNING.getCode() == be.getCode()) {
+                log.info("【策略引擎】策略已停止，终止本轮大模型推演: symbol={}", selectedSymbol);
+                currentState.set(StrategyState.STOPPED);
+                return;
+            }
+            throw be;
+        }
 
         // 大模型 API 耗时期间策略可能被用户手动暂停，开仓前必须二次确认状态仍为 RUNNING
         StrategyConfig latestConfig = getOrCreateConfig();
@@ -761,17 +796,21 @@ public class QuantStrategyEngine {
             config.setCircuitBreakerActive(0);
             strategyConfigMapper.insert(config);
         } else {
+            LambdaUpdateWrapper<StrategyConfig> patchWrapper = new LambdaUpdateWrapper<StrategyConfig>()
+                    .eq(StrategyConfig::getId, config.getId());
             boolean needUpdate = false;
             if (config.getMaxActivePositions() == null) {
                 config.setMaxActivePositions(2);
+                patchWrapper.set(StrategyConfig::getMaxActivePositions, 2);
                 needUpdate = true;
             }
             if (config.getMinMarginAmount() == null) {
                 config.setMinMarginAmount(new BigDecimal("10.00"));
+                patchWrapper.set(StrategyConfig::getMinMarginAmount, new BigDecimal("10.00"));
                 needUpdate = true;
             }
             if (needUpdate) {
-                strategyConfigMapper.updateById(config);
+                strategyConfigMapper.update(null, patchWrapper);
             }
         }
         return config;

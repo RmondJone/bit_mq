@@ -1,6 +1,7 @@
 package com.bitmq.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.bitmq.common.exception.BusinessException;
 import com.bitmq.common.response.Result;
 import com.bitmq.domain.dto.StrategyStatusResponseDto;
@@ -109,25 +110,35 @@ public class AppStrategyController {
             }
         }
 
+        LambdaUpdateWrapper<StrategyConfig> updateWrapper = new LambdaUpdateWrapper<StrategyConfig>()
+                .eq(StrategyConfig::getId, config.getId());
+        boolean hasUpdate = false;
+
         if (param.getTargetSymbols() != null && !param.getTargetSymbols().trim().isEmpty()) {
             String symbols = param.getTargetSymbols().trim();
-            config.setTargetSymbols(symbols);
+            updateWrapper.set(StrategyConfig::getTargetSymbols, symbols);
+            hasUpdate = true;
             marketWebSocketClient.registerSymbols(Arrays.asList(symbols.split(",")));
         }
         if (param.getLeverage() != null) {
-            config.setLeverage(param.getLeverage());
+            updateWrapper.set(StrategyConfig::getLeverage, param.getLeverage());
+            hasUpdate = true;
         }
         if (param.getMaxActivePositions() != null && param.getMaxActivePositions() > 0) {
-            config.setMaxActivePositions(param.getMaxActivePositions());
+            updateWrapper.set(StrategyConfig::getMaxActivePositions, param.getMaxActivePositions());
+            hasUpdate = true;
         }
         if (param.getMinMarginAmount() != null && param.getMinMarginAmount().compareTo(BigDecimal.ZERO) > 0) {
-            config.setMinMarginAmount(param.getMinMarginAmount());
+            updateWrapper.set(StrategyConfig::getMinMarginAmount, param.getMinMarginAmount());
+            hasUpdate = true;
         }
         if (param.getIsPaperMode() != null) {
-            config.setIsPaperMode(param.getIsPaperMode());
+            updateWrapper.set(StrategyConfig::getIsPaperMode, param.getIsPaperMode());
+            hasUpdate = true;
         }
         if (param.getLlmProvider() != null && !param.getLlmProvider().trim().isEmpty()) {
-            config.setLlmProvider(param.getLlmProvider().trim());
+            updateWrapper.set(StrategyConfig::getLlmProvider, param.getLlmProvider().trim());
+            hasUpdate = true;
         }
         if (param.getActiveExchange() != null && !param.getActiveExchange().trim().isEmpty()) {
             String targetExchange = param.getActiveExchange().trim().toUpperCase();
@@ -140,7 +151,8 @@ public class AppStrategyController {
             if (targetAcc == null || targetAcc.getApiKey() == null || targetAcc.getApiKey().trim().isEmpty()) {
                 throw new BusinessException("请先在系统设置中配置并保存 " + targetExchange + " 的 API 凭证后再启用接入");
             }
-            config.setActiveExchange(targetExchange);
+            updateWrapper.set(StrategyConfig::getActiveExchange, targetExchange);
+            hasUpdate = true;
             List<ExchangeAccount> liveAccounts = exchangeAccountMapper.selectList(
                     new LambdaQueryWrapper<ExchangeAccount>().ne(ExchangeAccount::getExchangeType, "PAPER")
             );
@@ -152,7 +164,9 @@ public class AppStrategyController {
                 }
             }
         }
-        strategyConfigMapper.updateById(config);
+        if (hasUpdate) {
+            strategyConfigMapper.update(null, updateWrapper);
+        }
         return Result.success();
     }
 
