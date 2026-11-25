@@ -9,20 +9,28 @@ import com.bitmq.exchange.model.ExchangePositionInfo;
 import com.bitmq.mapper.ExchangeAccountMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import okhttp3.*;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -35,10 +43,20 @@ public class OkxFuturesGateway implements ExchangeGateway {
     private final ObjectMapper objectMapper;
 
     private static final String REST_BASE_URL = "https://www.okx.com";
+    private static final long POS_MODE_TTL_MS = 60_000L;
 
     String restBaseUrl = REST_BASE_URL;
 
+    private record InstrumentMeta(BigDecimal ctVal, BigDecimal lotSz, BigDecimal minSz) {
+    }
+
     private final LiveBalanceCache balanceCache = new LiveBalanceCache();
+    private final ConcurrentHashMap<String, String> symbolMarginMode = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, InstrumentMeta> instrumentCache = new ConcurrentHashMap<>();
+
+    private volatile String cachedPosMode;
+    private volatile String cachedPosModeKey;
+    private volatile long cachedPosModeTimeMs;
 
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
@@ -151,14 +169,29 @@ public class OkxFuturesGateway implements ExchangeGateway {
                 for (JsonNode item : data) {
                     BigDecimal posAmt = parseDecimal(item.path("pos").asText("0"));
                     if (posAmt.compareTo(BigDecimal.ZERO) != 0) {
-                        String side = "long".equalsIgnoreCase(item.path("posSide").asText()) ? "LONG" : "SHORT";
+                        String rawPosSide = item.path("posSide").asText("");
+                        String side;
+                        if ("long".equalsIgnoreCase(rawPosSide)) {
+                            side = "LONG";
+                        } else if ("short".equalsIgnoreCase(rawPosSide)) {
+                            side = "SHORT";
+                        } else {
+                            // net 单向持仓模式下 pos > 0 为多单，pos < 0 为空单
+                            side = posAmt.compareTo(BigDecimal.ZERO) > 0 ? "LONG" : "SHORT";
+                        }
+                        String instId = item.path("instId").asText();
+                        InstrumentMeta meta = resolveInstrumentMeta(instId);
+                        BigDecimal coinQty = (meta != null && meta.ctVal().compareTo(BigDecimal.ZERO) > 0)
+                                ? posAmt.abs().multiply(meta.ctVal())
+                                : posAmt.abs();
+
                         result.add(ExchangePositionInfo.builder()
                                 .exchangeType("OKX")
-                                .symbol(item.path("instId").asText())
+                                .symbol(instId)
                                 .side(side)
                                 .entryPrice(parseDecimal(item.path("avgPx").asText("0")))
                                 .markPrice(parseDecimal(item.path("markPx").asText("0")))
-                                .quantity(posAmt.abs())
+                                .quantity(coinQty)
                                 .marginAmount(parseDecimal(item.path("margin").asText("0")))
                                 .leverage(item.path("lever").asInt(5))
                                 .liquidationPrice(parseDecimal(item.path("liqPx").asText("0")))
@@ -184,12 +217,36 @@ public class OkxFuturesGateway implements ExchangeGateway {
             String path = "/api/v5/trade/order";
             String instId = toOkxInstId(param.getSymbol());
             String side = param.getSide().toLowerCase();
+            String tdMode = symbolMarginMode.getOrDefault(instId, "isolated");
+            BigDecimal contractSz = convertCoinQtyToContracts(instId, param.getQuantity());
+            if (contractSz.compareTo(BigDecimal.ZERO) <= 0) {
+                return ExchangeOrderResult.builder().success(false).errorMessage("OKX 换算合约张数无效").build();
+            }
 
-            String jsonBody = String.format(
-                    "{\"instId\":\"%s\",\"tdMode\":\"isolated\",\"side\":\"%s\",\"ordType\":\"market\",\"sz\":\"%s\"}",
-                    instId, side, param.getQuantity().toPlainString()
-            );
+            ObjectNode payload = objectMapper.createObjectNode();
+            payload.put("instId", instId);
+            payload.put("tdMode", tdMode);
+            payload.put("side", side);
 
+            boolean isLimit = "LIMIT".equalsIgnoreCase(param.getOrderType()) && param.getPrice() != null;
+            payload.put("ordType", isLimit ? "limit" : "market");
+            if (isLimit) {
+                payload.put("px", param.getPrice().toPlainString());
+            }
+            payload.put("sz", contractSz.toPlainString());
+
+            String posMode = resolvePosMode(acc);
+            if ("long_short_mode".equalsIgnoreCase(posMode)) {
+                String targetPosSide = resolveOkxPosSide(param);
+                payload.put("posSide", targetPosSide);
+            } else if ("CLOSE".equalsIgnoreCase(param.getAction())) {
+                payload.put("reduceOnly", true);
+            }
+            if (!isEmpty(param.getClientOrderId())) {
+                payload.put("clOrdId", sanitizeOkxClOrdId(param.getClientOrderId()));
+            }
+
+            String jsonBody = objectMapper.writeValueAsString(payload);
             Request request = buildSignedRequest(acc, "POST", path, jsonBody);
 
             try (Response response = httpClient.newCall(request).execute()) {
@@ -200,7 +257,14 @@ public class OkxFuturesGateway implements ExchangeGateway {
                 }
                 JsonNode node = objectMapper.readTree(respBody);
                 if ("0".equals(node.path("code").asText())) {
-                    JsonNode dataItem = node.path("data").get(0);
+                    JsonNode dataArr = node.path("data");
+                    JsonNode dataItem = dataArr.isArray() && !dataArr.isEmpty() ? dataArr.get(0) : objectMapper.createObjectNode();
+                    String sCode = dataItem.path("sCode").asText("0");
+                    if (!"0".equals(sCode)) {
+                        String sMsg = dataItem.path("sMsg").asText("OKX 委托被拒");
+                        log.warn("OKX 下单明细被拒: sCode={}, sMsg={}", sCode, sMsg);
+                        return ExchangeOrderResult.builder().success(false).errorMessage(sMsg).build();
+                    }
                     return ExchangeOrderResult.builder()
                             .orderId(dataItem.path("ordId").asText())
                             .clientOrderId(dataItem.path("clOrdId").asText())
@@ -220,16 +284,57 @@ public class OkxFuturesGateway implements ExchangeGateway {
 
     @Override
     public boolean cancelOrder(String symbol, String orderId) {
-        return true;
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey()) || isEmpty(orderId)) {
+            return false;
+        }
+        try {
+            ObjectNode payload = objectMapper.createObjectNode();
+            payload.put("instId", toOkxInstId(symbol));
+            payload.put("ordId", orderId);
+            Request request = buildSignedRequest(acc, "POST", "/api/v5/trade/cancel-order", objectMapper.writeValueAsString(payload));
+            try (Response response = httpClient.newCall(request).execute()) {
+                String respBody = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    log.warn("OKX 撤单 HTTP 失败: status={}, body={}", response.code(), respBody);
+                    return false;
+                }
+                JsonNode node = objectMapper.readTree(respBody);
+                return "0".equals(node.path("code").asText());
+            }
+        } catch (Exception e) {
+            log.warn("OKX 撤单异常: {}", e.getMessage());
+            return false;
+        }
     }
 
     @Override
     public boolean setLeverage(String symbol, int leverage) {
-        return true;
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey())) {
+            return false;
+        }
+        String instId = toOkxInstId(symbol);
+        String tdMode = symbolMarginMode.getOrDefault(instId, "isolated");
+        String posMode = resolvePosMode(acc);
+
+        // 逐仓 + 双向持仓模式下，OKX 要求分别指定 long 和 short 的杠杆
+        if ("isolated".equals(tdMode) && "long_short_mode".equalsIgnoreCase(posMode)) {
+            boolean okLong = sendSetLeverage(acc, instId, leverage, tdMode, "long");
+            boolean okShort = sendSetLeverage(acc, instId, leverage, tdMode, "short");
+            return okLong && okShort;
+        }
+        return sendSetLeverage(acc, instId, leverage, tdMode, null);
     }
 
     @Override
     public boolean setMarginMode(String symbol, String marginMode) {
+        // OKX V5 的全仓/逐仓在下单时通过 tdMode 参数指定
+        String instId = toOkxInstId(symbol);
+        String tdMode = ("CROSSED".equalsIgnoreCase(marginMode) || "CROSS".equalsIgnoreCase(marginMode))
+                ? "cross"
+                : "isolated";
+        symbolMarginMode.put(instId, tdMode);
         return true;
     }
 
@@ -238,20 +343,139 @@ public class OkxFuturesGateway implements ExchangeGateway {
         try {
             String instId = toOkxInstId(symbol);
             Request request = new Request.Builder()
-                    .url(REST_BASE_URL + "/api/v5/market/ticker?instId=" + instId)
+                    .url(restBaseUrl + "/api/v5/market/ticker?instId=" + instId)
                     .get()
                     .build();
             try (Response response = httpClient.newCall(request).execute()) {
                 if (response.isSuccessful() && response.body() != null) {
                     JsonNode node = objectMapper.readTree(response.body().string());
                     if ("0".equals(node.path("code").asText())) {
-                        return new BigDecimal(node.path("data").get(0).path("last").asText("0"));
+                        return parseDecimal(node.path("data").get(0).path("last").asText("0"));
                     }
                 }
             }
         } catch (Exception ignored) {
         }
         return BigDecimal.ZERO;
+    }
+
+    private boolean sendSetLeverage(ExchangeAccount acc, String instId, int leverage, String mgnMode, String posSide) {
+        try {
+            ObjectNode payload = objectMapper.createObjectNode();
+            payload.put("instId", instId);
+            payload.put("lever", String.valueOf(leverage));
+            payload.put("mgnMode", mgnMode);
+            if (posSide != null) {
+                payload.put("posSide", posSide);
+            }
+            Request request = buildSignedRequest(acc, "POST", "/api/v5/account/set-leverage", objectMapper.writeValueAsString(payload));
+            try (Response response = httpClient.newCall(request).execute()) {
+                String respBody = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    log.warn("【OKX 实盘】设置杠杆 HTTP 失败: instId={}, status={}, body={}", instId, response.code(), respBody);
+                    return false;
+                }
+                JsonNode node = objectMapper.readTree(respBody);
+                if ("0".equals(node.path("code").asText())) {
+                    log.info("【OKX 实盘】同步杠杆成功: instId={}, leverage={}x, mgnMode={}, posSide={}", instId, leverage, mgnMode, posSide);
+                    return true;
+                }
+                log.warn("【OKX 实盘】设置杠杆失败: instId={}, code={}, msg={}", instId, node.path("code").asText(), node.path("msg").asText());
+            }
+        } catch (Exception e) {
+            log.warn("【OKX 实盘】设置杠杆异常: {}", e.getMessage());
+        }
+        return false;
+    }
+
+    private String resolvePosMode(ExchangeAccount acc) {
+        String key = acc.getApiKey() + "|" + acc.getIsTestnet();
+        long now = System.currentTimeMillis();
+        if (cachedPosMode != null && Objects.equals(cachedPosModeKey, key) && (now - cachedPosModeTimeMs) < POS_MODE_TTL_MS) {
+            return cachedPosMode;
+        }
+        try {
+            Request request = buildSignedRequest(acc, "GET", "/api/v5/account/config", null);
+            try (Response response = httpClient.newCall(request).execute()) {
+                if (response.isSuccessful() && response.body() != null) {
+                    JsonNode root = objectMapper.readTree(response.body().string());
+                    if ("0".equals(root.path("code").asText()) && root.path("data").isArray() && !root.path("data").isEmpty()) {
+                        String posMode = root.path("data").get(0).path("posMode").asText("net_mode");
+                        cachedPosMode = posMode;
+                        cachedPosModeKey = key;
+                        cachedPosModeTimeMs = now;
+                        return posMode;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("OKX 获取持仓模式降级为 net_mode: {}", e.getMessage());
+        }
+        return cachedPosMode != null ? cachedPosMode : "net_mode";
+    }
+
+    private InstrumentMeta resolveInstrumentMeta(String instId) {
+        InstrumentMeta cached = instrumentCache.get(instId);
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            Request request = new Request.Builder()
+                    .url(restBaseUrl + "/api/v5/public/instruments?instType=SWAP&instId=" + instId)
+                    .get()
+                    .build();
+            try (Response response = httpClient.newCall(request).execute()) {
+                if (response.isSuccessful() && response.body() != null) {
+                    JsonNode root = objectMapper.readTree(response.body().string());
+                    if ("0".equals(root.path("code").asText()) && root.path("data").isArray() && !root.path("data").isEmpty()) {
+                        JsonNode item = root.path("data").get(0);
+                        BigDecimal ctVal = parseDecimal(item.path("ctVal").asText("1"));
+                        BigDecimal lotSz = parseDecimal(item.path("lotSz").asText("1"));
+                        BigDecimal minSz = parseDecimal(item.path("minSz").asText("1"));
+                        if (ctVal.compareTo(BigDecimal.ZERO) > 0 && lotSz.compareTo(BigDecimal.ZERO) > 0) {
+                            InstrumentMeta meta = new InstrumentMeta(ctVal, lotSz, minSz.compareTo(BigDecimal.ZERO) > 0 ? minSz : lotSz);
+                            instrumentCache.put(instId, meta);
+                            return meta;
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("OKX 获取合约面值参数失败 {}: {}", instId, e.getMessage());
+        }
+        return null;
+    }
+
+    BigDecimal convertCoinQtyToContracts(String instId, BigDecimal coinQty) {
+        if (coinQty == null || coinQty.compareTo(BigDecimal.ZERO) <= 0) {
+            return BigDecimal.ZERO;
+        }
+        InstrumentMeta meta = resolveInstrumentMeta(instId);
+        if (meta == null) {
+            return coinQty;
+        }
+        BigDecimal rawContracts = coinQty.divide(meta.ctVal(), 8, RoundingMode.DOWN);
+        BigDecimal steps = rawContracts.divideToIntegralValue(meta.lotSz());
+        BigDecimal aligned = steps.multiply(meta.lotSz());
+        if (aligned.compareTo(meta.minSz()) < 0) {
+            aligned = meta.minSz();
+        }
+        return aligned.stripTrailingZeros();
+    }
+
+    private String resolveOkxPosSide(ExchangeOrderParam param) {
+        if (!isEmpty(param.getPositionSide())) {
+            return param.getPositionSide().toLowerCase();
+        }
+        if ("CLOSE".equalsIgnoreCase(param.getAction())) {
+            return "BUY".equalsIgnoreCase(param.getSide()) ? "short" : "long";
+        }
+        return "BUY".equalsIgnoreCase(param.getSide()) ? "long" : "short";
+    }
+
+    private String sanitizeOkxClOrdId(String raw) {
+        String cleaned = raw.replaceAll("[^A-Za-z0-9]", "");
+        return cleaned.length() > 32 ? cleaned.substring(0, 32) : cleaned;
     }
 
     private String toOkxInstId(String symbol) {

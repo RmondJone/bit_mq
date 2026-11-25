@@ -11,7 +11,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import okhttp3.*;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.Mac;
@@ -35,6 +39,9 @@ public class BinanceFuturesGateway implements ExchangeGateway {
 
     private static final String MAINNET_URL = "https://fapi.binance.com";
     private static final String TESTNET_URL = "https://testnet.binancefuture.com";
+
+    String mainnetUrl = MAINNET_URL;
+    String testnetUrl = TESTNET_URL;
 
     private final LiveBalanceCache balanceCache = new LiveBalanceCache();
 
@@ -65,7 +72,7 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             return new LiveBalanceCache.BalancePair(BigDecimal.ZERO, BigDecimal.ZERO);
         }
         try {
-            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = resolveBaseUrl(acc);
             long timestamp = System.currentTimeMillis();
             String query = "timestamp=" + timestamp + "&recvWindow=10000";
             String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
@@ -126,9 +133,9 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             return result;
         }
         try {
-            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = resolveBaseUrl(acc);
             long timestamp = System.currentTimeMillis();
-            String query = "timestamp=" + timestamp;
+            String query = "timestamp=" + timestamp + "&recvWindow=10000";
             String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
 
             Request request = new Request.Builder()
@@ -138,26 +145,29 @@ public class BinanceFuturesGateway implements ExchangeGateway {
                     .build();
 
             try (Response response = httpClient.newCall(request).execute()) {
-                if (response.isSuccessful() && response.body() != null) {
-                    JsonNode array = objectMapper.readTree(response.body().string());
-                    for (JsonNode item : array) {
-                        BigDecimal amt = new BigDecimal(item.path("positionAmt").asText("0"));
-                        if (amt.compareTo(BigDecimal.ZERO) != 0) {
-                            String side = amt.compareTo(BigDecimal.ZERO) > 0 ? "LONG" : "SHORT";
-                            result.add(ExchangePositionInfo.builder()
-                                    .exchangeType("BINANCE")
-                                    .symbol(item.path("symbol").asText())
-                                    .side(side)
-                                    .entryPrice(new BigDecimal(item.path("entryPrice").asText("0")))
-                                    .markPrice(new BigDecimal(item.path("markPrice").asText("0")))
-                                    .quantity(amt.abs())
-                                    .marginAmount(new BigDecimal(item.path("isolatedMargin").asText("0")))
-                                    .leverage(item.path("leverage").asInt(5))
-                                    .liquidationPrice(new BigDecimal(item.path("liquidationPrice").asText("0")))
-                                    .unrealizedPnl(new BigDecimal(item.path("unRealizedProfit").asText("0")))
-                                    .unrealizedPnlPct(BigDecimal.ZERO)
-                                    .build());
-                        }
+                String respBody = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    log.warn("币安查询持仓 HTTP 失败: status={}, body={}", response.code(), respBody);
+                    return result;
+                }
+                JsonNode array = objectMapper.readTree(respBody);
+                for (JsonNode item : array) {
+                    BigDecimal amt = parseDecimal(item.path("positionAmt").asText("0"));
+                    if (amt.compareTo(BigDecimal.ZERO) != 0) {
+                        String side = amt.compareTo(BigDecimal.ZERO) > 0 ? "LONG" : "SHORT";
+                        result.add(ExchangePositionInfo.builder()
+                                .exchangeType("BINANCE")
+                                .symbol(item.path("symbol").asText())
+                                .side(side)
+                                .entryPrice(parseDecimal(item.path("entryPrice").asText("0")))
+                                .markPrice(parseDecimal(item.path("markPrice").asText("0")))
+                                .quantity(amt.abs())
+                                .marginAmount(parseDecimal(item.path("isolatedMargin").asText("0")))
+                                .leverage(item.path("leverage").asInt(5))
+                                .liquidationPrice(parseDecimal(item.path("liquidationPrice").asText("0")))
+                                .unrealizedPnl(parseDecimal(item.path("unRealizedProfit").asText("0")))
+                                .unrealizedPnlPct(BigDecimal.ZERO)
+                                .build());
                     }
                 }
             }
@@ -174,7 +184,7 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             return ExchangeOrderResult.builder().success(false).errorMessage("币安账户凭证未配置").build();
         }
         try {
-            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = resolveBaseUrl(acc);
             long timestamp = System.currentTimeMillis();
             String side = param.getSide().toUpperCase();
             String type = param.getOrderType().toUpperCase();
@@ -183,7 +193,8 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             sb.append("symbol=").append(param.getSymbol())
                     .append("&side=").append(side)
                     .append("&type=").append(type)
-                    .append("&quantity=").append(param.getQuantity().toPlainString());
+                    .append("&quantity=").append(param.getQuantity().toPlainString())
+                    .append("&newOrderRespType=RESULT");
 
             if ("CLOSE".equalsIgnoreCase(param.getAction())) {
                 sb.append("&reduceOnly=true");
@@ -191,7 +202,7 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             if ("LIMIT".equalsIgnoreCase(type) && param.getPrice() != null) {
                 sb.append("&price=").append(param.getPrice().toPlainString()).append("&timeInForce=GTC");
             }
-            sb.append("&timestamp=").append(timestamp);
+            sb.append("&recvWindow=10000&timestamp=").append(timestamp);
 
             String query = sb.toString();
             String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
@@ -204,20 +215,29 @@ public class BinanceFuturesGateway implements ExchangeGateway {
                     .build();
 
             try (Response response = httpClient.newCall(request).execute()) {
-                if (response.isSuccessful() && response.body() != null) {
-                    JsonNode node = objectMapper.readTree(response.body().string());
+                String respBody = response.body() != null ? response.body().string() : "";
+                if (response.isSuccessful() && !respBody.isEmpty()) {
+                    JsonNode node = objectMapper.readTree(respBody);
+                    BigDecimal avgPrice = parseDecimal(node.path("avgPrice").asText("0"));
+                    BigDecimal executedQty = parseDecimal(node.path("executedQty").asText("0"));
+                    BigDecimal cumQuote = parseDecimal(node.path("cumQuote").asText("0"));
+                    if (avgPrice.compareTo(BigDecimal.ZERO) <= 0
+                            && executedQty.compareTo(BigDecimal.ZERO) > 0
+                            && cumQuote.compareTo(BigDecimal.ZERO) > 0) {
+                        avgPrice = cumQuote.divide(executedQty, 6, RoundingMode.HALF_UP);
+                    }
                     return ExchangeOrderResult.builder()
                             .orderId(node.path("orderId").asText())
                             .clientOrderId(node.path("clientOrderId").asText())
                             .symbol(param.getSymbol())
-                            .avgPrice(new BigDecimal(node.path("avgPrice").asText("0")))
-                            .executedQty(new BigDecimal(node.path("executedQty").asText("0")))
-                            .cumQuote(new BigDecimal(node.path("cumQuote").asText("0")))
+                            .avgPrice(avgPrice.compareTo(BigDecimal.ZERO) > 0 ? avgPrice : null)
+                            .executedQty(executedQty)
+                            .cumQuote(cumQuote)
                             .status(node.path("status").asText())
                             .success(true)
                             .build();
                 } else {
-                    String err = response.body() != null ? response.body().string() : "HTTP " + response.code();
+                    String err = !respBody.isEmpty() ? respBody : "HTTP " + response.code();
                     log.error("币安下单失败: {}", err);
                     return ExchangeOrderResult.builder().success(false).errorMessage(err).build();
                 }
@@ -230,7 +250,33 @@ public class BinanceFuturesGateway implements ExchangeGateway {
 
     @Override
     public boolean cancelOrder(String symbol, String orderId) {
-        return true;
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey()) || isEmpty(orderId)) {
+            return false;
+        }
+        try {
+            String baseUrl = resolveBaseUrl(acc);
+            long timestamp = System.currentTimeMillis();
+            String query = "symbol=" + symbol + "&orderId=" + orderId + "&recvWindow=10000&timestamp=" + timestamp;
+            String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
+
+            Request request = new Request.Builder()
+                    .url(baseUrl + "/fapi/v1/order?" + query + "&signature=" + signature)
+                    .addHeader("X-MBX-APIKEY", aesCryptoUtil.decrypt(acc.getApiKey()))
+                    .delete()
+                    .build();
+
+            try (Response response = httpClient.newCall(request).execute()) {
+                if (response.isSuccessful()) {
+                    return true;
+                }
+                String err = response.body() != null ? response.body().string() : "HTTP " + response.code();
+                log.warn("【币安实盘】撤单失败: symbol={}, orderId={}, err={}", symbol, orderId, err);
+            }
+        } catch (Exception e) {
+            log.warn("【币安实盘】撤单异常: {}", e.getMessage());
+        }
+        return false;
     }
 
     @Override
@@ -240,9 +286,9 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             return false;
         }
         try {
-            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = resolveBaseUrl(acc);
             long timestamp = System.currentTimeMillis();
-            String query = "symbol=" + symbol + "&leverage=" + leverage + "&timestamp=" + timestamp;
+            String query = "symbol=" + symbol + "&leverage=" + leverage + "&recvWindow=10000&timestamp=" + timestamp;
             String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
 
             RequestBody body = RequestBody.create("", MediaType.parse("application/x-www-form-urlencoded"));
@@ -274,10 +320,10 @@ public class BinanceFuturesGateway implements ExchangeGateway {
             return false;
         }
         try {
-            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = resolveBaseUrl(acc);
             long timestamp = System.currentTimeMillis();
             String type = "ISOLATED".equalsIgnoreCase(marginMode) ? "ISOLATED" : "CROSSED";
-            String query = "symbol=" + symbol + "&marginType=" + type + "&timestamp=" + timestamp;
+            String query = "symbol=" + symbol + "&marginType=" + type + "&recvWindow=10000&timestamp=" + timestamp;
             String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
 
             RequestBody body = RequestBody.create("", MediaType.parse("application/x-www-form-urlencoded"));
@@ -288,10 +334,16 @@ public class BinanceFuturesGateway implements ExchangeGateway {
                     .build();
 
             try (Response response = httpClient.newCall(request).execute()) {
+                String respBody = response.body() != null ? response.body().string() : "";
                 if (response.isSuccessful()) {
                     log.info("【币安实盘】成功设置交易对 {} 保证金模式为 {}", symbol, type);
                     return true;
                 }
+                // -4046: No need to change margin type，已是目标模式
+                if (respBody.contains("-4046")) {
+                    return true;
+                }
+                log.warn("【币安实盘】设置保证金模式失败: symbol={}, type={}, err={}", symbol, type, respBody);
             }
         } catch (Exception e) {
             log.error("【币安实盘】设置保证金模式异常: {}", e.getMessage());
@@ -315,6 +367,10 @@ public class BinanceFuturesGateway implements ExchangeGateway {
         } catch (Exception ignored) {
         }
         return BigDecimal.ZERO;
+    }
+
+    private String resolveBaseUrl(ExchangeAccount acc) {
+        return Integer.valueOf(1).equals(acc.getIsTestnet()) ? testnetUrl : mainnetUrl;
     }
 
     private ExchangeAccount getAccount() {

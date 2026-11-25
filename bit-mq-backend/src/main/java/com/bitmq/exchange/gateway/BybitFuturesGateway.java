@@ -9,9 +9,14 @@ import com.bitmq.exchange.model.ExchangePositionInfo;
 import com.bitmq.mapper.ExchangeAccountMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import okhttp3.*;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.Mac;
@@ -33,6 +38,9 @@ public class BybitFuturesGateway implements ExchangeGateway {
 
     private static final String MAINNET_URL = "https://api.bybit.com";
     private static final String TESTNET_URL = "https://api-testnet.bybit.com";
+
+    String mainnetUrl = MAINNET_URL;
+    String testnetUrl = TESTNET_URL;
 
     private final LiveBalanceCache balanceCache = new LiveBalanceCache();
 
@@ -63,7 +71,7 @@ public class BybitFuturesGateway implements ExchangeGateway {
             return new LiveBalanceCache.BalancePair(BigDecimal.ZERO, BigDecimal.ZERO);
         }
         try {
-            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = resolveBaseUrl(acc);
             long timestamp = System.currentTimeMillis();
             String path = "/v5/account/wallet-balance?accountType=UNIFIED&coin=USDT";
             String query = "accountType=UNIFIED&coin=USDT";
@@ -154,7 +162,7 @@ public class BybitFuturesGateway implements ExchangeGateway {
             return result;
         }
         try {
-            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
+            String baseUrl = resolveBaseUrl(acc);
             long timestamp = System.currentTimeMillis();
             String path = "/v5/position/list?category=linear&settleCoin=USDT";
             String query = "category=linear&settleCoin=USDT";
@@ -170,29 +178,34 @@ public class BybitFuturesGateway implements ExchangeGateway {
                     .build();
 
             try (Response response = httpClient.newCall(request).execute()) {
-                if (response.isSuccessful() && response.body() != null) {
-                    JsonNode node = objectMapper.readTree(response.body().string());
-                    if (node.path("retCode").asInt() == 0) {
-                        JsonNode list = node.path("result").path("list");
-                        for (JsonNode item : list) {
-                            BigDecimal size = new BigDecimal(item.path("size").asText("0"));
-                            if (size.compareTo(BigDecimal.ZERO) > 0) {
-                                String side = "Buy".equalsIgnoreCase(item.path("side").asText()) ? "LONG" : "SHORT";
-                                result.add(ExchangePositionInfo.builder()
-                                        .exchangeType("BYBIT")
-                                        .symbol(item.path("symbol").asText())
-                                        .side(side)
-                                        .entryPrice(new BigDecimal(item.path("avgPrice").asText("0")))
-                                        .markPrice(new BigDecimal(item.path("markPrice").asText("0")))
-                                        .quantity(size)
-                                        .marginAmount(new BigDecimal(item.path("positionIM").asText("0")))
-                                        .leverage(item.path("leverage").asInt(5))
-                                        .liquidationPrice(new BigDecimal(item.path("liqPrice").asText("0")))
-                                        .unrealizedPnl(new BigDecimal(item.path("unrealisedPnl").asText("0")))
-                                        .unrealizedPnlPct(BigDecimal.ZERO)
-                                        .build());
-                            }
-                        }
+                String respBody = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    log.warn("Bybit 获取持仓 HTTP 失败: status={}, body={}", response.code(), respBody);
+                    return result;
+                }
+                JsonNode node = objectMapper.readTree(respBody);
+                if (node.path("retCode").asInt(-1) != 0) {
+                    log.warn("Bybit 获取持仓业务错误: retCode={}, retMsg={}", node.path("retCode").asInt(), node.path("retMsg").asText());
+                    return result;
+                }
+                JsonNode list = node.path("result").path("list");
+                for (JsonNode item : list) {
+                    BigDecimal size = parseDecimal(item.path("size").asText("0"));
+                    if (size.compareTo(BigDecimal.ZERO) > 0) {
+                        String side = "Buy".equalsIgnoreCase(item.path("side").asText()) ? "LONG" : "SHORT";
+                        result.add(ExchangePositionInfo.builder()
+                                .exchangeType("BYBIT")
+                                .symbol(item.path("symbol").asText())
+                                .side(side)
+                                .entryPrice(parseDecimal(item.path("avgPrice").asText("0")))
+                                .markPrice(parseDecimal(item.path("markPrice").asText("0")))
+                                .quantity(size)
+                                .marginAmount(parseDecimal(item.path("positionIM").asText("0")))
+                                .leverage(item.path("leverage").asInt(5))
+                                .liquidationPrice(parseDecimal(item.path("liqPrice").asText("0")))
+                                .unrealizedPnl(parseDecimal(item.path("unrealisedPnl").asText("0")))
+                                .unrealizedPnlPct(BigDecimal.ZERO)
+                                .build());
                     }
                 }
             }
@@ -209,63 +222,144 @@ public class BybitFuturesGateway implements ExchangeGateway {
             return ExchangeOrderResult.builder().success(false).errorMessage("Bybit 账户凭证未配置").build();
         }
         try {
-            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
-            long timestamp = System.currentTimeMillis();
-            String path = "/v5/order/create";
-            String side = "BUY".equalsIgnoreCase(param.getSide()) ? "Buy" : "Sell";
-
-            String jsonBody = String.format(
-                    "{\"category\":\"linear\",\"symbol\":\"%s\",\"side\":\"%s\",\"orderType\":\"Market\",\"qty\":\"%s\"}",
-                    param.getSymbol(), side, param.getQuantity().toPlainString()
-            );
-
-            String sign = sign(timestamp, aesCryptoUtil.decrypt(acc.getApiKey()), jsonBody, aesCryptoUtil.decrypt(acc.getSecretKey()));
-
-            RequestBody body = RequestBody.create(jsonBody, MediaType.parse("application/json"));
-            Request request = new Request.Builder()
-                    .url(baseUrl + path)
-                    .addHeader("X-BAPI-API-KEY", aesCryptoUtil.decrypt(acc.getApiKey()))
-                    .addHeader("X-BAPI-TIMESTAMP", String.valueOf(timestamp))
-                    .addHeader("X-BAPI-SIGN", sign)
-                    .addHeader("X-BAPI-RECV-WINDOW", "5000")
-                    .post(body)
-                    .build();
-
-            try (Response response = httpClient.newCall(request).execute()) {
-                if (response.isSuccessful() && response.body() != null) {
-                    JsonNode node = objectMapper.readTree(response.body().string());
-                    if (node.path("retCode").asInt() == 0) {
-                        return ExchangeOrderResult.builder()
-                                .orderId(node.path("result").path("orderId").asText())
-                                .symbol(param.getSymbol())
-                                .status("FILLED")
-                                .success(true)
-                                .build();
-                    } else {
-                        return ExchangeOrderResult.builder().success(false).errorMessage(node.path("retMsg").asText()).build();
-                    }
-                }
+            ObjectNode payload = objectMapper.createObjectNode();
+            payload.put("category", "linear");
+            payload.put("symbol", param.getSymbol());
+            payload.put("side", "BUY".equalsIgnoreCase(param.getSide()) ? "Buy" : "Sell");
+            boolean isLimit = "LIMIT".equalsIgnoreCase(param.getOrderType()) && param.getPrice() != null;
+            payload.put("orderType", isLimit ? "Limit" : "Market");
+            payload.put("qty", param.getQuantity().toPlainString());
+            if (isLimit) {
+                payload.put("price", param.getPrice().toPlainString());
             }
+            if ("CLOSE".equalsIgnoreCase(param.getAction())) {
+                payload.put("reduceOnly", true);
+            }
+            if (!isEmpty(param.getClientOrderId())) {
+                payload.put("orderLinkId", param.getClientOrderId());
+            }
+
+            String jsonBody = objectMapper.writeValueAsString(payload);
+            JsonNode node = executeBybitPost(acc, "/v5/order/create", jsonBody);
+            if (node == null) {
+                return ExchangeOrderResult.builder().success(false).errorMessage("Bybit 下单请求失败").build();
+            }
+            if (node.path("retCode").asInt(-1) == 0) {
+                return ExchangeOrderResult.builder()
+                        .orderId(node.path("result").path("orderId").asText())
+                        .clientOrderId(node.path("result").path("orderLinkId").asText())
+                        .symbol(param.getSymbol())
+                        .status("FILLED")
+                        .success(true)
+                        .build();
+            }
+            return ExchangeOrderResult.builder().success(false).errorMessage(node.path("retMsg").asText()).build();
         } catch (Exception e) {
             log.error("Bybit 下单异常: {}", e.getMessage());
             return ExchangeOrderResult.builder().success(false).errorMessage(e.getMessage()).build();
         }
-        return ExchangeOrderResult.builder().success(false).errorMessage("Bybit 下单失败").build();
     }
 
     @Override
     public boolean cancelOrder(String symbol, String orderId) {
-        return true;
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey()) || isEmpty(orderId)) {
+            return false;
+        }
+        try {
+            ObjectNode payload = objectMapper.createObjectNode();
+            payload.put("category", "linear");
+            payload.put("symbol", symbol);
+            payload.put("orderId", orderId);
+            JsonNode node = executeBybitPost(acc, "/v5/order/cancel", objectMapper.writeValueAsString(payload));
+            return node != null && node.path("retCode").asInt(-1) == 0;
+        } catch (Exception e) {
+            log.warn("Bybit 撤单异常: {}", e.getMessage());
+            return false;
+        }
     }
 
     @Override
     public boolean setLeverage(String symbol, int leverage) {
-        return true;
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey())) {
+            return false;
+        }
+        try {
+            ObjectNode payload = objectMapper.createObjectNode();
+            payload.put("category", "linear");
+            payload.put("symbol", symbol);
+            String levStr = String.valueOf(leverage);
+            payload.put("buyLeverage", levStr);
+            payload.put("sellLeverage", levStr);
+            JsonNode node = executeBybitPost(acc, "/v5/position/set-leverage", objectMapper.writeValueAsString(payload));
+            if (node == null) {
+                return false;
+            }
+            int retCode = node.path("retCode").asInt(-1);
+            // 110043: leverage not modified
+            if (retCode == 0 || retCode == 110043) {
+                log.info("【Bybit 实盘】交易对 {} 杠杆已同步为 {}x", symbol, leverage);
+                return true;
+            }
+            log.warn("【Bybit 实盘】调整杠杆失败: symbol={}, retCode={}, msg={}", symbol, retCode, node.path("retMsg").asText());
+        } catch (Exception e) {
+            log.warn("【Bybit 实盘】调整杠杆异常: {}", e.getMessage());
+        }
+        return false;
     }
 
     @Override
     public boolean setMarginMode(String symbol, String marginMode) {
-        return true;
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey())) {
+            return false;
+        }
+        try {
+            ObjectNode payload = objectMapper.createObjectNode();
+            String targetMode = "ISOLATED".equalsIgnoreCase(marginMode) ? "ISOLATED_MARGIN" : "REGULAR_MARGIN";
+            payload.put("setMarginMode", targetMode);
+            JsonNode node = executeBybitPost(acc, "/v5/account/set-margin-mode", objectMapper.writeValueAsString(payload));
+            if (node == null) {
+                return false;
+            }
+            int retCode = node.path("retCode").asInt(-1);
+            if (retCode == 0) {
+                log.info("【Bybit 实盘】保证金模式已同步为 {}", targetMode);
+                return true;
+            }
+            log.warn("【Bybit 实盘】设置保证金模式返回提示: mode={}, retCode={}, msg={}", targetMode, retCode, node.path("retMsg").asText());
+        } catch (Exception e) {
+            log.warn("【Bybit 实盘】设置保证金模式异常: {}", e.getMessage());
+        }
+        return false;
+    }
+
+    private JsonNode executeBybitPost(ExchangeAccount acc, String path, String jsonBody) throws Exception {
+        String baseUrl = resolveBaseUrl(acc);
+        long timestamp = System.currentTimeMillis();
+        String apiKey = aesCryptoUtil.decrypt(acc.getApiKey());
+        String secret = aesCryptoUtil.decrypt(acc.getSecretKey());
+        String sign = sign(timestamp, apiKey, jsonBody, secret);
+
+        RequestBody body = RequestBody.create(jsonBody, MediaType.parse("application/json"));
+        Request request = new Request.Builder()
+                .url(baseUrl + path)
+                .addHeader("X-BAPI-API-KEY", apiKey)
+                .addHeader("X-BAPI-TIMESTAMP", String.valueOf(timestamp))
+                .addHeader("X-BAPI-SIGN", sign)
+                .addHeader("X-BAPI-RECV-WINDOW", "5000")
+                .post(body)
+                .build();
+
+        try (Response response = httpClient.newCall(request).execute()) {
+            String respBody = response.body() != null ? response.body().string() : "";
+            if (!response.isSuccessful()) {
+                log.warn("Bybit POST HTTP 失败: path={}, status={}, body={}", path, response.code(), respBody);
+                return null;
+            }
+            return objectMapper.readTree(respBody);
+        }
     }
 
     @Override
@@ -279,13 +373,17 @@ public class BybitFuturesGateway implements ExchangeGateway {
                 if (response.isSuccessful() && response.body() != null) {
                     JsonNode node = objectMapper.readTree(response.body().string());
                     if (node.path("retCode").asInt() == 0) {
-                        return new BigDecimal(node.path("result").path("list").get(0).path("lastPrice").asText("0"));
+                        return parseDecimal(node.path("result").path("list").get(0).path("lastPrice").asText("0"));
                     }
                 }
             }
         } catch (Exception ignored) {
         }
         return BigDecimal.ZERO;
+    }
+
+    private String resolveBaseUrl(ExchangeAccount acc) {
+        return Integer.valueOf(1).equals(acc.getIsTestnet()) ? testnetUrl : mainnetUrl;
     }
 
     private ExchangeAccount getAccount() {
