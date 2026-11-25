@@ -15,7 +15,7 @@ import java.math.BigDecimal;
 @Schema(description = "交易所账户脱敏回显 DTO")
 public class ExchangeAccountResponseDto {
 
-    @Schema(description = "交易所类型: BINANCE, OKX, BYBIT, PAPER")
+    @Schema(description = "交易所类型: BINANCE, OKX, BYBIT")
     private String exchangeType;
 
     @Schema(description = "账户别名")
@@ -38,9 +38,6 @@ public class ExchangeAccountResponseDto {
 
     @Schema(description = "是否测试网: 0-否, 1-是")
     private Integer isTestnet;
-
-    @Schema(description = "是否模拟盘: 1-模拟, 0-实盘")
-    private Integer isPaperTrading;
 
     @Schema(description = "账户权益 USDT")
     private BigDecimal balanceUsdt;

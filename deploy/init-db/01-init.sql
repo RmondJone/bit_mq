@@ -13,19 +13,18 @@ CREATE TABLE IF NOT EXISTS `t_system_config` (
     `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统运行时动态配置表';
 
--- 2. 交易所账户凭证表 (币安、欧易、Bybit、模拟仓)
+-- 2. 交易所账户凭证表 (币安、欧易、Bybit)
 CREATE TABLE IF NOT EXISTS `t_exchange_account` (
     `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
-    `exchange_type` VARCHAR(32) NOT NULL COMMENT '交易所: BINANCE, OKX, BYBIT, PAPER',
+    `exchange_type` VARCHAR(32) NOT NULL COMMENT '交易所: BINANCE, OKX, BYBIT',
     `account_name` VARCHAR(64) NOT NULL COMMENT '账户别名',
     `api_key` VARCHAR(255) COMMENT 'API Key (AES加密)',
     `secret_key` VARCHAR(512) COMMENT 'Secret Key (AES加密)',
     `passphrase` VARCHAR(255) COMMENT 'Passphrase (OKX需要, AES加密)',
     `is_testnet` TINYINT(1) DEFAULT 0 COMMENT '是否测试网: 0-主网, 1-测试网',
-    `is_paper_trading` TINYINT(1) DEFAULT 1 COMMENT '是否模拟仓: 0-实盘, 1-模拟盘',
-    `balance_usdt` DECIMAL(24, 8) NOT NULL DEFAULT 10000.00000000 COMMENT '总权益 USDT',
-    `available_balance_usdt` DECIMAL(24, 8) NOT NULL DEFAULT 10000.00000000 COMMENT '可用余额 USDT',
-    `status` VARCHAR(32) NOT NULL DEFAULT 'ACTIVE' COMMENT '状态: ACTIVE, INACTIVE, ERROR',
+    `balance_usdt` DECIMAL(24, 8) NOT NULL DEFAULT 0.00000000 COMMENT '总权益 USDT',
+    `available_balance_usdt` DECIMAL(24, 8) NOT NULL DEFAULT 0.00000000 COMMENT '可用余额 USDT',
+    `status` VARCHAR(32) NOT NULL DEFAULT 'INACTIVE' COMMENT '状态: ACTIVE, INACTIVE, ERROR',
     `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='交易所账户表';
@@ -46,7 +45,6 @@ CREATE TABLE IF NOT EXISTS `t_strategy_config` (
     `hard_stop_loss_pct` DECIMAL(6, 4) NOT NULL DEFAULT 0.1000 COMMENT '硬止损阈值 (默认 10%)',
     `llm_provider` VARCHAR(32) NOT NULL DEFAULT 'DEEPSEEK' COMMENT '大模型提供商: DEEPSEEK, OPENAI, CLAUDE, GEMINI',
     `active_exchange` VARCHAR(32) NULL COMMENT '当前激活接入的实盘交易所: BINANCE, OKX, BYBIT',
-    `is_paper_mode` TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否模拟仓运行: 1-是, 0-实盘',
     `circuit_breaker_active` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '黑天鹅熔断状态: 0-正常, 1-熔断防守',
     `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间'
@@ -94,7 +92,6 @@ CREATE TABLE IF NOT EXISTS `t_trade_order` (
     `realized_pnl_pct` DECIMAL(10, 4) NOT NULL DEFAULT 0.0000 COMMENT '平仓实现收益率',
     `trigger_reason` VARCHAR(64) NOT NULL COMMENT '触发原因: STOP_LOSS_10, LADDER_TAKE_PROFIT, MANUAL_KILL, AI_DECISION, BLACK_SWAN_CIRCUIT',
     `status` VARCHAR(32) NOT NULL DEFAULT 'FILLED' COMMENT '订单状态: FILLED, CANCELLED',
-    `is_paper` TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否模拟盘: 1-是, 0-实盘',
     `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '下单时间'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='交易订单历史流水表';
 
@@ -132,11 +129,6 @@ INSERT INTO `t_system_config` (`config_group`, `config_key`, `config_value`, `is
 ON DUPLICATE KEY UPDATE `config_key` = `config_key`;
 
 -- 插入默认策略配置
-INSERT INTO `t_strategy_config` (`id`, `strategy_name`, `status`, `target_symbols`, `max_active_positions`, `min_margin_amount`, `active_symbol`, `leverage`, `margin_mode`, `ladder_step_pct`, `retrace_count_limit`, `hard_stop_loss_pct`, `llm_provider`, `is_paper_mode`, `circuit_breaker_active`) VALUES
-(1, 'BitQuant 动量与大模型阶梯保盈策略', 'STOPPED', 'BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,DOGEUSDT', 2, 10.00, 'BTCUSDT', 5, 'ISOLATED', 0.1000, 2, 0.1000, 'DEEPSEEK', 1, 0)
+INSERT INTO `t_strategy_config` (`id`, `strategy_name`, `status`, `target_symbols`, `max_active_positions`, `min_margin_amount`, `active_symbol`, `leverage`, `margin_mode`, `ladder_step_pct`, `retrace_count_limit`, `hard_stop_loss_pct`, `llm_provider`, `circuit_breaker_active`) VALUES
+(1, 'BitQuant 动量与大模型阶梯保盈策略', 'STOPPED', 'BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,DOGEUSDT', 2, 10.00, 'BTCUSDT', 5, 'ISOLATED', 0.1000, 2, 0.1000, 'DEEPSEEK', 0)
 ON DUPLICATE KEY UPDATE `strategy_name` = `strategy_name`;
-
--- 插入模拟仓默认账户
-INSERT INTO `t_exchange_account` (`id`, `exchange_type`, `account_name`, `is_testnet`, `is_paper_trading`, `balance_usdt`, `available_balance_usdt`, `status`) VALUES
-(1, 'PAPER', '高保真模拟主账户', 0, 1, 10000.00000000, 10000.00000000, 'ACTIVE')
-ON DUPLICATE KEY UPDATE `exchange_type` = `exchange_type`;

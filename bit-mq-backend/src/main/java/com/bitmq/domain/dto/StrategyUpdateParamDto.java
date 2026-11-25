@@ -20,9 +20,6 @@ public class StrategyUpdateParamDto {
     @Max(value = 20, message = "杠杆最大为 20")
     private Integer leverage;
 
-    @Schema(description = "是否启用模拟仓: 1-模拟盘, 0-实盘", example = "1")
-    private Integer isPaperMode;
-
     @Schema(description = "最大允许同时持仓数量 (1-10)", example = "2")
     @Min(value = 1, message = "最大持仓数最小为 1")
     @Max(value = 10, message = "最大持仓数最大为 10")

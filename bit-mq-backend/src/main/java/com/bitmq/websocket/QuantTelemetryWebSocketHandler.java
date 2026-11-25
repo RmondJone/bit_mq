@@ -65,22 +65,16 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
 
         try {
             StrategyConfig config = strategyEngine.getOrCreateConfig();
-            ExchangeGateway gateway = gatewayFactory.resolveGateway(config.getIsPaperMode());
+            ExchangeGateway gateway = gatewayFactory.getLiveGateway();
 
             BigDecimal totalBalance = gateway.getAccountBalanceUsdt();
             BigDecimal availableBalance = gateway.getAvailableBalanceUsdt();
 
-            QuantStrategyEngine.TodayPnlStats pnlStats = strategyEngine.calculateTodayPnl(totalBalance, config.getIsPaperMode());
+            QuantStrategyEngine.TodayPnlStats pnlStats = strategyEngine.calculateTodayPnl(totalBalance);
 
-            // 当前持仓：严格按激活模式（模拟仓 vs 实盘）隔离，支持多持仓模式
-            boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
+            // 当前持仓：查询全部活动实盘持仓，支持多持仓模式
             LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
                     .eq(TradingPosition::getStatus, "OPEN");
-            if (isPaper) {
-                posWrapper.eq(TradingPosition::getExchangeType, "PAPER");
-            } else {
-                posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
-            }
             List<TradingPosition> posList = tradingPositionMapper.selectList(posWrapper);
 
             List<LivePositionResponseDto> positionsDtoList = livePositionSyncService.buildLivePositionDtos(
@@ -101,7 +95,6 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
                     .activeSymbol(config.getActiveSymbol())
                     .targetSymbols(config.getTargetSymbols())
                     .leverage(config.getLeverage())
-                    .isPaperMode(config.getIsPaperMode())
                     .llmProvider(config.getLlmProvider())
                     .activeExchange(gatewayFactory.getActiveLiveExchangeType())
                     .totalBalance(totalBalance != null ? totalBalance : BigDecimal.ZERO)

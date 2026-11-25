@@ -51,10 +51,9 @@ export function useQuantTelemetry(): TelemetryData {
   async function refetch() {
     try {
       const statusRes = await NetWorkController.getStrategyStatus();
-      const isPaper = statusRes?.data?.isPaperMode;
       const [posRes, posListRes, historyRes] = await Promise.all([
-        NetWorkController.getCurrentPosition(isPaper),
-        NetWorkController.getCurrentPositions(isPaper),
+        NetWorkController.getCurrentPosition(),
+        NetWorkController.getCurrentPositions(),
         NetWorkController.getLlmDecisionHistory(),
       ]);
       if (statusRes?.data) {

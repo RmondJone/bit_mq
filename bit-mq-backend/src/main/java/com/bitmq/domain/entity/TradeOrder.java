@@ -75,9 +75,6 @@ public class TradeOrder implements Serializable {
     @Schema(description = "订单状态: FILLED, CANCELLED")
     private String status;
 
-    @Schema(description = "是否模拟盘: 1-模拟, 0-实盘")
-    private Integer isPaper;
-
     @Schema(description = "订单创建时间")
     private LocalDateTime createTime;
 }

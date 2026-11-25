@@ -54,7 +54,6 @@ export default function DashboardPage() {
           position={telemetry.position}
           positions={telemetry.positions}
           maxPositions={telemetry.status?.maxActivePositions}
-          isPaperMode={telemetry.status?.isPaperMode}
           onRefresh={handleManualRefresh}
         />
 
@@ -80,10 +79,7 @@ export default function DashboardPage() {
         </div>
 
         {/* 历史开仓交易记录表格 */}
-        <TradeHistoryTable
-          key={`${refreshTrigger}_${telemetry.status?.isPaperMode}`}
-          isPaperMode={telemetry.status?.isPaperMode}
-        />
+        <TradeHistoryTable key={refreshTrigger} />
       </main>
 
       {/* 底部版权 */}

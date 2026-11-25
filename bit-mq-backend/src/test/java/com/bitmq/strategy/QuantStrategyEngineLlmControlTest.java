@@ -72,8 +72,8 @@ class QuantStrategyEngineLlmControlTest {
         MarketWebSocketClient marketWebSocketClient = Mockito.mock(MarketWebSocketClient.class);
         LivePositionSyncService livePositionSyncService = Mockito.mock(LivePositionSyncService.class);
 
-        when(gatewayFactory.resolveGateway(any())).thenReturn(gateway);
-        when(gateway.getExchangeType()).thenReturn("PAPER");
+        when(gatewayFactory.getLiveGateway()).thenReturn(gateway);
+        when(gateway.getExchangeType()).thenReturn("OKX");
         when(gateway.isSymbolSupported(anyString())).thenReturn(true);
 
         strategyEngine = new QuantStrategyEngine(
@@ -97,7 +97,6 @@ class QuantStrategyEngineLlmControlTest {
         StrategyConfig config = new StrategyConfig();
         config.setId(1L);
         config.setStatus(status);
-        config.setIsPaperMode(1);
         config.setMaxActivePositions(maxPositions);
         config.setMinMarginAmount(new BigDecimal("10.00"));
         config.setTargetSymbols("BTCUSDT,ETHUSDT");
@@ -110,7 +109,7 @@ class QuantStrategyEngineLlmControlTest {
     private TradingPosition buildOpenPosition(String symbol) {
         TradingPosition pos = new TradingPosition();
         pos.setId(10L);
-        pos.setExchangeType("PAPER");
+        pos.setExchangeType("OKX");
         pos.setSymbol(symbol);
         pos.setSide("LONG");
         pos.setEntryPrice(new BigDecimal("95000"));

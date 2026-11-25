@@ -825,7 +825,7 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
             }`}
           >
             <Key className="w-4 h-4" />
-            交易所 API Key 与模拟盘配置
+            交易所 API Key 与测试网配置
           </button>
           <button
             onClick={() => setActiveTab('LLM')}

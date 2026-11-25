@@ -82,9 +82,7 @@ public class AppStrategyController {
                 (config.getMinMarginAmount() != null ? config.getMinMarginAmount() : new BigDecimal("10.00"));
 
         // 校验：若配置了仓位相关参数，校验当前账户资金是否满足最低开仓门槛，否则阻断更新
-        int effectivePaperMode = param.getIsPaperMode() != null ? param.getIsPaperMode() :
-                (config.getIsPaperMode() != null ? config.getIsPaperMode() : 1);
-        ExchangeGateway gateway = gatewayFactory.resolveGateway(effectivePaperMode);
+        ExchangeGateway gateway = gatewayFactory.getLiveGateway();
         BigDecimal availableBalance = gateway.getAvailableBalanceUsdt();
 
         if (availableBalance != null && availableBalance.compareTo(BigDecimal.ZERO) > 0) {
@@ -132,10 +130,6 @@ public class AppStrategyController {
             updateWrapper.set(StrategyConfig::getMinMarginAmount, param.getMinMarginAmount());
             hasUpdate = true;
         }
-        if (param.getIsPaperMode() != null) {
-            updateWrapper.set(StrategyConfig::getIsPaperMode, param.getIsPaperMode());
-            hasUpdate = true;
-        }
         if (param.getLlmProvider() != null && !param.getLlmProvider().trim().isEmpty()) {
             updateWrapper.set(StrategyConfig::getLlmProvider, param.getLlmProvider().trim());
             hasUpdate = true;
@@ -154,7 +148,7 @@ public class AppStrategyController {
             updateWrapper.set(StrategyConfig::getActiveExchange, targetExchange);
             hasUpdate = true;
             List<ExchangeAccount> liveAccounts = exchangeAccountMapper.selectList(
-                    new LambdaQueryWrapper<ExchangeAccount>().ne(ExchangeAccount::getExchangeType, "PAPER")
+                    new LambdaQueryWrapper<ExchangeAccount>().in(ExchangeAccount::getExchangeType, "BINANCE", "OKX", "BYBIT")
             );
             for (ExchangeAccount acc : liveAccounts) {
                 String nextStatus = targetExchange.equalsIgnoreCase(acc.getExchangeType()) ? "ACTIVE" : "INACTIVE";
@@ -174,22 +168,16 @@ public class AppStrategyController {
     @GetMapping("/status")
     public Result<StrategyStatusResponseDto> getStatus() {
         StrategyConfig config = strategyEngine.getOrCreateConfig();
-        ExchangeGateway gateway = gatewayFactory.resolveGateway(config.getIsPaperMode());
+        ExchangeGateway gateway = gatewayFactory.getLiveGateway();
 
         BigDecimal totalBalance = gateway.getAccountBalanceUsdt();
         BigDecimal availableBalance = gateway.getAvailableBalanceUsdt();
 
         // 统计今日已实现盈亏与收益率 (统一复用 strategyEngine 逻辑及缓存)
-        QuantStrategyEngine.TodayPnlStats pnlStats = strategyEngine.calculateTodayPnl(totalBalance, config.getIsPaperMode());
+        QuantStrategyEngine.TodayPnlStats pnlStats = strategyEngine.calculateTodayPnl(totalBalance);
 
-        boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
         LambdaQueryWrapper<TradingPosition> countWrapper = new LambdaQueryWrapper<TradingPosition>()
                 .eq(TradingPosition::getStatus, "OPEN");
-        if (isPaper) {
-            countWrapper.eq(TradingPosition::getExchangeType, "PAPER");
-        } else {
-            countWrapper.ne(TradingPosition::getExchangeType, "PAPER");
-        }
         Long activeCount = tradingPositionMapper.selectCount(countWrapper);
 
         StrategyStatusResponseDto dto = StrategyStatusResponseDto.builder()
@@ -199,7 +187,6 @@ public class AppStrategyController {
                 .activeSymbol(config.getActiveSymbol())
                 .targetSymbols(config.getTargetSymbols())
                 .leverage(config.getLeverage())
-                .isPaperMode(config.getIsPaperMode())
                 .llmProvider(config.getLlmProvider())
                 .activeExchange(gatewayFactory.getActiveLiveExchangeType())
                 .totalBalance(totalBalance != null ? totalBalance : BigDecimal.ZERO)

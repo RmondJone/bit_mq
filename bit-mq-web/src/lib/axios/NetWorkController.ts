@@ -5,7 +5,6 @@ import { ClosePositionRequest } from '../modules/quant/models/request/closePosit
 import { OrderHistoryRequest } from '../modules/quant/models/request/orderHistory.request';
 import { SaveExchangeAccountRequest } from '../modules/quant/models/request/saveExchangeAccount.request';
 import { SaveSystemConfigRequest } from '../modules/quant/models/request/saveSystemConfig.request';
-import { ResetPaperRequest } from '../modules/quant/models/request/resetPaper.request';
 import { CheckLlmRequest } from '../modules/quant/models/request/checkLlm.request';
 import { CheckExchangeRequest, SelectExchangeRequest } from '../modules/quant/models/request/checkExchange.request';
 import { LlmDecisionPageRequest } from '../modules/quant/models/request/llmDecisionPage.request';
@@ -49,15 +48,13 @@ export class NetWorkController {
   }
 
   /// 注释：获取实时持仓回传数据
-  static async getCurrentPosition(isPaper?: number): Promise<ApiResponse<LivePositionResponse | null>> {
-    const url = isPaper !== undefined ? `/api/position/current?isPaper=${isPaper}` : '/api/position/current';
-    return get<LivePositionResponse | null>(url);
+  static async getCurrentPosition(): Promise<ApiResponse<LivePositionResponse | null>> {
+    return get<LivePositionResponse | null>('/api/position/current');
   }
 
   /// 注释：获取当前全部活动持仓列表
-  static async getCurrentPositions(isPaper?: number): Promise<ApiResponse<LivePositionResponse[]>> {
-    const url = isPaper !== undefined ? `/api/position/list?isPaper=${isPaper}` : '/api/position/list';
-    return get<LivePositionResponse[]>(url);
+  static async getCurrentPositions(): Promise<ApiResponse<LivePositionResponse[]>> {
+    return get<LivePositionResponse[]>('/api/position/list');
   }
 
   /// 注释：手动平仓指定持仓
@@ -93,11 +90,6 @@ export class NetWorkController {
   /// 注释：实时查询交易所账户余额与用户信息
   static async checkExchangeAccountInfo(request: CheckExchangeRequest): Promise<ApiResponse<ExchangeAccountInfo>> {
     return post<ExchangeAccountInfo>('/api/exchange/account-info', request);
-  }
-
-  /// 注释：重置模拟仓资金
-  static async resetPaperTrading(request: ResetPaperRequest): Promise<ApiResponse<void>> {
-    return post<void>('/api/exchange/resetPaper', request);
   }
 
   /// 注释：获取系统所有动态配置 (脱敏)

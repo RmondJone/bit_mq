@@ -35,9 +35,6 @@ public class AppTradeHistoryController {
         if (param.getSymbol() != null && !param.getSymbol().trim().isEmpty()) {
             wrapper.like(TradeOrder::getSymbol, param.getSymbol().trim().toUpperCase());
         }
-        if (param.getIsPaper() != null) {
-            wrapper.eq(TradeOrder::getIsPaper, param.getIsPaper());
-        }
         wrapper.orderByDesc(TradeOrder::getCreateTime);
 
         Page<TradeOrder> resultPage = tradeOrderMapper.selectPage(page, wrapper);

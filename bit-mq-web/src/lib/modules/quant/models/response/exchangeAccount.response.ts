@@ -7,7 +7,6 @@ export interface ExchangeAccountResponse {
   maskedSecretKey?: string;
   hasPassphrase?: boolean;
   isTestnet: number;
-  isPaperTrading: number;
   balanceUsdt: number;
   availableBalanceUsdt?: number;
   status: string;

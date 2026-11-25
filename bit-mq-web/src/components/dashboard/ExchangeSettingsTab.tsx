@@ -3,7 +3,6 @@
 import React, { useState, useEffect } from 'react';
 import {
   Key,
-  RotateCcw,
   Save,
   Check,
   Edit2,
@@ -161,7 +160,7 @@ export function ExchangeSettingsTab({ isOpen, onRefresh }: Props) {
       }
 
       const activeFromStrategy = (strategyRes?.data?.activeExchange || '').trim().toUpperCase();
-      const activeFromList = accounts.find((a) => a.isActive && a.exchangeType !== 'PAPER')?.exchangeType?.toUpperCase() || '';
+      const activeFromList = accounts.find((a) => a.isActive)?.exchangeType?.toUpperCase() || '';
       const resolvedActive = activeFromStrategy || activeFromList;
 
       setExchangeConfigMap(nextMap);
@@ -340,27 +339,6 @@ export function ExchangeSettingsTab({ isOpen, onRefresh }: Props) {
       }));
     } finally {
       setQueryingInfo(false);
-    }
-  }
-
-  // 注释：重置模拟仓资金
-  // 时间：2026/11/25
-  // 作者：郭翰林
-  async function handleResetPaper() {
-    const confirmed = await modal.confirm({
-      title: '重置模拟仓确认',
-      content: '确定要重置模拟仓资金为 10,000 USDT 吗？这将恢复初始本金并重新初始化状态。',
-      type: 'warning',
-      confirmText: '确认重置',
-      cancelText: '取消',
-    });
-    if (!confirmed) return;
-    try {
-      await NetWorkController.resetPaperTrading({ amount: 10000.0 });
-      await modal.success('模拟仓资金已成功重置为 10,000 USDT！', '重置成功');
-      onRefresh();
-    } catch (e: any) {
-      await modal.error('重置失败: ' + (e?.message || '未知错误'), '重置异常');
     }
   }
 
@@ -741,16 +719,6 @@ export function ExchangeSettingsTab({ isOpen, onRefresh }: Props) {
                 <Activity className="w-3.5 h-3.5 text-cyan-400" />
               )}
               {testingConn ? '连通测试中...' : '测试交易所连通性'}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleResetPaper}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-gray-800/80 hover:bg-gray-700 text-gray-300 text-xs rounded border border-gray-700 font-sans"
-              title="将高保真模拟盘资金重置为 10,000 USDT"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              重置模拟仓
             </button>
           </div>
 

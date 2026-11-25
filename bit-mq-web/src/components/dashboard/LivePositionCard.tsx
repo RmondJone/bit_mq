@@ -20,7 +20,6 @@ interface Props {
   position?: LivePositionResponse | null;
   positions?: LivePositionResponse[];
   maxPositions?: number;
-  isPaperMode?: number;
   onRefresh: () => void;
 }
 
@@ -31,10 +30,8 @@ export function LivePositionCard({
   position,
   positions,
   maxPositions = 3,
-  isPaperMode = 1,
   onRefresh,
 }: Props) {
-  const isPaper = isPaperMode === 1;
   const modal = useModal();
   const [selectedSymbol, setSelectedSymbol] = useState<string>('');
 
@@ -48,7 +45,7 @@ export function LivePositionCard({
   async function handleManualClose(symbol: string) {
     const confirmed = await modal.confirm({
       title: '市价平仓确认',
-      content: `确认要市价全平当前 ${isPaper ? '【模拟仓】' : '【实盘】'} ${symbol} 持仓吗？`,
+      content: `确认要市价全平当前【实盘】 ${symbol} 持仓吗？`,
       type: 'warning',
       confirmText: '确认平仓',
       cancelText: '取消',
@@ -82,13 +79,13 @@ export function LivePositionCard({
           <ShieldCheck className="w-6 h-6 text-crypto-green" />
         </div>
         <div className="flex items-center justify-center gap-2">
-          <span className={`px-2 py-0.5 rounded text-[11px] font-bold border ${isPaper ? 'bg-amber-900/40 text-amber-300 border-amber-700/60' : 'bg-blue-900/40 text-blue-300 border-blue-700/60'}`}>
-            {isPaper ? '模拟仓' : '实盘'}
+          <span className="px-2 py-0.5 rounded text-[11px] font-bold border bg-blue-900/40 text-blue-300 border-blue-700/60">
+            实盘
           </span>
           <h3 className="text-sm font-bold text-gray-200">当前无活动持仓 (空仓防守中)</h3>
         </div>
         <p className="text-xs text-gray-400 mt-1 max-w-md mx-auto">
-          {isPaper ? '模拟仓' : '实盘'} 候选多币种扫描器与大模型量化大脑正在对技术面、资金费率与盘口深度巡检，支持最多 {maxPositions} 笔并发持仓，发现高胜率机会时将自动执行开仓。
+          候选多币种扫描器与大模型量化大脑正在对技术面、资金费率与盘口深度巡检，支持最多 {maxPositions} 笔并发持仓，发现高胜率机会时将自动执行开仓。
         </p>
       </div>
     );
@@ -340,14 +337,8 @@ export function LivePositionCard({
           <span className="text-xs text-gray-400 bg-gray-800 px-2 py-0.5 rounded border border-gray-700">
             {currentPos.marginMode === 'CROSS' ? '全仓' : '逐仓'} {currentPos.leverage}x
           </span>
-          <span
-            className={`px-2 py-0.5 text-xs font-bold rounded border ${
-              isPaper
-                ? 'bg-amber-900/40 text-amber-300 border-amber-700/60'
-                : 'bg-blue-900/40 text-blue-300 border-blue-700/60'
-            }`}
-          >
-            {isPaper ? '模拟持仓' : '实盘持仓'}
+          <span className="px-2 py-0.5 text-xs font-bold rounded border bg-blue-900/40 text-blue-300 border-blue-700/60">
+            实盘持仓
           </span>
           <span className="px-2 py-0.5 text-[11px] font-mono text-purple-300 bg-purple-950/50 border border-purple-800/60 rounded">
             并发持仓: {activeList.length} / {maxPositions}

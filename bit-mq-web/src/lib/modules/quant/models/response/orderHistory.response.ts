@@ -15,7 +15,6 @@ export interface TradeOrderItem {
   realizedPnlPct: number;
   triggerReason: string;
   status: string;
-  isPaper: number;
   createTime: string;
 }
 

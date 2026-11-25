@@ -9,13 +9,11 @@ import com.bitmq.domain.dto.CheckExchangeConfigParamDto;
 import com.bitmq.domain.dto.ExchangeAccountInfoDto;
 import com.bitmq.domain.dto.ExchangeAccountResponseDto;
 import com.bitmq.domain.dto.ExchangeCheckResultResponseDto;
-import com.bitmq.domain.dto.ResetPaperParamDto;
 import com.bitmq.domain.dto.SaveExchangeAccountParamDto;
 import com.bitmq.domain.dto.SelectExchangeParamDto;
 import com.bitmq.domain.entity.ExchangeAccount;
 import com.bitmq.domain.entity.StrategyConfig;
 import com.bitmq.exchange.factory.ExchangeGatewayFactory;
-import com.bitmq.exchange.gateway.PaperTradingGateway;
 import com.bitmq.exchange.service.ExchangeHealthCheckService;
 import com.bitmq.mapper.ExchangeAccountMapper;
 import com.bitmq.mapper.StrategyConfigMapper;
@@ -43,7 +41,6 @@ public class AppExchangeConfigController {
     private final ExchangeAccountMapper exchangeAccountMapper;
     private final StrategyConfigMapper strategyConfigMapper;
     private final AesCryptoUtil aesCryptoUtil;
-    private final PaperTradingGateway paperTradingGateway;
     private final ExchangeGatewayFactory gatewayFactory;
     private final ExchangeHealthCheckService exchangeHealthCheckService;
     private final QuantStrategyEngine strategyEngine;
@@ -51,7 +48,10 @@ public class AppExchangeConfigController {
     @Operation(summary = "获取各交易所凭证配置列表(脱敏)")
     @GetMapping("/list")
     public Result<List<ExchangeAccountResponseDto>> listExchanges() {
-        List<ExchangeAccount> list = exchangeAccountMapper.selectList(new LambdaQueryWrapper<>());
+        List<ExchangeAccount> list = exchangeAccountMapper.selectList(
+                new LambdaQueryWrapper<ExchangeAccount>()
+                        .in(ExchangeAccount::getExchangeType, "BINANCE", "OKX", "BYBIT")
+        );
         String activeExchange = gatewayFactory.getActiveLiveExchangeType();
         List<ExchangeAccountResponseDto> dtos = new ArrayList<>();
 
@@ -73,7 +73,6 @@ public class AppExchangeConfigController {
                     .maskedSecretKey(maskedSecret)
                     .hasPassphrase(hasPass)
                     .isTestnet(acc.getIsTestnet() != null ? acc.getIsTestnet() : 0)
-                    .isPaperTrading(acc.getIsPaperTrading())
                     .balanceUsdt(acc.getBalanceUsdt())
                     .availableBalanceUsdt(acc.getAvailableBalanceUsdt())
                     .status(acc.getStatus())
@@ -100,7 +99,6 @@ public class AppExchangeConfigController {
         if (isNew) {
             existing = new ExchangeAccount();
             existing.setExchangeType(type);
-            existing.setIsPaperTrading(0);
             existing.setBalanceUsdt(BigDecimal.ZERO);
             existing.setAvailableBalanceUsdt(BigDecimal.ZERO);
             existing.setIsTestnet(0);
@@ -191,16 +189,9 @@ public class AppExchangeConfigController {
         return Result.success(info);
     }
 
-    @Operation(summary = "一键重置模拟仓资金")
-    @PostMapping("/resetPaper")
-    public Result<Void> resetPaperTrading(@RequestBody ResetPaperParamDto param) {
-        paperTradingGateway.resetBalance(param.getAmount());
-        return Result.success();
-    }
-
     private void syncActiveExchangeStatuses(String activeType) {
         List<ExchangeAccount> liveAccounts = exchangeAccountMapper.selectList(
-                new LambdaQueryWrapper<ExchangeAccount>().ne(ExchangeAccount::getExchangeType, "PAPER")
+                new LambdaQueryWrapper<ExchangeAccount>().in(ExchangeAccount::getExchangeType, "BINANCE", "OKX", "BYBIT")
         );
         for (ExchangeAccount acc : liveAccounts) {
             String targetStatus = activeType.equalsIgnoreCase(acc.getExchangeType()) ? "ACTIVE" : "INACTIVE";

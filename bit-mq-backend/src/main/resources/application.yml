@@ -92,11 +92,6 @@ bitmq:
   quant:
     default-symbol: BTCUSDT
     candidate-symbols: BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,DOGEUSDT
-    paper-trading:
-      initial-balance: 10000.0
-      maker-fee-rate: 0.0002
-      taker-fee-rate: 0.0005
-      slippage-rate: 0.0003
     risk:
       hard-stop-loss-pct: 0.10
       retrace-trigger-count: 2

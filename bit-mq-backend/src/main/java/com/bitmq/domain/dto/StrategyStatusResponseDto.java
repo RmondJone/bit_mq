@@ -33,9 +33,6 @@ public class StrategyStatusResponseDto {
     @Schema(description = "默认杠杆倍数")
     private Integer leverage;
 
-    @Schema(description = "是否模拟仓模式: 1-模拟盘, 0-实盘")
-    private Integer isPaperMode;
-
     @Schema(description = "当前选用的大模型量化大脑: DEEPSEEK, OPENAI, CLAUDE, GEMINI")
     private String llmProvider;
 

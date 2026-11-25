@@ -7,7 +7,6 @@ import com.bitmq.exchange.gateway.ExchangeGateway;
 import com.bitmq.exchange.model.ExchangePositionInfo;
 import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.client.MarketWebSocketClient;
-import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.calculator.PositionPnLCalculator;
 import lombok.RequiredArgsConstructor;
@@ -70,8 +69,7 @@ public class LivePositionSyncService {
      * @return positionId -> 保证金模式 (ISOLATED / CROSS)
      */
     public Map<Long, String> syncPositions(ExchangeGateway gateway, List<TradingPosition> dbPositions, boolean persistChanges) {
-        if (gateway == null || "PAPER".equalsIgnoreCase(gateway.getExchangeType())
-                || dbPositions == null || dbPositions.isEmpty()) {
+        if (gateway == null || dbPositions == null || dbPositions.isEmpty()) {
             return Collections.emptyMap();
         }
 
@@ -86,8 +84,7 @@ public class LivePositionSyncService {
         Map<Long, String> marginModeMap = new HashMap<>();
 
         for (TradingPosition pos : dbPositions) {
-            if (!"OPEN".equalsIgnoreCase(pos.getStatus())
-                    || "PAPER".equalsIgnoreCase(pos.getExchangeType())) {
+            if (!"OPEN".equalsIgnoreCase(pos.getStatus())) {
                 continue;
             }
             if (pos.getExchangeType() != null && gatewayExchange != null
@@ -142,11 +139,8 @@ public class LivePositionSyncService {
             return Collections.emptyList();
         }
 
-        boolean isPaper = config != null && Integer.valueOf(1).equals(config.getIsPaperMode());
         // 实盘展示层也执行持久化对账，确保策略暂停期间在交易所手工/强平的仓位能及时同步隐藏
-        Map<Long, String> marginModeMap = !isPaper
-                ? syncPositions(gateway, posList, true)
-                : Collections.emptyMap();
+        Map<Long, String> marginModeMap = syncPositions(gateway, posList, true);
 
         String defaultMarginMode = (config != null && config.getMarginMode() != null && !config.getMarginMode().isBlank())
                 ? config.getMarginMode().toUpperCase()
@@ -161,23 +155,10 @@ public class LivePositionSyncService {
                 marketWebSocketClient.registerSymbols(Collections.singletonList(pos.getSymbol()));
             }
 
-            boolean isPosPaper = isPaper || "PAPER".equalsIgnoreCase(pos.getExchangeType());
-            PositionPnLCalculator.EvaluationResult eval;
-
-            if (isPosPaper) {
-                BigDecimal currentPrice = marketDataService.getCurrentPrice(pos.getSymbol());
-                pos.setMarkPrice(currentPrice);
-                MarketSnapshot snapshot = marketDataService.getSnapshot(pos.getSymbol());
-                BigDecimal fundingRate = (snapshot != null && snapshot.getFundingRate() != null)
-                        ? snapshot.getFundingRate()
-                        : BigDecimal.ZERO;
-                eval = pnlCalculator.evaluatePosition(pos, currentPrice, fundingRate);
-            } else {
-                if (pos.getMarkPrice() == null || pos.getMarkPrice().compareTo(BigDecimal.ZERO) <= 0) {
-                    pos.setMarkPrice(marketDataService.getMarkPrice(pos.getSymbol()));
-                }
-                eval = pnlCalculator.evaluateLivePosition(pos);
+            if (pos.getMarkPrice() == null || pos.getMarkPrice().compareTo(BigDecimal.ZERO) <= 0) {
+                pos.setMarkPrice(marketDataService.getMarkPrice(pos.getSymbol()));
             }
+            PositionPnLCalculator.EvaluationResult eval = pnlCalculator.evaluateLivePosition(pos);
 
             pos.setUnrealizedPnl(eval.getGrossPnl());
             pos.setUnrealizedPnlPct(eval.getGrossPnlPct());

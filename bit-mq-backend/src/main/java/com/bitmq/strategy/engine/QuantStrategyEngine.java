@@ -80,23 +80,20 @@ public class QuantStrategyEngine {
     private volatile TodayPnlStats cachedTodayPnlStats = new TodayPnlStats(BigDecimal.ZERO, BigDecimal.ZERO);
     private volatile long lastTodayPnlCalcTime = 0L;
 
-    public TodayPnlStats calculateTodayPnl(BigDecimal totalBalance, Integer isPaperMode) {
+    public TodayPnlStats calculateTodayPnl(BigDecimal totalBalance) {
         long now = System.currentTimeMillis();
         // 缓存2秒，避免500ms的WebSocket tick高频扫库
         if (now - lastTodayPnlCalcTime < 2000L && cachedTodayPnlStats != null) {
             return cachedTodayPnlStats;
         }
-        return forceRefreshTodayPnl(totalBalance, isPaperMode);
+        return forceRefreshTodayPnl(totalBalance);
     }
 
-    public synchronized TodayPnlStats forceRefreshTodayPnl(BigDecimal totalBalance, Integer isPaperMode) {
+    public synchronized TodayPnlStats forceRefreshTodayPnl(BigDecimal totalBalance) {
         LocalDateTime startOfDay = LocalDateTime.of(LocalDate.now(), LocalTime.MIN);
         LambdaQueryWrapper<TradeOrder> wrapper = new LambdaQueryWrapper<TradeOrder>()
                 .eq(TradeOrder::getAction, "CLOSE")
                 .ge(TradeOrder::getCreateTime, startOfDay);
-        if (isPaperMode != null) {
-            wrapper.eq(TradeOrder::getIsPaper, isPaperMode);
-        }
         List<TradeOrder> todayOrders = tradeOrderMapper.selectList(wrapper);
 
         BigDecimal todayPnl = BigDecimal.ZERO;
@@ -148,15 +145,8 @@ public class QuantStrategyEngine {
         stopStrategy();
         currentState.set(StrategyState.EMERGENCY_CLOSING);
 
-        StrategyConfig config = getOrCreateConfig();
-        boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
         LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
                 .eq(TradingPosition::getStatus, "OPEN");
-        if (isPaper) {
-            posWrapper.eq(TradingPosition::getExchangeType, "PAPER");
-        } else {
-            posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
-        }
         List<TradingPosition> activePositions = tradingPositionMapper.selectList(posWrapper);
 
         for (TradingPosition pos : activePositions) {
@@ -166,16 +156,9 @@ public class QuantStrategyEngine {
     }
 
     public synchronized void closePositionManually(String symbol) {
-        StrategyConfig config = getOrCreateConfig();
-        boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
         LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
                 .eq(TradingPosition::getSymbol, symbol)
                 .eq(TradingPosition::getStatus, "OPEN");
-        if (isPaper) {
-            posWrapper.eq(TradingPosition::getExchangeType, "PAPER");
-        } else {
-            posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
-        }
         TradingPosition pos = tradingPositionMapper.selectOne(posWrapper.last("LIMIT 1"));
         if (pos != null) {
             closePosition(pos, "MANUAL_CLOSE");
@@ -189,21 +172,15 @@ public class QuantStrategyEngine {
             return;
         }
 
-        ExchangeGateway gateway = gatewayFactory.resolveGateway(config.getIsPaperMode());
+        ExchangeGateway gateway = gatewayFactory.getLiveGateway();
 
-        // 1. 查询当前全部活动持仓（严格按当前实盘/模拟盘模式隔离）
-        boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
+        // 1. 查询当前全部活动实盘持仓
         LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
                 .eq(TradingPosition::getStatus, "OPEN");
-        if (isPaper) {
-            posWrapper.eq(TradingPosition::getExchangeType, "PAPER");
-        } else {
-            posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
-        }
         List<TradingPosition> activePositions = tradingPositionMapper.selectList(posWrapper);
 
-        // 1.5 实盘模式下，同步交易所真实持仓快照（开仓均价、标记价格、占用保证金、强平价、未实现盈亏）
-        if (!isPaper && activePositions != null && !activePositions.isEmpty()) {
+        // 1.5 同步交易所真实持仓快照（开仓均价、标记价格、占用保证金、强平价、未实现盈亏）
+        if (activePositions != null && !activePositions.isEmpty()) {
             livePositionSyncService.syncPositions(gateway, activePositions, true);
             activePositions = activePositions.stream()
                     .filter(p -> "OPEN".equalsIgnoreCase(p.getStatus()))
@@ -249,12 +226,11 @@ public class QuantStrategyEngine {
 
     private void monitorActivePosition(TradingPosition position, ExchangeGateway gateway, StrategyConfig config) {
         String symbol = position.getSymbol();
-        boolean isLive = !"PAPER".equalsIgnoreCase(position.getExchangeType());
         BigDecimal currentPrice;
-        if (isLive && position.getMarkPrice() != null && position.getMarkPrice().compareTo(BigDecimal.ZERO) > 0) {
+        if (position.getMarkPrice() != null && position.getMarkPrice().compareTo(BigDecimal.ZERO) > 0) {
             currentPrice = position.getMarkPrice();
         } else {
-            currentPrice = isLive ? marketDataService.getMarkPrice(symbol) : marketDataService.getCurrentPrice(symbol);
+            currentPrice = marketDataService.getMarkPrice(symbol);
         }
         if (currentPrice == null || currentPrice.compareTo(BigDecimal.ZERO) <= 0) {
             log.warn("【持仓监控保护】币种 {} 当前市场价格尚未就绪，跳过本轮持仓止盈止损巡检", symbol);
@@ -281,10 +257,8 @@ public class QuantStrategyEngine {
                     symbol, fundingRate.multiply(BigDecimal.valueOf(100)), singleFundingFee, position.getAccumulatedFundingFee());
         }
 
-        // 计算毛利、预估平仓手续费、累计资金费及真实净收益率（实盘优先使用交易所同步回来的真实未实现盈亏）
-        PositionPnLCalculator.EvaluationResult evalResult = isLive
-                ? pnlCalculator.evaluateLivePosition(position)
-                : pnlCalculator.evaluatePosition(position, currentPrice, fundingRate);
+        // 计算毛利、预估平仓手续费、累计资金费及真实净收益率（直接使用交易所同步回来的真实未实现盈亏）
+        PositionPnLCalculator.EvaluationResult evalResult = pnlCalculator.evaluateLivePosition(position);
         position.setUnrealizedPnl(evalResult.getGrossPnl());
         position.setUnrealizedPnlPct(evalResult.getGrossPnlPct());
         position.setNetUnrealizedPnl(evalResult.getNetPnl());
@@ -447,14 +421,8 @@ public class QuantStrategyEngine {
         }
 
         // 3. 计算剩余持仓槽位，均分可用开仓预算
-        boolean isPaper = config.getIsPaperMode() != null && config.getIsPaperMode() == 1;
         LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
                 .eq(TradingPosition::getStatus, "OPEN");
-        if (isPaper) {
-            posWrapper.eq(TradingPosition::getExchangeType, "PAPER");
-        } else {
-            posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
-        }
         Long currentHoldingCount = tradingPositionMapper.selectCount(posWrapper);
         int remainingSlots = maxPositions - (currentHoldingCount != null ? currentHoldingCount.intValue() : 0);
         if (remainingSlots <= 0) {
@@ -497,14 +465,12 @@ public class QuantStrategyEngine {
                 .build();
 
         // 实盘开仓前同步保证金模式与杠杆倍数到交易所服务端 (先设保证金模式再同步杠杆，避免首次沿用旧模式)
-        if (!"PAPER".equalsIgnoreCase(gateway.getExchangeType())) {
-            if (config.getMarginMode() != null) {
-                gateway.setMarginMode(symbol, config.getMarginMode());
-            }
-            boolean levOk = gateway.setLeverage(symbol, leverage);
-            if (!levOk) {
-                log.warn("【策略引擎】{} 同步杠杆 {}x 返回失败，开仓后将按交易所实际持仓杠杆对齐", symbol, leverage);
-            }
+        if (config.getMarginMode() != null) {
+            gateway.setMarginMode(symbol, config.getMarginMode());
+        }
+        boolean levOk = gateway.setLeverage(symbol, leverage);
+        if (!levOk) {
+            log.warn("【策略引擎】{} 同步杠杆 {}x 返回失败，开仓后将按交易所实际持仓杠杆对齐", symbol, leverage);
         }
 
         // 兜底检查：防止准备下单期间策略被用户手动停止
@@ -517,11 +483,8 @@ public class QuantStrategyEngine {
 
         ExchangeOrderResult result = gateway.placeOrder(param);
         if (result != null && result.isSuccess()) {
-            boolean isLiveGateway = !"PAPER".equalsIgnoreCase(gateway.getExchangeType());
-            if (isLiveGateway) {
-                livePositionSyncService.invalidateCache(gateway.getExchangeType());
-            }
-            ExchangePositionInfo livePos = isLiveGateway ? fetchLivePositionAfterOpen(gateway, symbol) : null;
+            livePositionSyncService.invalidateCache(gateway.getExchangeType());
+            ExchangePositionInfo livePos = fetchLivePositionAfterOpen(gateway, symbol);
 
             BigDecimal entryPrice = resolvePositive(
                     livePos != null ? livePos.getEntryPrice() : null,
@@ -538,16 +501,15 @@ public class QuantStrategyEngine {
             int actualLeverage = (livePos != null && livePos.getLeverage() != null && livePos.getLeverage() > 0)
                     ? livePos.getLeverage()
                     : leverage;
-            BigDecimal fallbackMargin = isLiveGateway
-                    ? entryPrice.multiply(actualQty).divide(BigDecimal.valueOf(actualLeverage), 4, RoundingMode.HALF_UP)
-                    : marginToUse;
+            BigDecimal fallbackMargin = entryPrice.multiply(actualQty)
+                    .divide(BigDecimal.valueOf(actualLeverage), 4, RoundingMode.HALF_UP);
             BigDecimal actualMargin = resolvePositive(
                     livePos != null ? livePos.getMarginAmount() : null,
                     fallbackMargin
             );
             BigDecimal actualLiqPrice = (livePos != null && livePos.getLiquidationPrice() != null)
                     ? livePos.getLiquidationPrice()
-                    : (isLiveGateway ? BigDecimal.ZERO : calculateLiqPrice(entryPrice, posSide, actualLeverage));
+                    : BigDecimal.ZERO;
             BigDecimal actualUpl = (livePos != null && livePos.getUnrealizedPnl() != null)
                     ? livePos.getUnrealizedPnl()
                     : BigDecimal.ZERO;
@@ -627,7 +589,6 @@ public class QuantStrategyEngine {
                     : BigDecimal.ZERO);
             orderRecord.setTriggerReason("AI_DECISION_" + decision.getConfidence());
             orderRecord.setStatus("FILLED");
-            orderRecord.setIsPaper(config.getIsPaperMode());
             orderRecord.setCreateTime(LocalDateTime.now());
             tradeOrderMapper.insert(orderRecord);
 
@@ -657,8 +618,11 @@ public class QuantStrategyEngine {
     }
 
     private void closePosition(TradingPosition position, String reason) {
-        String exchangeType = position.getExchangeType() != null ? position.getExchangeType() : "PAPER";
-        ExchangeGateway gateway = gatewayFactory.getGateway(exchangeType);
+        String exchangeType = position.getExchangeType();
+        ExchangeGateway gateway = exchangeType != null ? gatewayFactory.getGateway(exchangeType) : gatewayFactory.getLiveGateway();
+        if (exchangeType == null) {
+            exchangeType = gateway.getExchangeType();
+        }
         StrategyConfig config = getOrCreateConfig();
 
         String closeSide = "LONG".equalsIgnoreCase(position.getSide()) ? "SELL" : "BUY";
@@ -682,9 +646,7 @@ public class QuantStrategyEngine {
                     position.getSymbol(), reason, errMsg);
             return;
         }
-        if (!"PAPER".equalsIgnoreCase(exchangeType)) {
-            livePositionSyncService.invalidateCache(exchangeType);
-        }
+        livePositionSyncService.invalidateCache(exchangeType);
 
         position.setStatus("CLOSED");
         position.setCloseTime(LocalDateTime.now());
@@ -726,13 +688,12 @@ public class QuantStrategyEngine {
         orderRecord.setNetRealizedPnlPct(netRealizedPnlPct);
         orderRecord.setTriggerReason(reason);
         orderRecord.setStatus("FILLED");
-        orderRecord.setIsPaper("PAPER".equalsIgnoreCase(exchangeType) ? 1 : 0);
         orderRecord.setCreateTime(LocalDateTime.now());
         tradeOrderMapper.insert(orderRecord);
 
         // 平仓成交后立即刷新今日累计盈亏缓存
         BigDecimal balance = gateway.getAccountBalanceUsdt();
-        forceRefreshTodayPnl(balance, "PAPER".equalsIgnoreCase(exchangeType) ? 1 : 0);
+        forceRefreshTodayPnl(balance);
 
         log.info("【平仓成功】交易对: {}, 原因: {}, 毛盈亏: {} USDT, 净盈亏: {} USDT, 净收益率: {}% (双边手续费: {} USDT, 累计资金费: {} USDT)",
                 position.getSymbol(), reason, grossRealizedPnl, netRealizedPnl,
@@ -765,16 +726,6 @@ public class QuantStrategyEngine {
         return fallback;
     }
 
-    private BigDecimal calculateLiqPrice(BigDecimal entryPrice, String side, int leverage) {
-        BigDecimal mmr = new BigDecimal("0.005");
-        BigDecimal levRatio = BigDecimal.ONE.divide(BigDecimal.valueOf(leverage), 4, RoundingMode.HALF_UP);
-        if ("LONG".equalsIgnoreCase(side)) {
-            return entryPrice.multiply(BigDecimal.ONE.subtract(levRatio).add(mmr)).setScale(4, RoundingMode.HALF_UP);
-        } else {
-            return entryPrice.multiply(BigDecimal.ONE.add(levRatio).subtract(mmr)).setScale(4, RoundingMode.HALF_UP);
-        }
-    }
-
     public StrategyConfig getOrCreateConfig() {
         StrategyConfig config = strategyConfigMapper.selectById(1L);
         if (config == null) {
@@ -792,7 +743,6 @@ public class QuantStrategyEngine {
             config.setRetraceCountLimit(2);
             config.setHardStopLossPct(new BigDecimal("0.1000"));
             config.setLlmProvider("DEEPSEEK");
-            config.setIsPaperMode(1);
             config.setCircuitBreakerActive(0);
             strategyConfigMapper.insert(config);
         } else {

@@ -5,7 +5,6 @@ export interface StrategyStatusResponse {
   activeSymbol: string;
   targetSymbols: string;
   leverage: number;
-  isPaperMode: number;
   llmProvider: string;
   activeExchange?: string;
   totalBalance: number;

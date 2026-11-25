@@ -18,7 +18,6 @@ interface Props {
 // 时间：2026/11/6
 // 作者：BitQuant
 export function OverviewHeader({ status, isConnected, onUpdateStatus, onOpenSettings, onRefresh }: Props) {
-  const [loading, setLoading] = React.useState(false);
   const modal = useModal();
 
   // 注释：处理一键紧急急停与全平
@@ -59,50 +58,10 @@ export function OverviewHeader({ status, isConnected, onUpdateStatus, onOpenSett
     }
   }
 
-  // 注释：处理切换实盘与模拟盘模式
-  // 时间：2026/11/23
-  // 作者：郭翰林
-  async function handleSwitchMode(targetMode: number) {
-    const isCurrentPaper = status?.isPaperMode === 1;
-    if ((isCurrentPaper && targetMode === 1) || (!isCurrentPaper && targetMode === 0)) {
-      return;
-    }
-    if (targetMode === 0) {
-      const confirmed = await modal.confirm({
-        title: '⚠️ 切换实盘模式警告',
-        content: '您即将切换为【交易所实盘交易模式】！\n系统将连接您配置的真实交易所 API 密钥，使用真实资金执行策略与下单，请务必确认！',
-        type: 'danger',
-        confirmText: '确认切换实盘',
-        cancelText: '取消',
-      });
-      if (!confirmed) {
-        return;
-      }
-    }
-    // 乐观立即切换模式高亮
-    if (onUpdateStatus) {
-      onUpdateStatus((prev) => (prev ? { ...prev, isPaperMode: targetMode } : null));
-    }
-    setLoading(true);
-    try {
-      await NetWorkController.updateStrategyConfig({ isPaperMode: targetMode });
-      await modal.success(
-        targetMode === 0 ? '已切换为交易所实盘交易模式' : '已切换为模拟撮合交易模式',
-        '模式切换成功'
-      );
-      await onRefresh();
-    } catch (e: any) {
-      await modal.error('切换模式失败: ' + (e?.message || '未知错误'), '切换异常');
-      await onRefresh();
-    } finally {
-      setLoading(false);
-    }
-  }
-
   // 注释：渲染资产与盈亏指标
   function renderMetrics() {
-    const total = status?.totalBalance ?? 10000.0;
-    const available = status?.availableBalance ?? 10000.0;
+    const total = status?.totalBalance ?? 0.0;
+    const available = status?.availableBalance ?? 0.0;
     const pnl = status?.todayPnl ?? 0.0;
     const pnlPct = (status?.todayPnlPct ?? 0.0) * 100;
     const isProfit = pnl >= 0;
@@ -132,43 +91,13 @@ export function OverviewHeader({ status, isConnected, onUpdateStatus, onOpenSett
     );
   }
 
-  // 注释：渲染右侧操作按钮与模式切换分段按钮
+  // 注释：渲染右侧操作按钮与当前实盘交易所状态标识
   function renderActions() {
-    const isPaper = status?.isPaperMode === 1;
-
     return (
       <div className="flex items-center gap-3">
-        {/* 顶部实盘 / 模拟仓切换分段器 */}
-        <div className="flex items-center bg-[#131722] p-1 rounded-lg border border-crypto-border shadow-inner">
-          <button
-            type="button"
-            onClick={() => handleSwitchMode(1)}
-            disabled={loading}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all ${
-              isPaper
-                ? 'bg-amber-500/25 text-yellow-300 border border-yellow-500/50 shadow-sm'
-                : 'text-gray-400 hover:text-gray-200'
-            }`}
-            title="切换为高保真模拟仓"
-          >
-            <span className={`w-1.5 h-1.5 rounded-full ${isPaper ? 'bg-yellow-400 animate-pulse' : 'bg-gray-500'}`} />
-            模拟仓
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleSwitchMode(0)}
-            disabled={loading}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all ${
-              !isPaper
-                ? 'bg-blue-600/35 text-blue-300 border border-blue-500/60 shadow-sm'
-                : 'text-gray-400 hover:text-gray-200'
-            }`}
-            title="切换为交易所实盘"
-          >
-            <span className={`w-1.5 h-1.5 rounded-full ${!isPaper ? 'bg-blue-400 animate-pulse' : 'bg-gray-500'}`} />
-            {status?.activeExchange ? `交易所实盘 · ${status.activeExchange}` : '交易所实盘'}
-          </button>
+        <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600/20 text-blue-300 border border-blue-500/40 text-xs font-semibold">
+          <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />
+          {status?.activeExchange ? `交易所实盘 · ${status.activeExchange}` : '交易所实盘'}
         </div>
 
         <button

@@ -50,7 +50,6 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
   const [candidateCoins, setCandidateCoins] = useState<string[]>(DEFAULT_COINS);
 
   const isRunning = status?.strategyStatus === 'RUNNING';
-  const isPaper = status?.isPaperMode === 1;
   const selectedCoins = (status?.targetSymbols || 'BTCUSDT,ETHUSDT,SOLUSDT')
     .split(',')
     .map((s) => s.trim())
@@ -133,45 +132,6 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
       await onRefresh();
     } catch (e: any) {
       await modal.error('操作失败: ' + (e?.message || '未知错误'), '策略状态切换异常');
-      await onRefresh();
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  // 注释：切换模拟盘与实盘
-  // 时间：2026/11/23
-  // 作者：郭翰林
-  async function handleTogglePaperMode() {
-    const nextMode = isPaper ? 0 : 1;
-    if (nextMode === 0) {
-      const confirmed = await modal.confirm({
-        title: '⚠️ 切换实盘模式确认',
-        content: '您即将切换为【实盘交易模式】，量化系统将使用已配置的真实交易所资金下单！确认切换吗？',
-        type: 'danger',
-        confirmText: '确认进入实盘',
-        cancelText: '取消',
-      });
-      if (!confirmed) {
-        return;
-      }
-    }
-
-    // 乐观立即切换本地显示
-    if (onUpdateStatus) {
-      onUpdateStatus((prev) => (prev ? { ...prev, isPaperMode: nextMode } : null));
-    }
-
-    setLoading(true);
-    try {
-      await NetWorkController.updateStrategyConfig({ isPaperMode: nextMode });
-      await modal.success(
-        nextMode === 0 ? '已成功切换为交易所实盘交易模式' : '已成功切换为模拟交易模式',
-        '模式切换成功'
-      );
-      await onRefresh();
-    } catch (e: any) {
-      await modal.error('切换模式失败: ' + (e?.message || '未知错误'), '操作异常');
       await onRefresh();
     } finally {
       setLoading(false);
@@ -368,31 +328,6 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
             <Play className="w-4 h-4" />
           )}
           {isRunning ? '暂停量化策略' : '立即启动策略'}
-        </button>
-      </div>
-    );
-  }
-
-  // 注释：渲染撮合环境切换
-  function renderEnvironmentToggle() {
-    return (
-      <div className="flex items-center justify-between py-3 border-b border-crypto-border text-xs">
-        <div>
-          <div className="font-medium text-gray-300">撮合交易环境</div>
-          <div className="text-gray-400">测试策略请优先在模拟仓验证滑点与费率</div>
-        </div>
-        <button
-          onClick={handleTogglePaperMode}
-          disabled={loading}
-          className={`px-3 py-1.5 rounded-lg border font-bold transition-all ${
-            isPaper
-              ? 'bg-amber-900/30 border-amber-600 text-amber-300'
-              : 'bg-blue-900/30 border-blue-600 text-blue-300'
-          }`}
-        >
-          {isPaper
-            ? '当前: 模拟仓测试'
-            : `当前: 真实交易所实盘${status?.activeExchange ? ` (${status.activeExchange})` : ''}`}
         </button>
       </div>
     );
@@ -694,7 +629,6 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
       </div>
 
       {renderMainToggle()}
-      {renderEnvironmentToggle()}
       {renderLeverageSlider()}
       {renderPositionAllocationSettings()}
       {renderCandidateCoinPool()}

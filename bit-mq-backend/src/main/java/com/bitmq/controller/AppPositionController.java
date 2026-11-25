@@ -19,7 +19,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Collections;
@@ -38,38 +37,29 @@ public class AppPositionController {
 
     @Operation(summary = "获取当前实时活动持仓列表快照")
     @GetMapping("/list")
-    public Result<List<LivePositionResponseDto>> getCurrentPositions(@RequestParam(value = "isPaper", required = false) Integer isPaper) {
+    public Result<List<LivePositionResponseDto>> getCurrentPositions() {
         StrategyConfig config = strategyEngine.getOrCreateConfig();
-        int paperMode = isPaper != null ? isPaper : (config.getIsPaperMode() != null ? config.getIsPaperMode() : 1);
 
         LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
                 .eq(TradingPosition::getStatus, "OPEN");
-        if (paperMode == 1) {
-            posWrapper.eq(TradingPosition::getExchangeType, "PAPER");
-        } else {
-            posWrapper.ne(TradingPosition::getExchangeType, "PAPER");
-        }
 
         List<TradingPosition> posList = tradingPositionMapper.selectList(posWrapper);
         if (posList == null || posList.isEmpty()) {
             return Result.success(Collections.emptyList());
         }
 
-        StrategyConfig effectiveConfig = new StrategyConfig();
-        effectiveConfig.setIsPaperMode(paperMode);
-        effectiveConfig.setMarginMode(config.getMarginMode());
-        ExchangeGateway gateway = gatewayFactory.resolveGateway(paperMode);
+        ExchangeGateway gateway = gatewayFactory.getLiveGateway();
 
         List<LivePositionResponseDto> dtoList = livePositionSyncService.buildLivePositionDtos(
-                posList, effectiveConfig, gateway, true
+                posList, config, gateway, true
         );
         return Result.success(dtoList);
     }
 
     @Operation(summary = "获取当前实时活动持仓快照 (单持仓兼容)")
     @GetMapping("/current")
-    public Result<LivePositionResponseDto> getCurrentPosition(@RequestParam(value = "isPaper", required = false) Integer isPaper) {
-        Result<List<LivePositionResponseDto>> listResult = getCurrentPositions(isPaper);
+    public Result<LivePositionResponseDto> getCurrentPosition() {
+        Result<List<LivePositionResponseDto>> listResult = getCurrentPositions();
         if (listResult.getData() == null || listResult.getData().isEmpty()) {
             return Result.success(null);
         }

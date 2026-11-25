@@ -7,7 +7,6 @@ import com.bitmq.exchange.gateway.BinanceFuturesGateway;
 import com.bitmq.exchange.gateway.BybitFuturesGateway;
 import com.bitmq.exchange.gateway.ExchangeGateway;
 import com.bitmq.exchange.gateway.OkxFuturesGateway;
-import com.bitmq.exchange.gateway.PaperTradingGateway;
 import com.bitmq.mapper.ExchangeAccountMapper;
 import com.bitmq.mapper.StrategyConfigMapper;
 import lombok.RequiredArgsConstructor;
@@ -19,7 +18,6 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class ExchangeGatewayFactory {
 
-    private final PaperTradingGateway paperTradingGateway;
     private final BinanceFuturesGateway binanceFuturesGateway;
     private final OkxFuturesGateway okxFuturesGateway;
     private final BybitFuturesGateway bybitFuturesGateway;
@@ -28,13 +26,13 @@ public class ExchangeGatewayFactory {
 
     public ExchangeGateway getGateway(String exchangeType) {
         if (exchangeType == null) {
-            return paperTradingGateway;
+            return getLiveGateway();
         }
         return switch (exchangeType.toUpperCase()) {
             case "BINANCE" -> binanceFuturesGateway;
             case "OKX" -> okxFuturesGateway;
             case "BYBIT" -> bybitFuturesGateway;
-            default -> paperTradingGateway;
+            default -> getLiveGateway();
         };
     }
 
@@ -54,7 +52,7 @@ public class ExchangeGatewayFactory {
         if (exchangeAccountMapper != null) {
             ExchangeAccount activeAcc = exchangeAccountMapper.selectOne(
                     new LambdaQueryWrapper<ExchangeAccount>()
-                            .ne(ExchangeAccount::getExchangeType, "PAPER")
+                            .in(ExchangeAccount::getExchangeType, "BINANCE", "OKX", "BYBIT")
                             .eq(ExchangeAccount::getStatus, "ACTIVE")
                             .isNotNull(ExchangeAccount::getApiKey)
                             .ne(ExchangeAccount::getApiKey, "")
@@ -65,7 +63,7 @@ public class ExchangeGatewayFactory {
             }
             ExchangeAccount anyAcc = exchangeAccountMapper.selectOne(
                     new LambdaQueryWrapper<ExchangeAccount>()
-                            .ne(ExchangeAccount::getExchangeType, "PAPER")
+                            .in(ExchangeAccount::getExchangeType, "BINANCE", "OKX", "BYBIT")
                             .isNotNull(ExchangeAccount::getApiKey)
                             .ne(ExchangeAccount::getApiKey, "")
                             .last("LIMIT 1")
@@ -83,18 +81,13 @@ public class ExchangeGatewayFactory {
     public ExchangeGateway getLiveGateway() {
         String activeType = getActiveLiveExchangeType();
         if (activeType != null) {
-            return getGateway(activeType);
+            return switch (activeType) {
+                case "BINANCE" -> binanceFuturesGateway;
+                case "OKX" -> okxFuturesGateway;
+                case "BYBIT" -> bybitFuturesGateway;
+                default -> binanceFuturesGateway;
+            };
         }
         return binanceFuturesGateway;
-    }
-
-    /**
-     * 根据是否模拟模式统一解析生效网关
-     */
-    public ExchangeGateway resolveGateway(Integer isPaperMode) {
-        if (isPaperMode != null && isPaperMode == 1) {
-            return paperTradingGateway;
-        }
-        return getLiveGateway();
     }
 }

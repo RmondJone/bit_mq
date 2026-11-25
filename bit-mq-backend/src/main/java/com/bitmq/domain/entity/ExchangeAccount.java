@@ -21,7 +21,7 @@ public class ExchangeAccount implements Serializable {
     @Schema(description = "主键ID")
     private Long id;
 
-    @Schema(description = "交易所类型: BINANCE, OKX, BYBIT, PAPER")
+    @Schema(description = "交易所类型: BINANCE, OKX, BYBIT")
     private String exchangeType;
 
     @Schema(description = "账户名称别名")
@@ -38,9 +38,6 @@ public class ExchangeAccount implements Serializable {
 
     @Schema(description = "是否测试网: 0-否, 1-是")
     private Integer isTestnet;
-
-    @Schema(description = "是否模拟仓: 0-实盘, 1-模拟盘")
-    private Integer isPaperTrading;
 
     @Schema(description = "总权益 USDT")
     private BigDecimal balanceUsdt;

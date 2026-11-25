@@ -61,7 +61,6 @@ public class LivePositionSyncServiceTest {
 
         TradingPosition pos = buildOpenLivePosition(101L, "OKX", "BTCUSDT", "LONG", LocalDateTime.now().minusSeconds(10));
         StrategyConfig config = new StrategyConfig();
-        config.setIsPaperMode(0);
         config.setMarginMode("ISOLATED");
 
         // 第一次快照：记录第 1 次 miss，尚不关闭（防止瞬时抖动）
@@ -99,7 +98,6 @@ public class LivePositionSyncServiceTest {
 
         TradingPosition pos = buildOpenLivePosition(102L, "BINANCE", "ETHUSDT", "SHORT", LocalDateTime.now().minusMinutes(5));
         StrategyConfig config = new StrategyConfig();
-        config.setIsPaperMode(0);
 
         for (int i = 0; i < 5; i++) {
             List<LivePositionResponseDto> dtos = syncService.buildLivePositionDtos(

@@ -60,9 +60,6 @@ public class StrategyConfig implements Serializable {
     @Schema(description = "当前激活接入的实盘交易所: BINANCE, OKX, BYBIT")
     private String activeExchange;
 
-    @Schema(description = "是否模拟模式: 1-模拟, 0-实盘")
-    private Integer isPaperMode;
-
     @Schema(description = "黑天鹅熔断状态: 0-正常, 1-熔断防守")
     private Integer circuitBreakerActive;
 
