@@ -1,0 +1,11 @@
+spring:
+  config:
+    activate:
+      on-profile: prod
+
+# 生产环境强制关闭 OpenAPI / Swagger 文档暴露，防止外部探测系统接口定义
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false

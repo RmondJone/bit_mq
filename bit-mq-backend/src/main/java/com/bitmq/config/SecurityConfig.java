@@ -25,12 +25,21 @@ public class SecurityConfig {
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
+                        // 禁止外部访问 OpenAPI / Swagger 接口文档，防止暴露系统接口定义
+                        .requestMatchers(
+                                "/swagger-ui/**",
+                                "/swagger-ui.html",
+                                "/v3/api-docs",
+                                "/v3/api-docs/**",
+                                "/v3/api-docs.yaml",
+                                "/swagger-resources/**",
+                                "/webjars/**",
+                                "/api/swagger-ui/**",
+                                "/api/v3/api-docs/**"
+                        ).denyAll()
                         .requestMatchers(
                                 "/api/**",
                                 "/ws/**",
-                                "/swagger-ui/**",
-                                "/swagger-ui.html",
-                                "/v3/api-docs/**",
                                 "/actuator/**"
                         ).permitAll()
                         .anyRequest().authenticated()

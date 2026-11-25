@@ -6,8 +6,9 @@
  * 2. 统一对外监听 3300 端口（前端控制面板唯一对外暴露端口）
  * 3. 动态反向代理：
  *    - 静态页面、Next.js 路由资源 -> 内部 Next.js (127.0.0.1:3000)
- *    - REST API (/api/*) 与 Swagger (/swagger-ui*, /v3/api-docs*) -> 后端微服务 (backend:3301)
+ *    - REST API (/api/*) -> 后端微服务 (backend:3301)
  *    - WebSocket (/ws/*) 遥测全双工透传 -> 后端微服务 (backend:3301)
+ * 4. 安全拦截：禁止外部访问 OpenAPI / Swagger 文档相关路径
  */
 
 const http = require('http');
@@ -50,19 +51,53 @@ function handleShutdown(signal) {
 process.on('SIGTERM', () => handleShutdown('SIGTERM'));
 process.on('SIGINT', () => handleShutdown('SIGINT'));
 
+const BLOCKED_OPENAPI_PREFIXES = [
+  '/swagger-ui',
+  '/v3/api-docs',
+  '/swagger-resources',
+  '/webjars',
+  '/api/swagger-ui',
+  '/api/v3/api-docs',
+  '/api/swagger-resources',
+];
+
+function normalizePathname(rawUrl) {
+  if (!rawUrl) return '';
+  const pathOnly = rawUrl.split('?')[0].split('#')[0];
+  try {
+    return decodeURIComponent(pathOnly).toLowerCase();
+  } catch (e) {
+    return pathOnly.toLowerCase();
+  }
+}
+
+function isBlockedOpenApiRoute(url) {
+  const pathname = normalizePathname(url);
+  if (!pathname) return false;
+  return BLOCKED_OPENAPI_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`) || pathname.startsWith(`${prefix}.`)
+  );
+}
+
 function isBackendHttpRoute(url) {
   if (!url) return false;
   return (
     url.startsWith('/api/') ||
-    url.startsWith('/swagger-ui') ||
-    url.startsWith('/v3/api-docs') ||
-    url.startsWith('/swagger-resources') ||
-    url.startsWith('/webjars') ||
     url.startsWith('/actuator')
   );
 }
 
 const server = http.createServer((req, res) => {
+  if (isBlockedOpenApiRoute(req.url)) {
+    res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({
+      code: 403,
+      message: '禁止访问: OpenAPI 接口文档已关闭对外访问',
+      data: null,
+    }));
+    return;
+  }
+
   const isBackend = isBackendHttpRoute(req.url);
   const targetHost = isBackend ? BACKEND_HOST : '127.0.0.1';
   const targetPort = isBackend ? BACKEND_PORT : INTERNAL_NEXT_PORT;
@@ -83,7 +118,7 @@ const server = http.createServer((req, res) => {
     },
     (proxyRes) => {
       const respHeaders = { ...proxyRes.headers };
-      // 若后端重定向携带内部地址或端口 (例如 swagger-ui.html 302 -> /swagger-ui/index.html)，自动重写为相对路径
+      // 若后端重定向携带内部地址或端口，自动重写为相对路径
       if (respHeaders.location) {
         respHeaders.location = respHeaders.location.replace(/^https?:\/\/[^\/]+/, '');
       }
@@ -109,6 +144,12 @@ const server = http.createServer((req, res) => {
 
 // 处理 WebSocket 与 HTTP 升级请求
 server.on('upgrade', (req, clientSocket, head) => {
+  if (isBlockedOpenApiRoute(req.url)) {
+    clientSocket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    clientSocket.destroy();
+    return;
+  }
+
   const isBackend = (req.url && req.url.startsWith('/ws')) || isBackendHttpRoute(req.url);
   const targetHost = isBackend ? BACKEND_HOST : '127.0.0.1';
   const targetPort = isBackend ? BACKEND_PORT : INTERNAL_NEXT_PORT;
