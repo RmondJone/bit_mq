@@ -2,7 +2,7 @@ services:
   mysql:
     image: mysql:8.0
     container_name: bitmq-mysql
-    restart: unless-stopped
+    restart: always
     environment:
       MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-root}
       MYSQL_DATABASE: ${DB_NAME:-bit_mq}
@@ -15,30 +15,48 @@ services:
     volumes:
       - mysql_data:/var/lib/mysql
       - ./init-db:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 -uroot --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     networks:
       - bitmq-network
 
   redis:
     image: redis:7-alpine
     container_name: bitmq-redis
-    restart: unless-stopped
+    restart: always
     command: redis-server --appendonly yes
     # 遵循最小特权与内部安全隔离原则：无需对外暴露宿主机端口，仅容器网络内部通信
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
     networks:
       - bitmq-network
 
   rabbitmq:
     image: rabbitmq:3.12-management-alpine
     container_name: bitmq-rabbitmq
-    restart: unless-stopped
+    restart: always
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-guest}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
     # 遵循最小特权与内部安全隔离原则：无需对外暴露宿主机端口，仅容器网络内部通信
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
     networks:
       - bitmq-network
 
@@ -47,7 +65,7 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.backend
     container_name: bitmq-backend
-    restart: unless-stopped
+    restart: always
     environment:
       SPRING_PROFILES_ACTIVE: prod
       PORT: 3301
@@ -60,12 +78,24 @@ services:
       REDIS_PORT: 6379
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
+      RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-guest}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-guest}
       BITMQ_AES_KEY: ${BITMQ_AES_KEY:-U2FS1a-fPNtskj24gtbcUy5RfxGyEDA4cTLpBThkZFg}
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--Xms256m -Xmx512m -XX:+UseG1GC}
     # 遵循最小特权与内部安全隔离原则：后端端口无需对外暴露，统一由前端 Web 网关反向代理
     depends_on:
-      - mysql
-      - redis
-      - rabbitmq
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3301/actuator/health >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 45s
     networks:
       - bitmq-network
 
@@ -74,7 +104,7 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.web
     container_name: bitmq-web
-    restart: unless-stopped
+    restart: always
     environment:
       PORT: 3300
       BACKEND_HOST: backend
