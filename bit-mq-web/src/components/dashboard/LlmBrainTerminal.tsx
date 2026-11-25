@@ -247,56 +247,58 @@ export function LlmBrainTerminal({
   // 注释：渲染历史推演日志流水
   function renderDecisionLogs() {
     return (
-      <div className="mt-3 space-y-2 max-h-48 overflow-y-auto pr-1">
-        <div className="flex items-center justify-between text-[11px] text-gray-400 px-1 font-mono">
-          <span>历史推演思维链流水 (实时滚动 · 最近 10 条):</span>
+      <div className="mt-3 flex flex-col">
+        <div className="flex items-center justify-between gap-2 text-[11px] text-gray-400 px-1 pb-2 font-mono flex-shrink-0">
+          <span className="truncate">历史推演思维链流水 (实时滚动 · 最近 10 条):</span>
           <Link
             href="/brain-history"
-            className="text-purple-400 hover:text-purple-300 flex items-center gap-1 font-semibold transition-colors group"
+            className="text-purple-400 hover:text-purple-300 flex items-center gap-1 font-semibold transition-colors group flex-shrink-0 whitespace-nowrap"
           >
             <span>查看全部历史</span>
             <ExternalLink className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
           </Link>
         </div>
-        {logs.length === 0 ? (
-          <div className="text-xs text-gray-500 text-center py-4 font-mono">
-            {isRunning
-              ? '量化感知引擎已接入后台，正在持续产生推演日志...'
-              : '策略未启动，推演引擎处于休眠状态。启动策略后将自动生成推演日志。'}
-          </div>
-        ) : (
-          logs.map((item) => {
-            const isBuy = item.decision === 'BUY_LONG';
-            const isSell = item.decision === 'SELL_SHORT';
-            return (
-              <div
-                key={item.id}
-                className="p-2 rounded bg-gray-900/60 hover:bg-gray-900 border border-gray-800/80 text-xs font-mono transition-colors"
-              >
-                <div className="flex items-center justify-between mb-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-white">{item.symbol}</span>
-                    <span
-                      className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
-                        isBuy
-                          ? 'bg-crypto-green/20 text-crypto-green'
-                          : isSell
-                          ? 'bg-crypto-red/20 text-crypto-red'
-                          : 'bg-gray-800 text-gray-300'
-                      }`}
-                    >
-                      {item.decision}
-                    </span>
-                    <span className="text-gray-400">置信度: {item.confidence}%</span>
-                    <span className="text-purple-400/90 text-[10px]">[{item.provider}]</span>
+        <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+          {logs.length === 0 ? (
+            <div className="text-xs text-gray-500 text-center py-4 font-mono">
+              {isRunning
+                ? '量化感知引擎已接入后台，正在持续产生推演日志...'
+                : '策略未启动，推演引擎处于休眠状态。启动策略后将自动生成推演日志。'}
+            </div>
+          ) : (
+            logs.map((item) => {
+              const isBuy = item.decision === 'BUY_LONG';
+              const isSell = item.decision === 'SELL_SHORT';
+              return (
+                <div
+                  key={item.id}
+                  className="p-2 rounded bg-gray-900/60 hover:bg-gray-900 border border-gray-800/80 text-xs font-mono transition-colors"
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-white">{item.symbol}</span>
+                      <span
+                        className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                          isBuy
+                            ? 'bg-crypto-green/20 text-crypto-green'
+                            : isSell
+                            ? 'bg-crypto-red/20 text-crypto-red'
+                            : 'bg-gray-800 text-gray-300'
+                        }`}
+                      >
+                        {item.decision}
+                      </span>
+                      <span className="text-gray-400">置信度: {item.confidence}%</span>
+                      <span className="text-purple-400/90 text-[10px]">[{item.provider}]</span>
+                    </div>
+                    <span className="text-[10px] text-gray-500">{item.createTime?.replace('T', ' ')}</span>
                   </div>
-                  <span className="text-[10px] text-gray-500">{item.createTime?.replace('T', ' ')}</span>
+                  <p className="text-gray-300 text-[11px] leading-relaxed line-clamp-2">{item.reasoning}</p>
                 </div>
-                <p className="text-gray-300 text-[11px] leading-relaxed line-clamp-2">{item.reasoning}</p>
-              </div>
-            );
-          })
-        )}
+              );
+            })
+          )}
+        </div>
       </div>
     );
   }
