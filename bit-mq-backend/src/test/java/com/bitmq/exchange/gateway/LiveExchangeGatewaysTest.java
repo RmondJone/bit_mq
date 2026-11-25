@@ -22,6 +22,8 @@ import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -190,6 +192,55 @@ public class LiveExchangeGatewaysTest {
         // 0.05 BTC / 0.01 ctVal = 5 张
         Assertions.assertTrue(okxOrderBody.get().contains("\"sz\":\"5\""));
         Assertions.assertTrue(okxOrderBody.get().contains("\"reduceOnly\":true"));
+    }
+
+    @Test
+    @DisplayName("Binance & Bybit: fetchAllPositionsSafely 在接口失败时返回 empty，正常空持仓返回 empty list")
+    public void testBinanceAndBybitSafePositionFetch() {
+        ExchangeAccount bnAcc = new ExchangeAccount();
+        bnAcc.setExchangeType("BINANCE");
+        bnAcc.setApiKey("bn-key");
+        bnAcc.setSecretKey("bn-secret");
+        bnAcc.setIsTestnet(1);
+
+        ExchangeAccount byAcc = new ExchangeAccount();
+        byAcc.setExchangeType("BYBIT");
+        byAcc.setApiKey("by-key");
+        byAcc.setSecretKey("by-secret");
+        byAcc.setIsTestnet(1);
+
+        BinanceFuturesGateway binance = new BinanceFuturesGateway(exchangeAccountMapper, aesCryptoUtil, new ObjectMapper());
+        binance.testnetUrl = baseUrl;
+        BybitFuturesGateway bybit = new BybitFuturesGateway(exchangeAccountMapper, aesCryptoUtil, new ObjectMapper());
+        bybit.testnetUrl = baseUrl;
+
+        AtomicInteger bnCode = new AtomicInteger(429);
+        AtomicReference<String> bnBody = new AtomicReference<>("{\"code\":-1003,\"msg\":\"Too many requests\"}");
+        server.createContext("/fapi/v2/positionRisk", (HttpExchange ex) ->
+                reply(ex, bnCode.get(), bnBody.get())
+        );
+
+        AtomicReference<String> byBody = new AtomicReference<>("{\"retCode\":10006,\"retMsg\":\"Too many visits\"}");
+        server.createContext("/v5/position/list", (HttpExchange ex) ->
+                reply(ex, 200, byBody.get())
+        );
+
+        when(exchangeAccountMapper.selectOne(any())).thenReturn(bnAcc);
+        Assertions.assertTrue(binance.fetchAllPositionsSafely().isEmpty());
+
+        bnCode.set(200);
+        bnBody.set("[]");
+        Optional<List<ExchangePositionInfo>> bnEmptyOk = binance.fetchAllPositionsSafely();
+        Assertions.assertTrue(bnEmptyOk.isPresent());
+        Assertions.assertTrue(bnEmptyOk.get().isEmpty());
+
+        when(exchangeAccountMapper.selectOne(any())).thenReturn(byAcc);
+        Assertions.assertTrue(bybit.fetchAllPositionsSafely().isEmpty());
+
+        byBody.set("{\"retCode\":0,\"result\":{\"list\":[]}}");
+        Optional<List<ExchangePositionInfo>> byEmptyOk = bybit.fetchAllPositionsSafely();
+        Assertions.assertTrue(byEmptyOk.isPresent());
+        Assertions.assertTrue(byEmptyOk.get().isEmpty());
     }
 
     private void reply(HttpExchange ex, int status, String body) throws IOException {

@@ -25,6 +25,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -156,10 +157,15 @@ public class BybitFuturesGateway implements ExchangeGateway {
 
     @Override
     public List<ExchangePositionInfo> getAllPositions() {
+        return fetchAllPositionsSafely().orElseGet(ArrayList::new);
+    }
+
+    @Override
+    public Optional<List<ExchangePositionInfo>> fetchAllPositionsSafely() {
         List<ExchangePositionInfo> result = new ArrayList<>();
         ExchangeAccount acc = getAccount();
         if (acc == null || isEmpty(acc.getApiKey())) {
-            return result;
+            return Optional.empty();
         }
         try {
             String baseUrl = resolveBaseUrl(acc);
@@ -181,12 +187,12 @@ public class BybitFuturesGateway implements ExchangeGateway {
                 String respBody = response.body() != null ? response.body().string() : "";
                 if (!response.isSuccessful()) {
                     log.warn("Bybit 获取持仓 HTTP 失败: status={}, body={}", response.code(), respBody);
-                    return result;
+                    return Optional.empty();
                 }
                 JsonNode node = objectMapper.readTree(respBody);
                 if (node.path("retCode").asInt(-1) != 0) {
                     log.warn("Bybit 获取持仓业务错误: retCode={}, retMsg={}", node.path("retCode").asInt(), node.path("retMsg").asText());
-                    return result;
+                    return Optional.empty();
                 }
                 JsonNode list = node.path("result").path("list");
                 for (JsonNode item : list) {
@@ -208,11 +214,12 @@ public class BybitFuturesGateway implements ExchangeGateway {
                                 .build());
                     }
                 }
+                return Optional.of(result);
             }
         } catch (Exception e) {
             log.warn("Bybit 获取持仓异常: {}", e.getMessage());
+            return Optional.empty();
         }
-        return result;
     }
 
     @Override

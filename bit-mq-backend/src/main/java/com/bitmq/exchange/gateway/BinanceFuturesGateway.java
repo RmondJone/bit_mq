@@ -25,6 +25,7 @@ import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -127,10 +128,15 @@ public class BinanceFuturesGateway implements ExchangeGateway {
 
     @Override
     public List<ExchangePositionInfo> getAllPositions() {
+        return fetchAllPositionsSafely().orElseGet(ArrayList::new);
+    }
+
+    @Override
+    public Optional<List<ExchangePositionInfo>> fetchAllPositionsSafely() {
         List<ExchangePositionInfo> result = new ArrayList<>();
         ExchangeAccount acc = getAccount();
         if (acc == null || isEmpty(acc.getApiKey())) {
-            return result;
+            return Optional.empty();
         }
         try {
             String baseUrl = resolveBaseUrl(acc);
@@ -148,9 +154,13 @@ public class BinanceFuturesGateway implements ExchangeGateway {
                 String respBody = response.body() != null ? response.body().string() : "";
                 if (!response.isSuccessful()) {
                     log.warn("币安查询持仓 HTTP 失败: status={}, body={}", response.code(), respBody);
-                    return result;
+                    return Optional.empty();
                 }
                 JsonNode array = objectMapper.readTree(respBody);
+                if (array == null || !array.isArray()) {
+                    log.warn("币安查询持仓响应格式异常: body={}", respBody);
+                    return Optional.empty();
+                }
                 for (JsonNode item : array) {
                     BigDecimal amt = parseDecimal(item.path("positionAmt").asText("0"));
                     if (amt.compareTo(BigDecimal.ZERO) != 0) {
@@ -170,11 +180,12 @@ public class BinanceFuturesGateway implements ExchangeGateway {
                                 .build());
                     }
                 }
+                return Optional.of(result);
             }
         } catch (Exception e) {
             log.warn("币安查询持仓失败: {}", e.getMessage());
+            return Optional.empty();
         }
-        return result;
     }
 
     @Override

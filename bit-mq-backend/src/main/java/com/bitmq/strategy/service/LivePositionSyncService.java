@@ -32,8 +32,9 @@ import java.util.concurrent.ConcurrentHashMap;
 public class LivePositionSyncService {
 
     private static final long SYNC_CACHE_TTL_MS = 1200L;
-    private static final long EXTERNAL_CLOSE_GRACE_SECONDS = 15L;
-    private static final int EXTERNAL_CLOSE_MISS_THRESHOLD = 3;
+    private static final long FAILURE_COOLDOWN_MS = 5000L;
+    private static final long EXTERNAL_CLOSE_GRACE_SECONDS = 5L;
+    private static final int EXTERNAL_CLOSE_MISS_THRESHOLD = 2;
 
     private final TradingPositionMapper tradingPositionMapper;
     private final PositionPnLCalculator pnlCalculator;
@@ -43,15 +44,23 @@ public class LivePositionSyncService {
     private record CachedPositions(List<ExchangePositionInfo> positions, long fetchedAtMs) {
     }
 
+    private record MissState(int count, long lastFetchedAtMs) {
+    }
+
     private final ConcurrentHashMap<String, CachedPositions> cacheByExchange = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, Integer> missCounts = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> failureCooldownUntilMs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> lastSuccessFetchMs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Object> exchangeFetchLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, MissState> missStates = new ConcurrentHashMap<>();
 
     /**
      * 开仓或平仓后立即使缓存失效，确保下次读取拿到交易所最新真实持仓
      */
     public void invalidateCache(String exchangeType) {
         if (exchangeType != null) {
-            cacheByExchange.remove(exchangeType.toUpperCase());
+            String key = exchangeType.toUpperCase();
+            cacheByExchange.remove(key);
+            failureCooldownUntilMs.remove(key);
         }
     }
 
@@ -66,22 +75,30 @@ public class LivePositionSyncService {
             return Collections.emptyMap();
         }
 
-        Optional<List<ExchangePositionInfo>> liveOpt = fetchCachedPositions(gateway);
+        Optional<CachedPositions> liveOpt = fetchCachedSnapshot(gateway);
         if (liveOpt.isEmpty()) {
             return Collections.emptyMap();
         }
 
-        List<ExchangePositionInfo> liveList = liveOpt.get();
+        CachedPositions snapshot = liveOpt.get();
+        List<ExchangePositionInfo> liveList = snapshot.positions();
+        String gatewayExchange = gateway.getExchangeType();
         Map<Long, String> marginModeMap = new HashMap<>();
 
         for (TradingPosition pos : dbPositions) {
-            if (!"OPEN".equalsIgnoreCase(pos.getStatus())) {
+            if (!"OPEN".equalsIgnoreCase(pos.getStatus())
+                    || "PAPER".equalsIgnoreCase(pos.getExchangeType())) {
                 continue;
             }
+            if (pos.getExchangeType() != null && gatewayExchange != null
+                    && !pos.getExchangeType().equalsIgnoreCase(gatewayExchange)) {
+                continue;
+            }
+
             ExchangePositionInfo matched = findMatchingLivePosition(pos, liveList);
             if (matched != null) {
                 if (pos.getId() != null) {
-                    missCounts.remove(pos.getId());
+                    missStates.remove(pos.getId());
                 }
                 boolean changed = applyExchangeSnapshot(pos, matched);
                 if (pos.getId() != null && matched.getMarginMode() != null) {
@@ -91,14 +108,20 @@ public class LivePositionSyncService {
                     tradingPositionMapper.updateById(pos);
                 }
             } else if (persistChanges && pos.getId() != null && isPastOpenGracePeriod(pos)) {
-                int misses = missCounts.merge(pos.getId(), 1, Integer::sum);
-                if (misses >= EXTERNAL_CLOSE_MISS_THRESHOLD) {
+                MissState updated = missStates.compute(pos.getId(), (id, prev) -> {
+                    if (prev != null && prev.lastFetchedAtMs() == snapshot.fetchedAtMs()) {
+                        return prev;
+                    }
+                    int nextCount = (prev != null ? prev.count() : 0) + 1;
+                    return new MissState(nextCount, snapshot.fetchedAtMs());
+                });
+                if (updated != null && updated.count() >= EXTERNAL_CLOSE_MISS_THRESHOLD) {
                     pos.setStatus("CLOSED");
                     pos.setCloseTime(LocalDateTime.now());
                     tradingPositionMapper.updateById(pos);
-                    missCounts.remove(pos.getId());
+                    missStates.remove(pos.getId());
                     log.warn("【实盘持仓对账】交易所 {} 已无 {} ({}) 活动持仓，本地状态同步更新为 CLOSED",
-                            gateway.getExchangeType(), pos.getSymbol(), pos.getSide());
+                            gatewayExchange, pos.getSymbol(), pos.getSide());
                 }
             }
         }
@@ -120,8 +143,9 @@ public class LivePositionSyncService {
         }
 
         boolean isPaper = config != null && Integer.valueOf(1).equals(config.getIsPaperMode());
+        // 实盘展示层也执行持久化对账，确保策略暂停期间在交易所手工/强平的仓位能及时同步隐藏
         Map<Long, String> marginModeMap = !isPaper
-                ? syncPositions(gateway, posList, false)
+                ? syncPositions(gateway, posList, true)
                 : Collections.emptyMap();
 
         String defaultMarginMode = (config != null && config.getMarginMode() != null && !config.getMarginMode().isBlank())
@@ -130,6 +154,9 @@ public class LivePositionSyncService {
 
         List<LivePositionResponseDto> dtoList = new ArrayList<>(posList.size());
         for (TradingPosition pos : posList) {
+            if (!"OPEN".equalsIgnoreCase(pos.getStatus())) {
+                continue;
+            }
             if (registerMarketWs) {
                 marketWebSocketClient.registerSymbols(Collections.singletonList(pos.getSymbol()));
             }
@@ -212,16 +239,44 @@ public class LivePositionSyncService {
         return upper.replace("-", "");
     }
 
-    private Optional<List<ExchangePositionInfo>> fetchCachedPositions(ExchangeGateway gateway) {
+    private Optional<CachedPositions> fetchCachedSnapshot(ExchangeGateway gateway) {
         String key = gateway.getExchangeType() != null ? gateway.getExchangeType().toUpperCase() : "LIVE";
         long now = System.currentTimeMillis();
         CachedPositions cached = cacheByExchange.get(key);
         if (cached != null && (now - cached.fetchedAtMs()) < SYNC_CACHE_TTL_MS) {
-            return Optional.of(cached.positions());
+            return Optional.of(cached);
         }
-        Optional<List<ExchangePositionInfo>> fresh = gateway.fetchAllPositionsSafely();
-        fresh.ifPresent(list -> cacheByExchange.put(key, new CachedPositions(list, System.currentTimeMillis())));
-        return fresh;
+        Long cooldownUntil = failureCooldownUntilMs.get(key);
+        if (cooldownUntil != null && now < cooldownUntil) {
+            return Optional.empty();
+        }
+
+        Object lock = exchangeFetchLocks.computeIfAbsent(key, k -> new Object());
+        synchronized (lock) {
+            now = System.currentTimeMillis();
+            cached = cacheByExchange.get(key);
+            if (cached != null && (now - cached.fetchedAtMs()) < SYNC_CACHE_TTL_MS) {
+                return Optional.of(cached);
+            }
+            cooldownUntil = failureCooldownUntilMs.get(key);
+            if (cooldownUntil != null && now < cooldownUntil) {
+                return Optional.empty();
+            }
+
+            Optional<List<ExchangePositionInfo>> fresh = gateway.fetchAllPositionsSafely();
+            if (fresh.isPresent()) {
+                long prevTs = lastSuccessFetchMs.getOrDefault(key, 0L);
+                long fetchTs = Math.max(System.currentTimeMillis(), prevTs + 1L);
+                lastSuccessFetchMs.put(key, fetchTs);
+                CachedPositions entry = new CachedPositions(fresh.get(), fetchTs);
+                cacheByExchange.put(key, entry);
+                failureCooldownUntilMs.remove(key);
+                return Optional.of(entry);
+            }
+
+            failureCooldownUntilMs.put(key, System.currentTimeMillis() + FAILURE_COOLDOWN_MS);
+            return Optional.empty();
+        }
     }
 
     private ExchangePositionInfo findMatchingLivePosition(TradingPosition pos, List<ExchangePositionInfo> liveList) {
@@ -301,8 +356,10 @@ public class LivePositionSyncService {
     }
 
     private boolean isPastOpenGracePeriod(TradingPosition pos) {
-        return pos.getOpenTime() != null
-                && pos.getOpenTime().plusSeconds(EXTERNAL_CLOSE_GRACE_SECONDS).isBefore(LocalDateTime.now());
+        if (pos.getOpenTime() == null) {
+            return true;
+        }
+        return pos.getOpenTime().plusSeconds(EXTERNAL_CLOSE_GRACE_SECONDS).isBefore(LocalDateTime.now());
     }
 
     private boolean isPositive(BigDecimal val) {
