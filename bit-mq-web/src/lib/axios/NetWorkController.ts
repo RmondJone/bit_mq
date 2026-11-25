@@ -19,6 +19,7 @@ import { LlmDecisionPageResponse } from '../modules/quant/models/response/llmDec
 import { CheckLlmResponse, CodePlanQuotaInfo } from '../modules/quant/models/response/checkLlm.response';
 import { CheckExchangeResponse, ExchangeAccountInfo } from '../modules/quant/models/response/checkExchange.response';
 import { MarketSymbolResponse } from '../modules/quant/models/response/marketSymbol.response';
+import { PositionLlmTraceResponse } from '../modules/quant/models/response/positionLlmTrace.response';
 
 export class NetWorkController {
 
@@ -60,6 +61,13 @@ export class NetWorkController {
   /// 注释：手动平仓指定持仓
   static async closePosition(request: ClosePositionRequest): Promise<ApiResponse<void>> {
     return post<void>('/api/position/close', request);
+  }
+
+  /// 注释：查询指定持仓开仓时的 LLM 提示词与分析返回内容
+  static async getPositionLlmTrace(positionId: number): Promise<ApiResponse<PositionLlmTraceResponse>> {
+    return get<PositionLlmTraceResponse>('/api/position/llmTrace', {
+      params: { positionId },
+    });
   }
 
   /// 注释：查询历史开仓和平仓订单

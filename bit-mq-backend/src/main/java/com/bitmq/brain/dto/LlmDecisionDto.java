@@ -46,6 +46,12 @@ public class LlmDecisionDto {
     @Schema(description = "交叉验证详情说明与各模型分歧/共识记录")
     private String crossValidationDetail;
 
+    @Schema(description = "发送给大模型的系统提示词")
+    private String systemPrompt;
+
+    @Schema(description = "发送给大模型的用户行情提示词")
+    private String userPrompt;
+
     @Schema(description = "大模型原始响应文本")
     private String rawResponse;
 }

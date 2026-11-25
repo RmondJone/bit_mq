@@ -229,6 +229,11 @@ public class QuantBrainService {
         decision.setPrimaryProvider(provider);
         decision.setIsCrossValidated(0);
         decision.setCrossValidationDetail("单模型运行模式 (" + CONFIDENCE_THRESHOLD + "%置信度门禁)");
+        decision.setSystemPrompt(systemPrompt);
+        decision.setUserPrompt(userPrompt);
+        if (decision.getRawResponse() == null || decision.getRawResponse().isBlank()) {
+            decision.setRawResponse(finalReasoning);
+        }
 
         Object logContext = mtfContext != null ? mtfContext : snapshot;
         saveDecisionLog(provider, provider, symbol, logContext, decision, passed, interceptReason, latency);
@@ -295,6 +300,12 @@ public class QuantBrainService {
                 providerA, decisionA.getRiskWarning() != null ? decisionA.getRiskWarning() : "无",
                 providerB, decisionB.getRiskWarning() != null ? decisionB.getRiskWarning() : "无");
 
+        String combinedRawResponse = String.format(
+                "=== %s 返回内容 ===\n%s\n\n=== %s 返回内容 ===\n%s",
+                providerA, decisionA.getRawResponse() != null ? decisionA.getRawResponse() : (decisionA.getReasoning() != null ? decisionA.getReasoning() : ""),
+                providerB, decisionB.getRawResponse() != null ? decisionB.getRawResponse() : (decisionB.getReasoning() != null ? decisionB.getReasoning() : "")
+        );
+
         LlmDecisionDto finalResult = LlmDecisionDto.builder()
                 .decision(finalDecision)
                 .targetSymbol(symbol)
@@ -307,6 +318,9 @@ public class QuantBrainService {
                 .secondaryProvider(providerB)
                 .isCrossValidated(1)
                 .crossValidationDetail(directionAgreed && avgConfidence >= CONFIDENCE_THRESHOLD ? "双模型达成" + CONFIDENCE_THRESHOLD + "%+强共识" : "模型观点分歧或置信度不足")
+                .systemPrompt(systemPrompt)
+                .userPrompt(userPrompt)
+                .rawResponse(combinedRawResponse)
                 .build();
 
         String providerLabel = providerA + "+" + providerB;

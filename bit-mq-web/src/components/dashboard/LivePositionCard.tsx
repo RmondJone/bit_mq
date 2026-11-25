@@ -11,10 +11,12 @@ import {
   Compass,
   AlertOctagon,
   Layers,
+  FileText,
 } from 'lucide-react';
 import { LivePositionResponse } from '@/lib/modules/quant/models/response/livePosition.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 import { useModal } from '@/components/common/ModalContext';
+import { PositionLlmTraceModal } from '@/components/dashboard/PositionLlmTraceModal';
 
 interface Props {
   position?: LivePositionResponse | null;
@@ -34,6 +36,7 @@ export function LivePositionCard({
 }: Props) {
   const modal = useModal();
   const [selectedSymbol, setSelectedSymbol] = useState<string>('');
+  const [tracePosition, setTracePosition] = useState<LivePositionResponse | null>(null);
 
   const activeList = positions && positions.length > 0
     ? positions
@@ -67,6 +70,20 @@ export function LivePositionCard({
   // 作者：郭翰林
   function handleSelectSymbol(symbol: string) {
     setSelectedSymbol(symbol);
+  }
+
+  // 注释：打开开仓 LLM 提示词与返回详情弹窗
+  // 时间：2026/11/25
+  // 作者：郭翰林
+  function handleOpenLlmTrace(pos: LivePositionResponse) {
+    setTracePosition(pos);
+  }
+
+  // 注释：关闭开仓 LLM 提示词与返回详情弹窗
+  // 时间：2026/11/25
+  // 作者：郭翰林
+  function handleCloseLlmTrace() {
+    setTracePosition(null);
   }
 
   // 注释：绘制空仓等待状态
@@ -345,18 +362,34 @@ export function LivePositionCard({
           </span>
         </div>
 
-        <button
-          onClick={() => handleManualClose(currentPos.symbol)}
-          className="flex items-center gap-1 px-3 py-1 bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white text-xs rounded border border-gray-700 transition-all"
-        >
-          <XCircle className="w-3.5 h-3.5" />
-          市价平仓
-        </button>
+        <div className="flex items-center gap-2 flex-shrink-0">
+          <button
+            type="button"
+            onClick={() => handleOpenLlmTrace(currentPos)}
+            className="flex items-center gap-1.5 px-3 py-1 bg-purple-900/40 hover:bg-purple-800/50 text-purple-200 hover:text-white text-xs rounded border border-purple-500/40 transition-all"
+          >
+            <FileText className="w-3.5 h-3.5 text-purple-300" />
+            <span>查看提示词/LLM返回</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleManualClose(currentPos.symbol)}
+            className="flex items-center gap-1 px-3 py-1 bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white text-xs rounded border border-gray-700 transition-all"
+          >
+            <XCircle className="w-3.5 h-3.5" />
+            市价平仓
+          </button>
+        </div>
       </div>
 
       {renderMetricsGrid(currentPos)}
       {renderOpenReasonSection(currentPos)}
       {renderLadderIndicator(currentPos)}
+
+      <PositionLlmTraceModal
+        position={tracePosition}
+        onClose={handleCloseLlmTrace}
+      />
     </div>
   );
 }

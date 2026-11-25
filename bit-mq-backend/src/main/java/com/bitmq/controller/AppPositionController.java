@@ -1,9 +1,11 @@
 package com.bitmq.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.bitmq.common.exception.BusinessException;
 import com.bitmq.common.response.Result;
 import com.bitmq.domain.dto.ClosePositionParamDto;
 import com.bitmq.domain.dto.LivePositionResponseDto;
+import com.bitmq.domain.dto.PositionLlmTraceResponseDto;
 import com.bitmq.domain.entity.StrategyConfig;
 import com.bitmq.domain.entity.TradingPosition;
 import com.bitmq.exchange.factory.ExchangeGatewayFactory;
@@ -19,6 +21,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Collections;
@@ -71,5 +74,31 @@ public class AppPositionController {
     public Result<Void> closePosition(@Valid @RequestBody ClosePositionParamDto param) {
         strategyEngine.closePositionManually(param.getSymbol());
         return Result.success();
+    }
+
+    @Operation(summary = "查询持仓开仓时的 LLM 提示词与分析返回内容")
+    @GetMapping("/llmTrace")
+    public Result<PositionLlmTraceResponseDto> getPositionLlmTrace(@RequestParam("positionId") Long positionId) {
+        if (positionId == null) {
+            throw new BusinessException("持仓ID不能为空");
+        }
+        TradingPosition pos = tradingPositionMapper.selectById(positionId);
+        if (pos == null) {
+            throw new BusinessException("未找到对应的持仓记录");
+        }
+        PositionLlmTraceResponseDto dto = PositionLlmTraceResponseDto.builder()
+                .positionId(pos.getId())
+                .symbol(pos.getSymbol())
+                .side(pos.getSide())
+                .llmProvider(pos.getLlmProvider())
+                .confidence(pos.getConfidence())
+                .marketRegime(pos.getMarketRegime())
+                .openTime(pos.getOpenTime())
+                .llmPrompt(pos.getLlmPrompt())
+                .llmRawResponse(pos.getLlmRawResponse())
+                .openReason(pos.getOpenReason())
+                .riskWarning(pos.getRiskWarning())
+                .build();
+        return Result.success(dto);
     }
 }

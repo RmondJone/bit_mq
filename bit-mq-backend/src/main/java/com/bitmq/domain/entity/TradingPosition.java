@@ -111,6 +111,12 @@ public class TradingPosition implements Serializable {
     @Schema(description = "决策时大模型风险提示")
     private String riskWarning;
 
+    @Schema(description = "开仓时发送给LLM的完整提示词")
+    private String llmPrompt;
+
+    @Schema(description = "开仓时LLM分析的原始返回内容")
+    private String llmRawResponse;
+
     @Schema(description = "创建时间")
     private LocalDateTime createTime;
 

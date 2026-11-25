@@ -493,6 +493,12 @@ public class QuantStrategyEngine {
             return;
         }
 
+        String fullPrompt = formatLlmPrompt(decision);
+        String llmRawResponse = resolveLlmRawResponse(decision);
+        String traceProvider = resolveProviderLabel(decision, config);
+        log.info("【开仓 LLM 提示词】symbol={}, provider={}\n{}", symbol, traceProvider, fullPrompt);
+        log.info("【开仓 LLM 分析返回】symbol={}, provider={}\n{}", symbol, traceProvider, llmRawResponse);
+
         ExchangeOrderResult result = gateway.placeOrder(param);
         if (result != null && result.isSuccess()) {
             livePositionSyncService.invalidateCache(gateway.getExchangeType());
@@ -576,14 +582,12 @@ public class QuantStrategyEngine {
 
             // 记录大模型开仓决策原因与依据
             newPos.setOpenReason(decision.getReasoning());
-            String providerLabel = decision.getPrimaryProvider() != null ? decision.getPrimaryProvider() : config.getLlmProvider();
-            if (decision.getSecondaryProvider() != null && !decision.getSecondaryProvider().trim().isEmpty()) {
-                providerLabel = providerLabel + "+" + decision.getSecondaryProvider();
-            }
-            newPos.setLlmProvider(providerLabel);
+            newPos.setLlmProvider(traceProvider);
             newPos.setConfidence(decision.getConfidence());
             newPos.setMarketRegime(decision.getMarketRegime());
             newPos.setRiskWarning(decision.getRiskWarning());
+            newPos.setLlmPrompt(fullPrompt);
+            newPos.setLlmRawResponse(llmRawResponse);
 
             newPos.setOpenTime(LocalDateTime.now());
             newPos.setCreateTime(LocalDateTime.now());
@@ -746,6 +750,30 @@ public class QuantStrategyEngine {
             }
         }
         return null;
+    }
+
+    private String resolveProviderLabel(LlmDecisionDto decision, StrategyConfig config) {
+        String providerLabel = decision.getPrimaryProvider() != null ? decision.getPrimaryProvider() : config.getLlmProvider();
+        if (decision.getSecondaryProvider() != null && !decision.getSecondaryProvider().trim().isEmpty()) {
+            providerLabel = providerLabel + "+" + decision.getSecondaryProvider();
+        }
+        return providerLabel;
+    }
+
+    private String formatLlmPrompt(LlmDecisionDto decision) {
+        String sys = decision.getSystemPrompt() != null ? decision.getSystemPrompt() : "";
+        String usr = decision.getUserPrompt() != null ? decision.getUserPrompt() : "";
+        if (sys.isEmpty() && usr.isEmpty()) {
+            return "";
+        }
+        return "=== System Prompt ===\n" + sys + "\n\n=== User Prompt ===\n" + usr;
+    }
+
+    private String resolveLlmRawResponse(LlmDecisionDto decision) {
+        if (decision.getRawResponse() != null && !decision.getRawResponse().isBlank()) {
+            return decision.getRawResponse();
+        }
+        return decision.getReasoning() != null ? decision.getReasoning() : "";
     }
 
     private BigDecimal resolvePositive(BigDecimal preferred, BigDecimal fallback) {
