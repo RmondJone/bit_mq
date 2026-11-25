@@ -577,6 +577,7 @@ public class QuantStrategyEngine {
             orderRecord.setPositionSide(posSide);
             orderRecord.setAction("OPEN");
             orderRecord.setOrderType("MARKET");
+            orderRecord.setEntryPrice(newPos.getEntryPrice());
             orderRecord.setPrice(newPos.getEntryPrice());
             orderRecord.setQuantity(actualQty);
             orderRecord.setFee(openFee);
@@ -678,6 +679,7 @@ public class QuantStrategyEngine {
         orderRecord.setPositionSide(position.getSide());
         orderRecord.setAction("CLOSE");
         orderRecord.setOrderType("MARKET");
+        orderRecord.setEntryPrice(position.getEntryPrice());
         orderRecord.setPrice(closePrice);
         orderRecord.setQuantity(position.getQuantity());
         orderRecord.setFee(totalFee);

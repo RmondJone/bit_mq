@@ -8,11 +8,15 @@ export interface TradeOrderItem {
   positionSide: string;
   action: string;
   orderType: string;
+  entryPrice?: number;
   price: number;
   quantity: number;
   fee: number;
+  fundingFee?: number;
   realizedPnl: number;
   realizedPnlPct: number;
+  netRealizedPnl?: number;
+  netRealizedPnlPct?: number;
   triggerReason: string;
   status: string;
   createTime: string;

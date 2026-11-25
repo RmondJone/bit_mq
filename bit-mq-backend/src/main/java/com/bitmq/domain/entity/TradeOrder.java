@@ -45,6 +45,9 @@ public class TradeOrder implements Serializable {
     @Schema(description = "订单类型: MARKET, LIMIT, STOP_MARKET")
     private String orderType;
 
+    @Schema(description = "开仓均价")
+    private BigDecimal entryPrice;
+
     @Schema(description = "成交价格")
     private BigDecimal price;
 
