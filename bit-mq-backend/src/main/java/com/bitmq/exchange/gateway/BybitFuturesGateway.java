@@ -34,6 +34,8 @@ public class BybitFuturesGateway implements ExchangeGateway {
     private static final String MAINNET_URL = "https://api.bybit.com";
     private static final String TESTNET_URL = "https://api-testnet.bybit.com";
 
+    private final LiveBalanceCache balanceCache = new LiveBalanceCache();
+
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
@@ -47,53 +49,18 @@ public class BybitFuturesGateway implements ExchangeGateway {
     @Override
     public BigDecimal getAccountBalanceUsdt() {
         ExchangeAccount acc = getAccount();
-        if (acc == null || isEmpty(acc.getApiKey())) {
-            return BigDecimal.ZERO;
-        }
-        try {
-            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
-            long timestamp = System.currentTimeMillis();
-            String path = "/v5/account/wallet-balance?accountType=UNIFIED&coin=USDT";
-            String query = "accountType=UNIFIED&coin=USDT";
-            String sign = sign(timestamp, aesCryptoUtil.decrypt(acc.getApiKey()), query, aesCryptoUtil.decrypt(acc.getSecretKey()));
-
-            Request request = new Request.Builder()
-                    .url(baseUrl + path)
-                    .addHeader("X-BAPI-API-KEY", aesCryptoUtil.decrypt(acc.getApiKey()))
-                    .addHeader("X-BAPI-TIMESTAMP", String.valueOf(timestamp))
-                    .addHeader("X-BAPI-SIGN", sign)
-                    .addHeader("X-BAPI-RECV-WINDOW", "5000")
-                    .get()
-                    .build();
-
-            try (Response response = httpClient.newCall(request).execute()) {
-                if (response.isSuccessful() && response.body() != null) {
-                    JsonNode node = objectMapper.readTree(response.body().string());
-                    if (node.path("retCode").asInt() == 0) {
-                        JsonNode coins = node.path("result").path("list").get(0).path("coin");
-                        for (JsonNode coin : coins) {
-                            if ("USDT".equalsIgnoreCase(coin.path("coin").asText())) {
-                                String eq = coin.path("equity").asText("");
-                                if (!eq.isEmpty()) {
-                                    return new BigDecimal(eq);
-                                }
-                                return new BigDecimal(coin.path("walletBalance").asText("0"));
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            log.warn("Bybit 获取资产异常: {}", e.getMessage());
-        }
-        return BigDecimal.ZERO;
+        return balanceCache.getOrFetch(acc, () -> fetchBalancePair(acc)).totalEquity();
     }
 
     @Override
     public BigDecimal getAvailableBalanceUsdt() {
         ExchangeAccount acc = getAccount();
+        return balanceCache.getOrFetch(acc, () -> fetchBalancePair(acc)).availableBalance();
+    }
+
+    private LiveBalanceCache.BalancePair fetchBalancePair(ExchangeAccount acc) {
         if (acc == null || isEmpty(acc.getApiKey())) {
-            return BigDecimal.ZERO;
+            return new LiveBalanceCache.BalancePair(BigDecimal.ZERO, BigDecimal.ZERO);
         }
         try {
             String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
@@ -112,26 +79,60 @@ public class BybitFuturesGateway implements ExchangeGateway {
                     .build();
 
             try (Response response = httpClient.newCall(request).execute()) {
-                if (response.isSuccessful() && response.body() != null) {
-                    JsonNode node = objectMapper.readTree(response.body().string());
-                    if (node.path("retCode").asInt() == 0) {
-                        JsonNode coins = node.path("result").path("list").get(0).path("coin");
-                        for (JsonNode coin : coins) {
-                            if ("USDT".equalsIgnoreCase(coin.path("coin").asText())) {
-                                String avail = coin.path("availableToWithdraw").asText("");
-                                if (!avail.isEmpty()) {
-                                    return new BigDecimal(avail);
-                                }
-                                return new BigDecimal(coin.path("walletBalance").asText("0"));
+                String respBody = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    log.warn("Bybit 获取账户余额 HTTP 失败: status={}, body={}", response.code(), respBody);
+                    return null;
+                }
+                JsonNode node = objectMapper.readTree(respBody);
+                if (node.path("retCode").asInt(-1) != 0) {
+                    log.warn("Bybit 获取账户余额业务错误: retCode={}, retMsg={}", node.path("retCode").asInt(), node.path("retMsg").asText());
+                    return null;
+                }
+                JsonNode list = node.path("result").path("list");
+                if (!list.isArray() || list.isEmpty()) {
+                    return new LiveBalanceCache.BalancePair(BigDecimal.ZERO, BigDecimal.ZERO);
+                }
+                JsonNode accountItem = list.get(0);
+                BigDecimal totalEquity = parseDecimal(accountItem.path("totalEquity").asText("0"));
+                BigDecimal totalAvail = parseDecimal(accountItem.path("totalAvailableBalance").asText("0"));
+
+                JsonNode coins = accountItem.path("coin");
+                if (coins.isArray()) {
+                    for (JsonNode coin : coins) {
+                        if ("USDT".equalsIgnoreCase(coin.path("coin").asText())) {
+                            BigDecimal eq = parseDecimal(coin.path("equity").asText("0"));
+                            BigDecimal wallet = parseDecimal(coin.path("walletBalance").asText("0"));
+                            if (eq.compareTo(BigDecimal.ZERO) > 0) {
+                                totalEquity = eq;
+                            } else if (totalEquity.compareTo(BigDecimal.ZERO) == 0) {
+                                totalEquity = wallet;
                             }
+                            if (totalAvail.compareTo(BigDecimal.ZERO) == 0) {
+                                String avail = coin.path("availableToWithdraw").asText("");
+                                totalAvail = !avail.isEmpty() ? parseDecimal(avail) : wallet;
+                            }
+                            break;
                         }
                     }
                 }
+                return new LiveBalanceCache.BalancePair(totalEquity, totalAvail);
             }
         } catch (Exception e) {
-            log.warn("Bybit 获取可用余额异常: {}", e.getMessage());
+            log.warn("Bybit 获取资产异常: {}", e.getMessage());
+            return null;
         }
-        return BigDecimal.ZERO;
+    }
+
+    private BigDecimal parseDecimal(String val) {
+        if (val == null || val.trim().isEmpty()) {
+            return BigDecimal.ZERO;
+        }
+        try {
+            return new BigDecimal(val.trim());
+        } catch (Exception e) {
+            return BigDecimal.ZERO;
+        }
     }
 
     @Override

@@ -19,6 +19,7 @@ import javax.crypto.spec.SecretKeySpec;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -35,6 +36,10 @@ public class OkxFuturesGateway implements ExchangeGateway {
 
     private static final String REST_BASE_URL = "https://www.okx.com";
 
+    String restBaseUrl = REST_BASE_URL;
+
+    private final LiveBalanceCache balanceCache = new LiveBalanceCache();
+
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
@@ -48,81 +53,64 @@ public class OkxFuturesGateway implements ExchangeGateway {
     @Override
     public BigDecimal getAccountBalanceUsdt() {
         ExchangeAccount acc = getAccount();
-        if (acc == null || isEmpty(acc.getApiKey())) {
-            return BigDecimal.ZERO;
-        }
-        try {
-            String path = "/api/v5/account/balance?ccy=USDT";
-            String timestamp = Instant.now().toString();
-            String sign = sign(timestamp, "GET", path, "", aesCryptoUtil.decrypt(acc.getSecretKey()));
-
-            Request request = new Request.Builder()
-                    .url(REST_BASE_URL + path)
-                    .addHeader("OK-ACCESS-KEY", aesCryptoUtil.decrypt(acc.getApiKey()))
-                    .addHeader("OK-ACCESS-SIGN", sign)
-                    .addHeader("OK-ACCESS-TIMESTAMP", timestamp)
-                    .addHeader("OK-ACCESS-PASSPHRASE", aesCryptoUtil.decrypt(acc.getPassphrase()))
-                    .addHeader("x-simulated-trading", Integer.valueOf(1).equals(acc.getIsTestnet()) ? "1" : "0")
-                    .get()
-                    .build();
-
-            try (Response response = httpClient.newCall(request).execute()) {
-                if (response.isSuccessful() && response.body() != null) {
-                    JsonNode node = objectMapper.readTree(response.body().string());
-                    if ("0".equals(node.path("code").asText())) {
-                        JsonNode details = node.path("data").get(0).path("details");
-                        if (details.isArray() && details.size() > 0) {
-                            return new BigDecimal(details.get(0).path("eq").asText("0"));
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            log.warn("OKX 获取资产余额失败: {}", e.getMessage());
-        }
-        return BigDecimal.ZERO;
+        return balanceCache.getOrFetch(acc, () -> fetchBalancePair(acc)).totalEquity();
     }
 
     @Override
     public BigDecimal getAvailableBalanceUsdt() {
         ExchangeAccount acc = getAccount();
+        return balanceCache.getOrFetch(acc, () -> fetchBalancePair(acc)).availableBalance();
+    }
+
+    private LiveBalanceCache.BalancePair fetchBalancePair(ExchangeAccount acc) {
         if (acc == null || isEmpty(acc.getApiKey())) {
-            return BigDecimal.ZERO;
+            return new LiveBalanceCache.BalancePair(BigDecimal.ZERO, BigDecimal.ZERO);
         }
         try {
-            String path = "/api/v5/account/balance?ccy=USDT";
-            String timestamp = Instant.now().toString();
-            String sign = sign(timestamp, "GET", path, "", aesCryptoUtil.decrypt(acc.getSecretKey()));
-
-            Request request = new Request.Builder()
-                    .url(REST_BASE_URL + path)
-                    .addHeader("OK-ACCESS-KEY", aesCryptoUtil.decrypt(acc.getApiKey()))
-                    .addHeader("OK-ACCESS-SIGN", sign)
-                    .addHeader("OK-ACCESS-TIMESTAMP", timestamp)
-                    .addHeader("OK-ACCESS-PASSPHRASE", aesCryptoUtil.decrypt(acc.getPassphrase()))
-                    .addHeader("x-simulated-trading", Integer.valueOf(1).equals(acc.getIsTestnet()) ? "1" : "0")
-                    .get()
-                    .build();
+            String path = "/api/v5/account/balance";
+            Request request = buildSignedRequest(acc, "GET", path, null);
 
             try (Response response = httpClient.newCall(request).execute()) {
-                if (response.isSuccessful() && response.body() != null) {
-                    JsonNode node = objectMapper.readTree(response.body().string());
-                    if ("0".equals(node.path("code").asText())) {
-                        JsonNode details = node.path("data").get(0).path("details");
-                        if (details.isArray() && details.size() > 0) {
-                            String avail = details.get(0).path("availBal").asText("");
-                            if (avail.isEmpty()) {
-                                avail = details.get(0).path("availEq").asText("0");
+                String respBody = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    log.warn("OKX 获取账户余额 HTTP 失败: status={}, body={}", response.code(), respBody);
+                    return null;
+                }
+                JsonNode node = objectMapper.readTree(respBody);
+                if (!"0".equals(node.path("code").asText())) {
+                    log.warn("OKX 获取账户余额业务错误: code={}, msg={}", node.path("code").asText(), node.path("msg").asText());
+                    return null;
+                }
+                JsonNode dataArr = node.path("data");
+                if (!dataArr.isArray() || dataArr.isEmpty()) {
+                    return new LiveBalanceCache.BalancePair(BigDecimal.ZERO, BigDecimal.ZERO);
+                }
+                JsonNode balData = dataArr.get(0);
+                BigDecimal totalEqUsd = parseDecimal(balData.path("totalEq").asText("0"));
+                BigDecimal usdtEq = BigDecimal.ZERO;
+                BigDecimal usdtAvail = BigDecimal.ZERO;
+
+                JsonNode details = balData.path("details");
+                if (details.isArray()) {
+                    for (JsonNode item : details) {
+                        if ("USDT".equalsIgnoreCase(item.path("ccy").asText(""))) {
+                            usdtEq = parseDecimal(item.path("eq").asText("0"));
+                            String availStr = item.path("availBal").asText("");
+                            if (availStr.isEmpty()) {
+                                availStr = item.path("availEq").asText("0");
                             }
-                            return new BigDecimal(avail);
+                            usdtAvail = parseDecimal(availStr);
+                            break;
                         }
                     }
                 }
+                BigDecimal effectiveEquity = usdtEq.compareTo(BigDecimal.ZERO) > 0 ? usdtEq : totalEqUsd;
+                return new LiveBalanceCache.BalancePair(effectiveEquity, usdtAvail);
             }
         } catch (Exception e) {
-            log.warn("OKX 获取可用余额失败: {}", e.getMessage());
+            log.warn("OKX 获取资产余额失败: {}", e.getMessage());
+            return null;
         }
-        return BigDecimal.ZERO;
     }
 
     @Override
@@ -146,43 +134,37 @@ public class OkxFuturesGateway implements ExchangeGateway {
         }
         try {
             String path = "/api/v5/account/positions?instType=SWAP";
-            String timestamp = Instant.now().toString();
-            String sign = sign(timestamp, "GET", path, "", aesCryptoUtil.decrypt(acc.getSecretKey()));
-
-            Request request = new Request.Builder()
-                    .url(REST_BASE_URL + path)
-                    .addHeader("OK-ACCESS-KEY", aesCryptoUtil.decrypt(acc.getApiKey()))
-                    .addHeader("OK-ACCESS-SIGN", sign)
-                    .addHeader("OK-ACCESS-TIMESTAMP", timestamp)
-                    .addHeader("OK-ACCESS-PASSPHRASE", aesCryptoUtil.decrypt(acc.getPassphrase()))
-                    .addHeader("x-simulated-trading", Integer.valueOf(1).equals(acc.getIsTestnet()) ? "1" : "0")
-                    .get()
-                    .build();
+            Request request = buildSignedRequest(acc, "GET", path, null);
 
             try (Response response = httpClient.newCall(request).execute()) {
-                if (response.isSuccessful() && response.body() != null) {
-                    JsonNode node = objectMapper.readTree(response.body().string());
-                    if ("0".equals(node.path("code").asText())) {
-                        JsonNode data = node.path("data");
-                        for (JsonNode item : data) {
-                            BigDecimal posAmt = new BigDecimal(item.path("pos").asText("0"));
-                            if (posAmt.compareTo(BigDecimal.ZERO) != 0) {
-                                String side = "long".equalsIgnoreCase(item.path("posSide").asText()) ? "LONG" : "SHORT";
-                                result.add(ExchangePositionInfo.builder()
-                                        .exchangeType("OKX")
-                                        .symbol(item.path("instId").asText())
-                                        .side(side)
-                                        .entryPrice(new BigDecimal(item.path("avgPx").asText("0")))
-                                        .markPrice(new BigDecimal(item.path("markPx").asText("0")))
-                                        .quantity(posAmt)
-                                        .marginAmount(new BigDecimal(item.path("margin").asText("0")))
-                                        .leverage(item.path("lever").asInt(5))
-                                        .liquidationPrice(new BigDecimal(item.path("liqPx").asText("0")))
-                                        .unrealizedPnl(new BigDecimal(item.path("upl").asText("0")))
-                                        .unrealizedPnlPct(BigDecimal.ZERO)
-                                        .build());
-                            }
-                        }
+                String respBody = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    log.warn("OKX 获取持仓 HTTP 失败: status={}, body={}", response.code(), respBody);
+                    return result;
+                }
+                JsonNode node = objectMapper.readTree(respBody);
+                if (!"0".equals(node.path("code").asText())) {
+                    log.warn("OKX 获取持仓业务错误: code={}, msg={}", node.path("code").asText(), node.path("msg").asText());
+                    return result;
+                }
+                JsonNode data = node.path("data");
+                for (JsonNode item : data) {
+                    BigDecimal posAmt = parseDecimal(item.path("pos").asText("0"));
+                    if (posAmt.compareTo(BigDecimal.ZERO) != 0) {
+                        String side = "long".equalsIgnoreCase(item.path("posSide").asText()) ? "LONG" : "SHORT";
+                        result.add(ExchangePositionInfo.builder()
+                                .exchangeType("OKX")
+                                .symbol(item.path("instId").asText())
+                                .side(side)
+                                .entryPrice(parseDecimal(item.path("avgPx").asText("0")))
+                                .markPrice(parseDecimal(item.path("markPx").asText("0")))
+                                .quantity(posAmt.abs())
+                                .marginAmount(parseDecimal(item.path("margin").asText("0")))
+                                .leverage(item.path("lever").asInt(5))
+                                .liquidationPrice(parseDecimal(item.path("liqPx").asText("0")))
+                                .unrealizedPnl(parseDecimal(item.path("upl").asText("0")))
+                                .unrealizedPnlPct(BigDecimal.ZERO)
+                                .build());
                     }
                 }
             }
@@ -200,52 +182,40 @@ public class OkxFuturesGateway implements ExchangeGateway {
         }
         try {
             String path = "/api/v5/trade/order";
-            String timestamp = Instant.now().toString();
-
             String instId = toOkxInstId(param.getSymbol());
             String side = param.getSide().toLowerCase();
-            String posSide = "net"; // 统一买卖模式
 
             String jsonBody = String.format(
                     "{\"instId\":\"%s\",\"tdMode\":\"isolated\",\"side\":\"%s\",\"ordType\":\"market\",\"sz\":\"%s\"}",
                     instId, side, param.getQuantity().toPlainString()
             );
 
-            String sign = sign(timestamp, "POST", path, jsonBody, aesCryptoUtil.decrypt(acc.getSecretKey()));
-
-            RequestBody body = RequestBody.create(jsonBody, MediaType.parse("application/json; charset=utf-8"));
-            Request request = new Request.Builder()
-                    .url(REST_BASE_URL + path)
-                    .addHeader("OK-ACCESS-KEY", aesCryptoUtil.decrypt(acc.getApiKey()))
-                    .addHeader("OK-ACCESS-SIGN", sign)
-                    .addHeader("OK-ACCESS-TIMESTAMP", timestamp)
-                    .addHeader("OK-ACCESS-PASSPHRASE", aesCryptoUtil.decrypt(acc.getPassphrase()))
-                    .addHeader("x-simulated-trading", Integer.valueOf(1).equals(acc.getIsTestnet()) ? "1" : "0")
-                    .post(body)
-                    .build();
+            Request request = buildSignedRequest(acc, "POST", path, jsonBody);
 
             try (Response response = httpClient.newCall(request).execute()) {
-                if (response.isSuccessful() && response.body() != null) {
-                    JsonNode node = objectMapper.readTree(response.body().string());
-                    if ("0".equals(node.path("code").asText())) {
-                        JsonNode dataItem = node.path("data").get(0);
-                        return ExchangeOrderResult.builder()
-                                .orderId(dataItem.path("ordId").asText())
-                                .clientOrderId(dataItem.path("clOrdId").asText())
-                                .symbol(param.getSymbol())
-                                .status("FILLED")
-                                .success(true)
-                                .build();
-                    } else {
-                        return ExchangeOrderResult.builder().success(false).errorMessage(node.path("msg").asText()).build();
-                    }
+                String respBody = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    log.warn("OKX 下单 HTTP 失败: status={}, body={}", response.code(), respBody);
+                    return ExchangeOrderResult.builder().success(false).errorMessage("HTTP " + response.code() + ": " + respBody).build();
+                }
+                JsonNode node = objectMapper.readTree(respBody);
+                if ("0".equals(node.path("code").asText())) {
+                    JsonNode dataItem = node.path("data").get(0);
+                    return ExchangeOrderResult.builder()
+                            .orderId(dataItem.path("ordId").asText())
+                            .clientOrderId(dataItem.path("clOrdId").asText())
+                            .symbol(param.getSymbol())
+                            .status("FILLED")
+                            .success(true)
+                            .build();
+                } else {
+                    return ExchangeOrderResult.builder().success(false).errorMessage(node.path("msg").asText()).build();
                 }
             }
         } catch (Exception e) {
             log.error("OKX 下单异常: {}", e.getMessage());
             return ExchangeOrderResult.builder().success(false).errorMessage(e.getMessage()).build();
         }
-        return ExchangeOrderResult.builder().success(false).errorMessage("下单未成功").build();
     }
 
     @Override
@@ -297,6 +267,40 @@ public class OkxFuturesGateway implements ExchangeGateway {
         return exchangeAccountMapper.selectOne(
                 new LambdaQueryWrapper<ExchangeAccount>().eq(ExchangeAccount::getExchangeType, "OKX")
         );
+    }
+
+    private Request buildSignedRequest(ExchangeAccount acc, String method, String path, String jsonBody) {
+        // OKX V5 要求 ISO-8601 时间戳严格精确到毫秒，截断微秒/纳秒避免 401 鉴权失败
+        String timestamp = Instant.now().truncatedTo(ChronoUnit.MILLIS).toString();
+        String bodyStr = jsonBody != null ? jsonBody : "";
+        String sign = sign(timestamp, method, path, bodyStr, aesCryptoUtil.decrypt(acc.getSecretKey()));
+
+        Request.Builder builder = new Request.Builder()
+                .url(restBaseUrl + path)
+                .addHeader("OK-ACCESS-KEY", aesCryptoUtil.decrypt(acc.getApiKey()))
+                .addHeader("OK-ACCESS-SIGN", sign)
+                .addHeader("OK-ACCESS-TIMESTAMP", timestamp)
+                .addHeader("OK-ACCESS-PASSPHRASE", aesCryptoUtil.decrypt(acc.getPassphrase()))
+                .addHeader("x-simulated-trading", Integer.valueOf(1).equals(acc.getIsTestnet()) ? "1" : "0");
+
+        if ("POST".equalsIgnoreCase(method)) {
+            RequestBody body = RequestBody.create(bodyStr, MediaType.parse("application/json; charset=utf-8"));
+            builder.post(body);
+        } else {
+            builder.get();
+        }
+        return builder.build();
+    }
+
+    private BigDecimal parseDecimal(String val) {
+        if (val == null || val.trim().isEmpty()) {
+            return BigDecimal.ZERO;
+        }
+        try {
+            return new BigDecimal(val.trim());
+        } catch (Exception e) {
+            return BigDecimal.ZERO;
+        }
     }
 
     private boolean isEmpty(String str) {

@@ -36,6 +36,8 @@ public class BinanceFuturesGateway implements ExchangeGateway {
     private static final String MAINNET_URL = "https://fapi.binance.com";
     private static final String TESTNET_URL = "https://testnet.binancefuture.com";
 
+    private final LiveBalanceCache balanceCache = new LiveBalanceCache();
+
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
@@ -49,50 +51,23 @@ public class BinanceFuturesGateway implements ExchangeGateway {
     @Override
     public BigDecimal getAccountBalanceUsdt() {
         ExchangeAccount acc = getAccount();
-        if (acc == null || isEmpty(acc.getApiKey())) {
-            return BigDecimal.ZERO;
-        }
-        try {
-            String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
-            long timestamp = System.currentTimeMillis();
-            String query = "timestamp=" + timestamp;
-            String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
-
-            Request request = new Request.Builder()
-                    .url(baseUrl + "/fapi/v2/account?" + query + "&signature=" + signature)
-                    .addHeader("X-MBX-APIKEY", aesCryptoUtil.decrypt(acc.getApiKey()))
-                    .get()
-                    .build();
-
-            try (Response response = httpClient.newCall(request).execute()) {
-                if (response.isSuccessful() && response.body() != null) {
-                    JsonNode node = objectMapper.readTree(response.body().string());
-                    String marginBal = node.path("totalMarginBalance").asText("");
-                    if (!marginBal.isEmpty()) {
-                        return new BigDecimal(marginBal);
-                    }
-                    String walletBal = node.path("totalWalletBalance").asText("");
-                    if (!walletBal.isEmpty()) {
-                        return new BigDecimal(walletBal);
-                    }
-                }
-            }
-        } catch (Exception e) {
-            log.warn("币安获取资产余额失败: {}", e.getMessage());
-        }
-        return BigDecimal.ZERO;
+        return balanceCache.getOrFetch(acc, () -> fetchBalancePair(acc)).totalEquity();
     }
 
     @Override
     public BigDecimal getAvailableBalanceUsdt() {
         ExchangeAccount acc = getAccount();
+        return balanceCache.getOrFetch(acc, () -> fetchBalancePair(acc)).availableBalance();
+    }
+
+    private LiveBalanceCache.BalancePair fetchBalancePair(ExchangeAccount acc) {
         if (acc == null || isEmpty(acc.getApiKey())) {
-            return BigDecimal.ZERO;
+            return new LiveBalanceCache.BalancePair(BigDecimal.ZERO, BigDecimal.ZERO);
         }
         try {
             String baseUrl = Integer.valueOf(1).equals(acc.getIsTestnet()) ? TESTNET_URL : MAINNET_URL;
             long timestamp = System.currentTimeMillis();
-            String query = "timestamp=" + timestamp;
+            String query = "timestamp=" + timestamp + "&recvWindow=10000";
             String signature = sign(query, aesCryptoUtil.decrypt(acc.getSecretKey()));
 
             Request request = new Request.Builder()
@@ -102,15 +77,34 @@ public class BinanceFuturesGateway implements ExchangeGateway {
                     .build();
 
             try (Response response = httpClient.newCall(request).execute()) {
-                if (response.isSuccessful() && response.body() != null) {
-                    JsonNode node = objectMapper.readTree(response.body().string());
-                    return new BigDecimal(node.path("availableBalance").asText("0"));
+                String respBody = response.body() != null ? response.body().string() : "";
+                if (!response.isSuccessful()) {
+                    log.warn("币安获取账户余额 HTTP 失败: status={}, body={}", response.code(), respBody);
+                    return null;
                 }
+                JsonNode node = objectMapper.readTree(respBody);
+                BigDecimal totalMargin = parseDecimal(node.path("totalMarginBalance").asText("0"));
+                BigDecimal totalWallet = parseDecimal(node.path("totalWalletBalance").asText("0"));
+                BigDecimal totalUpl = parseDecimal(node.path("totalUnrealizedProfit").asText("0"));
+                BigDecimal equity = totalMargin.compareTo(BigDecimal.ZERO) > 0 ? totalMargin : totalWallet.add(totalUpl);
+                BigDecimal available = parseDecimal(node.path("availableBalance").asText("0"));
+                return new LiveBalanceCache.BalancePair(equity, available);
             }
         } catch (Exception e) {
-            log.warn("币安获取可用余额失败: {}", e.getMessage());
+            log.warn("币安获取资产余额失败: {}", e.getMessage());
+            return null;
         }
-        return BigDecimal.ZERO;
+    }
+
+    private BigDecimal parseDecimal(String val) {
+        if (val == null || val.trim().isEmpty()) {
+            return BigDecimal.ZERO;
+        }
+        try {
+            return new BigDecimal(val.trim());
+        } catch (Exception e) {
+            return BigDecimal.ZERO;
+        }
     }
 
     @Override
