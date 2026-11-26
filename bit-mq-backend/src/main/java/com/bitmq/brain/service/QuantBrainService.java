@@ -21,6 +21,7 @@ import com.bitmq.mapper.StrategyConfigMapper;
 import com.bitmq.market.model.KlineTimeframe;
 import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.model.MultiTimeframeMarketContext;
+import com.bitmq.market.model.TimeframeSnapshot;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.risk.BlackSwanRiskGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -33,6 +34,9 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 
 @Slf4j
@@ -41,6 +45,12 @@ import java.util.concurrent.atomic.AtomicReference;
 public class QuantBrainService {
 
     public static final int CONFIDENCE_THRESHOLD = 75;
+
+    private static final ExecutorService DUAL_LLM_EXECUTOR = Executors.newFixedThreadPool(4, runnable -> {
+        Thread thread = new Thread(runnable, "quant-dual-llm");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private final DeepSeekLlmClient deepSeekLlmClient;
     private final OpenAiLlmClient openAiLlmClient;
@@ -195,6 +205,9 @@ public class QuantBrainService {
         LlmDecisionDto decision = client.generateDecision(systemPrompt, userPrompt, snapshot, symbol);
         long latency = System.currentTimeMillis() - startTime;
 
+        int guardedLeverage = applyAtrLeverageGuard(decision.getSuggestedLeverage(), mtfContext);
+        decision.setSuggestedLeverage(guardedLeverage);
+
         boolean passed = true;
         String interceptReason = null;
 
@@ -202,7 +215,7 @@ public class QuantBrainService {
         if (decision.getConfidence() < CONFIDENCE_THRESHOLD) {
             passed = false;
             interceptReason = String.format("模型置信度 %d%% 低于 %d%% 决策红线，拦截开仓操作", decision.getConfidence(), CONFIDENCE_THRESHOLD);
-        } else if (!riskGuard.isSafeToOpen(snapshot, decision.getSuggestedLeverage())) {
+        } else if (!riskGuard.isSafeToOpen(snapshot, guardedLeverage)) {
             passed = false;
             interceptReason = "黑天鹅风控守卫(点差或波动率)检测异常，拦截开仓操作";
         }
@@ -254,14 +267,20 @@ public class QuantBrainService {
         LlmClient clientA = getClient(providerA);
         LlmClient clientB = getClient(providerB);
 
-        LlmDecisionDto decisionA = clientA.generateDecision(systemPrompt, userPrompt, snapshot, symbol);
-        LlmDecisionDto decisionB = clientB.generateDecision(systemPrompt, userPrompt, snapshot, symbol);
+        CompletableFuture<LlmDecisionDto> futureA = CompletableFuture.supplyAsync(
+                () -> clientA.generateDecision(systemPrompt, userPrompt, snapshot, symbol), DUAL_LLM_EXECUTOR);
+        CompletableFuture<LlmDecisionDto> futureB = CompletableFuture.supplyAsync(
+                () -> clientB.generateDecision(systemPrompt, userPrompt, snapshot, symbol), DUAL_LLM_EXECUTOR);
+
+        LlmDecisionDto decisionA = futureA.join();
+        LlmDecisionDto decisionB = futureB.join();
         long latency = System.currentTimeMillis() - startTime;
 
         boolean directionAgreed = decisionA.getDecision().equalsIgnoreCase(decisionB.getDecision());
         int avgConfidence = (decisionA.getConfidence() + decisionB.getConfidence()) / 2;
         int minConfidence = Math.min(decisionA.getConfidence(), decisionB.getConfidence());
-        int suggestedLeverage = Math.min(decisionA.getSuggestedLeverage(), decisionB.getSuggestedLeverage());
+        int rawLeverage = Math.min(decisionA.getSuggestedLeverage(), decisionB.getSuggestedLeverage());
+        int suggestedLeverage = applyAtrLeverageGuard(rawLeverage, mtfContext);
 
         boolean passed = true;
         String interceptReason = null;
@@ -362,6 +381,26 @@ public class QuantBrainService {
         } catch (Exception e) {
             log.warn("保存大模型量化决策日志异常: {}", e.getMessage());
         }
+    }
+
+    private int applyAtrLeverageGuard(int rawLeverage, MultiTimeframeMarketContext mtfContext) {
+        int lev = rawLeverage > 0 ? Math.max(2, Math.min(10, rawLeverage)) : 5;
+        if (mtfContext == null || mtfContext.getTimeframeSnapshots() == null) {
+            return lev;
+        }
+        double maxAtrPct = 0.0;
+        for (TimeframeSnapshot tf : mtfContext.getTimeframeSnapshots()) {
+            if (tf != null && tf.getAtrPct() != null) {
+                maxAtrPct = Math.max(maxAtrPct, tf.getAtrPct().doubleValue());
+            }
+        }
+        if (maxAtrPct >= 0.025) {
+            return Math.min(lev, 3);
+        }
+        if (maxAtrPct >= 0.018) {
+            return Math.min(lev, 4);
+        }
+        return lev;
     }
 
     private String truncateToMax(String val, int maxLen) {

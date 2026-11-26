@@ -15,7 +15,10 @@ import com.bitmq.domain.entity.LlmDecisionLog;
 import com.bitmq.domain.entity.StrategyConfig;
 import com.bitmq.mapper.LlmDecisionLogMapper;
 import com.bitmq.mapper.StrategyConfigMapper;
+import com.bitmq.market.model.KlineTimeframe;
 import com.bitmq.market.model.MarketSnapshot;
+import com.bitmq.market.model.MultiTimeframeMarketContext;
+import com.bitmq.market.model.TimeframeSnapshot;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.risk.BlackSwanRiskGuard;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -25,10 +28,12 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
@@ -39,6 +44,7 @@ import static org.mockito.Mockito.when;
 class QuantBrainServiceLifecycleTest {
 
     private DeepSeekLlmClient deepSeekLlmClient;
+    private OpenAiLlmClient openAiLlmClient;
     private LlmDecisionLogMapper decisionLogMapper;
     private StrategyConfigMapper strategyConfigMapper;
     private MarketDataService marketDataService;
@@ -49,7 +55,7 @@ class QuantBrainServiceLifecycleTest {
     @BeforeEach
     void setUp() {
         deepSeekLlmClient = Mockito.mock(DeepSeekLlmClient.class);
-        OpenAiLlmClient openAiLlmClient = Mockito.mock(OpenAiLlmClient.class);
+        openAiLlmClient = Mockito.mock(OpenAiLlmClient.class);
         ClaudeLlmClient claudeLlmClient = Mockito.mock(ClaudeLlmClient.class);
         GeminiLlmClient geminiLlmClient = Mockito.mock(GeminiLlmClient.class);
         MinimaxLlmClient minimaxLlmClient = Mockito.mock(MinimaxLlmClient.class);
@@ -132,5 +138,64 @@ class QuantBrainServiceLifecycleTest {
         assertEquals(ResultCode.STRATEGY_NOT_RUNNING.getCode(), ex.getCode());
         verify(decisionLogMapper, never()).insert(any(LlmDecisionLog.class));
         assertNull(quantBrainService.getLatestDecision());
+    }
+
+    @Test
+    @DisplayName("双模型交叉验证应并发请求且按高 ATR 限制杠杆上限")
+    void shouldExecuteDualLlmInParallelAndCapLeverageByAtr() {
+        StrategyConfig running = new StrategyConfig();
+        running.setId(1L);
+        running.setStatus("RUNNING");
+        running.setLlmProvider("DEEPSEEK,OPENAI");
+        running.setKlineTimeframes("15m,1h,4h");
+        when(strategyConfigMapper.selectById(1L)).thenReturn(running);
+
+        MarketSnapshot snapshot = MarketSnapshot.builder()
+                .symbol("BTCUSDT")
+                .currentPrice(new BigDecimal("60500"))
+                .build();
+        TimeframeSnapshot h4 = TimeframeSnapshot.builder()
+                .timeframe("4h")
+                .atrPct(new BigDecimal("0.0209"))
+                .build();
+        MultiTimeframeMarketContext mtf = MultiTimeframeMarketContext.builder()
+                .symbol("BTCUSDT")
+                .baseSnapshot(snapshot)
+                .timeframeSnapshots(List.of(h4))
+                .build();
+        when(marketDataService.getMultiTimeframeContext(Mockito.eq("BTCUSDT"), Mockito.anyList())).thenReturn(mtf);
+        when(promptBuilder.buildMultiTimeframeSystemPrompt(Mockito.anyList())).thenReturn("sys");
+        when(promptBuilder.buildMultiTimeframeUserPrompt(any(), anyString())).thenReturn("usr");
+        when(riskGuard.isSafeToOpen(any(), Mockito.anyInt())).thenReturn(true);
+
+        when(deepSeekLlmClient.generateDecision(anyString(), anyString(), any(), anyString())).thenAnswer(inv -> {
+            Thread.sleep(250);
+            return LlmDecisionDto.builder()
+                    .decision("BUY_LONG")
+                    .confidence(82)
+                    .suggestedLeverage(8)
+                    .marketRegime("TRENDING_UP")
+                    .reasoning("ds")
+                    .build();
+        });
+        when(openAiLlmClient.generateDecision(anyString(), anyString(), any(), anyString())).thenAnswer(inv -> {
+            Thread.sleep(250);
+            return LlmDecisionDto.builder()
+                    .decision("BUY_LONG")
+                    .confidence(80)
+                    .suggestedLeverage(6)
+                    .marketRegime("TRENDING_UP")
+                    .reasoning("oai")
+                    .build();
+        });
+
+        long start = System.currentTimeMillis();
+        LlmDecisionDto result = quantBrainService.evaluateSymbol("BTCUSDT");
+        long elapsed = System.currentTimeMillis() - start;
+
+        assertEquals("BUY_LONG", result.getDecision());
+        assertEquals(81, result.getConfidence());
+        assertEquals(4, result.getSuggestedLeverage(), "ATR% >= 1.8% 时杠杆应被安全限制在 <= 4x");
+        assertTrue(elapsed < 450, "双模型应并发执行，耗时应小于串行之和(500ms)，实际: " + elapsed + "ms");
     }
 }

@@ -13,7 +13,11 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Component
@@ -37,15 +41,15 @@ public class QuantPromptBuilder {
             你的核心任务是根据给定的真实交易所多周期 K 线序列（%s）及对应技术指标，采用“自上而下 (Top-Down)”多周期共振分析法，客观做出高度纪律性的多空双向合约量化交易决策。
 
             【多周期联合分析方法论 (Top-Down)】
-            1. 大周期定格局：以最长周期识别主趋势及关键支撑/阻力带；但 EMA50/EMA200 具有滞后性——若价格已站稳大周期 EMA20 且中/小周期顺向推进，不可仅因滞后均线仍在远处而机械逆势做空或长期僵化观望（做空反转同理）。
-            2. 中周期看结构：以中间周期识别波段结构（均线排列与拐点、缩量回踩或放量破位、MACD/RSI 动能共振）。
+            1. 大周期定格局（防滞后僵化）：以最长周期识别主趋势及关键支撑/阻力带；EMA50/EMA200 具有滞后性——当大周期走平震荡、处于反转初期或滞后均线尚在远处，而价格已站稳/压制于大周期 EMA20 且中/小周期顺向推进时，应顺应中/小周期结构并匹配适当杠杆果断参与，严禁机械逆势或因过度追求完美共振而长期僵化观望。
+            2. 中周期看结构：以中间周期识别波段结构（均线排列与拐点、高低点抬高/降低、长影线拒收或承接、MACD/RSI 动能共振）。
             3. 小周期找入场（两类开仓 vs 一类观望）：
-               - 果断开仓（置信度 >= 75）：满足①顺势回踩企稳/反抽受阻拐点（大/中周期结构完整，小周期回踩支撑止跌或反抽阻力滞涨并出现止跌/滞涨 K 线或 MACD 柱收窄拐头，且距强阻击位仍有空间），或②实体饱满的放量突破站稳（突破初期 RSI 60~78 属健康动能，不可机械恐高）。
-               - 纪律观望（HOLD，置信度 < 75）：当价格紧贴大/中周期强阻击位且小周期出现长影线拒收或量价背离，或小周期急涨急跌刚留下明显长反向影线极易均值回抽时，暂不追单，等待确认。
-            4. 未收盘 K 线与术语：标有“进行中未收盘”的 K 线随时会回抽（指标含实时价，“上根已收盘量比”基于上根完整已收盘 K 线），须以已收盘结构为主，勿把未收盘 K 线初段高低点当成波段顶底，周期名称须与输入一致。
+               - 果断开仓（置信度 >= 75）：满足任一高胜率形态即果断出手——①顺势回踩企稳/反抽受阻拐点（大/中周期结构完整，小周期回踩支撑止跌或反抽阻力滞涨并出现止跌/滞涨 K 线或 MACD 柱收窄拐头，且距下一强阻击位 >= 0.8%% 空间，回踩拐点无需等待巨量放量即可入场）；②实体饱满的放量突破站稳（无明显反向长影线阻击，突破初期 RSI 60~78 属健康动能，不可机械恐高）。
+               - 纪律观望（HOLD，置信度 < 75）：仅当现价紧贴（< 0.8%%）大/中周期强阻击位且小周期出现长影线拒收或量价背离，或小周期急涨急跌刚留下明显长反向影线极易均值回抽时，暂不追单，等待确认。
+            4. 未收盘 K 线与术语：标有“进行中未收盘”的 K 线随时会回抽（指标含实时价，“上根已收盘量比”基于上根完整已收盘 K 线，局部量比基于前3根已收盘均值），须以已收盘结构为主，勿把未收盘 K 线初段高低点当成波段顶底，周期名称须与输入一致。
 
             【风控与多空平权纪律】
-            1. 严格多空平权：不预设偏多或偏空立场。满足上述多头入场即输出 BUY_LONG，满足空头入场即输出 SELL_SHORT，多空抵消或无序震荡时输出 HOLD。
+            1. 严格多空平权：不预设偏多或偏空立场。满足上述多头入场即输出 BUY_LONG，满足空头入场即输出 SELL_SHORT，仅在多空抵消、无序震荡或紧贴强阻击位回调中输出 HOLD。
             2. 止损与杠杆匹配：系统内置 -10%% 净值硬止损（已扣开平双边约 0.10%% Taker 手续费，3x 价格容错约 3.23%%、5x 约 1.9%%）。高 ATR%% 时优先降杠杆（2~3x）参与，而非一律放弃机会。
 
             【严格的输出格式】
@@ -56,8 +60,8 @@ public class QuantPromptBuilder {
               "confidence": 0到100的整数置信度,
               "suggestedLeverage": 2到10的整数杠杆,
               "marketRegime": "TRENDING_UP" | "TRENDING_DOWN" | "CHOPPY" | "EXTREME_VOLATILE",
-              "reasoning": "核心量化推演思维依据（简明扼要）。必须严格包含：【具体币种】+【时间线与市场现价】+【自上而下的多周期联合推导（逐个点明大/中/小周期的K线形态、均线/RSI/MACD/量能表现及是否共振）】",
-              "riskWarning": "关键风控点（简明扼要，结合实际K线高低点给出明确的上方阻力位、下方支撑位、ATR波动风险及止损预警）"
+              "reasoning": "简明扼要(建议180字内)。必须严格包含：【具体币种】+【时间线与市场现价】+【自上而下的多周期联合推导（逐个点明大/中/小周期的K线形态/影线、均线/RSI/MACD/量能及是否共振）】",
+              "riskWarning": "简明扼要(建议120字内)。按距现价由近到远给出上方阻力与下方支撑、ATR波动风险；若为HOLD，须分别写明多空右侧触发条件，且触发位距强阻击位须留足 >= 0.8%% 空间"
             }
             """, tfDesc);
     }
@@ -111,6 +115,8 @@ public class QuantPromptBuilder {
             appendTimeframeSection(sb, tf);
         }
 
+        appendCrossTimeframeKeyLevels(sb, tfSnapshots, currentPrice);
+
         sb.append(String.format("""
             【输出约束要求】：
             1. targetSymbol 必须为 "%s"。
@@ -150,6 +156,7 @@ public class QuantPromptBuilder {
 
         List<KlineBar> bars = tf.getRecentBars();
         if (bars != null && !bars.isEmpty()) {
+            appendStructureSummary(sb, bars);
             sb.append("近期K线(时间|开|高|低|收|成交额USDT|涨跌%|状态):\n");
             for (KlineBar bar : bars) {
                 String barTime = Instant.ofEpochMilli(bar.getOpenTime())
@@ -177,6 +184,221 @@ public class QuantPromptBuilder {
             }
         }
         sb.append("\n");
+    }
+
+    /**
+     * 基于近期已收盘 K 线预计算结构特征（局部量比、高低点序列、显著长影线），减少 LLM 算数开销并防误判
+     */
+    private void appendStructureSummary(StringBuilder sb, List<KlineBar> bars) {
+        List<KlineBar> closedBars = new ArrayList<>();
+        for (KlineBar bar : bars) {
+            if (bar != null && bar.isClosed()) {
+                closedBars.add(bar);
+            }
+        }
+        if (closedBars.size() < 2) {
+            return;
+        }
+
+        List<String> parts = new ArrayList<>(3);
+
+        // 1. 局部量比：最新已收盘 K 线相对前 3 根已收盘均值，防止 20 期均值被旧巨量拉偏
+        KlineBar lastClosed = closedBars.get(closedBars.size() - 1);
+        if (lastClosed.getVolume() != null && lastClosed.getVolume().compareTo(BigDecimal.ZERO) > 0) {
+            int start = Math.max(0, closedBars.size() - 4);
+            BigDecimal sum = BigDecimal.ZERO;
+            int cnt = 0;
+            for (int i = start; i < closedBars.size() - 1; i++) {
+                BigDecimal vol = closedBars.get(i).getVolume();
+                if (vol != null && vol.compareTo(BigDecimal.ZERO) > 0) {
+                    sum = sum.add(vol);
+                    cnt++;
+                }
+            }
+            if (cnt > 0 && sum.compareTo(BigDecimal.ZERO) > 0) {
+                BigDecimal avg = sum.divide(BigDecimal.valueOf(cnt), 6, RoundingMode.HALF_UP);
+                BigDecimal localRatio = lastClosed.getVolume().divide(avg, 2, RoundingMode.HALF_UP);
+                parts.add("局部量比(对比前" + cnt + "根)=" + localRatio.stripTrailingZeros().toPlainString() + "x");
+            }
+        }
+
+        // 2. 近 3 根已收盘高低点趋势
+        if (closedBars.size() >= 3) {
+            KlineBar b1 = closedBars.get(closedBars.size() - 3);
+            KlineBar b2 = closedBars.get(closedBars.size() - 2);
+            KlineBar b3 = closedBars.get(closedBars.size() - 1);
+            if (b1.getHigh() != null && b2.getHigh() != null && b3.getHigh() != null) {
+                if (b1.getHigh().compareTo(b2.getHigh()) < 0 && b2.getHigh().compareTo(b3.getHigh()) < 0) {
+                    parts.add(String.format("近3收高点抬高(%s->%s->%s)", safePrice(b1.getHigh()), safePrice(b2.getHigh()), safePrice(b3.getHigh())));
+                } else if (b1.getHigh().compareTo(b2.getHigh()) > 0 && b2.getHigh().compareTo(b3.getHigh()) > 0) {
+                    parts.add(String.format("近3收高点下移(%s->%s->%s)", safePrice(b1.getHigh()), safePrice(b2.getHigh()), safePrice(b3.getHigh())));
+                }
+            }
+            if (b1.getLow() != null && b2.getLow() != null && b3.getLow() != null) {
+                if (b1.getLow().compareTo(b2.getLow()) < 0 && b2.getLow().compareTo(b3.getLow()) < 0) {
+                    parts.add(String.format("近3收低点抬高(%s->%s->%s)", safePrice(b1.getLow()), safePrice(b2.getLow()), safePrice(b3.getLow())));
+                } else if (b1.getLow().compareTo(b2.getLow()) > 0 && b2.getLow().compareTo(b3.getLow()) > 0) {
+                    parts.add(String.format("近3收低点下移(%s->%s->%s)", safePrice(b1.getLow()), safePrice(b2.getLow()), safePrice(b3.getLow())));
+                }
+            }
+        }
+
+        // 3. 近 8 根已收盘显著长影线识别（影线占振幅 >= 45% 且 影/实 >= 1.5x）
+        int wickStart = Math.max(0, closedBars.size() - 8);
+        List<String> wickSignals = new ArrayList<>();
+        for (int i = wickStart; i < closedBars.size(); i++) {
+            KlineBar bar = closedBars.get(i);
+            if (bar.getOpen() == null || bar.getHigh() == null || bar.getLow() == null || bar.getClose() == null) {
+                continue;
+            }
+            double high = bar.getHigh().doubleValue();
+            double low = bar.getLow().doubleValue();
+            double open = bar.getOpen().doubleValue();
+            double close = bar.getClose().doubleValue();
+            double range = high - low;
+            if (range <= 0) {
+                continue;
+            }
+            double body = Math.abs(close - open);
+            double upperWick = high - Math.max(open, close);
+            double lowerWick = Math.min(open, close) - low;
+            String barTime = Instant.ofEpochMilli(bar.getOpenTime()).atZone(CHINA_ZONE).format(BAR_TIME_FORMATTER);
+
+            if (upperWick / range >= 0.45 && (body == 0 || upperWick / body >= 1.5)) {
+                String ratioStr = body > 0 ? String.format("%.1fx", upperWick / body) : "十字星";
+                wickSignals.add(barTime + "长上影受阻(" + ratioStr + ")");
+            } else if (lowerWick / range >= 0.45 && (body == 0 || lowerWick / body >= 1.5)) {
+                String ratioStr = body > 0 ? String.format("%.1fx", lowerWick / body) : "十字星";
+                wickSignals.add(barTime + "长下影承接(" + ratioStr + ")");
+            }
+        }
+        if (!wickSignals.isEmpty()) {
+            int from = Math.max(0, wickSignals.size() - 2);
+            parts.add("长影线: " + String.join(", ", wickSignals.subList(from, wickSignals.size())));
+        }
+
+        if (!parts.isEmpty()) {
+            sb.append("结构特征: ").append(String.join(" | ", parts)).append("\n");
+        }
+    }
+
+    /**
+     * 聚合多周期均线、布林轨与近期高低点，按距现价由近到远聚类输出支撑/阻力带，避免贴阻追单或遗漏共振位
+     */
+    private void appendCrossTimeframeKeyLevels(StringBuilder sb, List<TimeframeSnapshot> tfSnapshots, BigDecimal currentPrice) {
+        if (currentPrice == null || currentPrice.compareTo(BigDecimal.ZERO) <= 0 || tfSnapshots == null || tfSnapshots.isEmpty()) {
+            return;
+        }
+        double price = currentPrice.doubleValue();
+        List<PriceLevelPoint> resistances = new ArrayList<>();
+        List<PriceLevelPoint> supports = new ArrayList<>();
+
+        for (TimeframeSnapshot tf : tfSnapshots) {
+            String code = tf.getTimeframe();
+            classifyLevel(resistances, supports, price, tf.getEma20(), code + " EMA20");
+            classifyLevel(resistances, supports, price, tf.getEma50(), code + " EMA50");
+            classifyLevel(resistances, supports, price, tf.getEma200(), code + " EMA200");
+            classifyLevel(resistances, supports, price, tf.getBollingerUpper(), code + "布林上");
+            classifyLevel(resistances, supports, price, tf.getBollingerLower(), code + "布林下");
+            classifyLevel(resistances, supports, price, tf.getRecentHigh(), code + "前高");
+            classifyLevel(resistances, supports, price, tf.getRecentLow(), code + "前低");
+        }
+
+        resistances.sort(Comparator.comparingDouble(PriceLevelPoint::price));
+        supports.sort(Comparator.comparingDouble(PriceLevelPoint::price).reversed());
+
+        List<String> resClusters = clusterLevelPoints(resistances, price, true);
+        List<String> supClusters = clusterLevelPoints(supports, price, false);
+
+        if (resClusters.isEmpty() && supClusters.isEmpty()) {
+            return;
+        }
+        sb.append("=== [跨周期关键价位距现价参考 | 由近到远聚合] ===\n");
+        if (!resClusters.isEmpty()) {
+            sb.append("- 上方阻力: ").append(String.join(" | ", resClusters)).append("\n");
+        }
+        if (!supClusters.isEmpty()) {
+            sb.append("- 下方支撑: ").append(String.join(" | ", supClusters)).append("\n");
+        }
+        sb.append("\n");
+    }
+
+    private void classifyLevel(List<PriceLevelPoint> resistances, List<PriceLevelPoint> supports,
+                               double currentPrice, BigDecimal level, String label) {
+        if (level == null || level.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        double val = level.doubleValue();
+        double distPct = Math.abs(val - currentPrice) / currentPrice;
+        if (distPct < 0.0005 || distPct > 0.08) {
+            return;
+        }
+        if (val > currentPrice) {
+            resistances.add(new PriceLevelPoint(val, level, label));
+        } else {
+            supports.add(new PriceLevelPoint(val, level, label));
+        }
+    }
+
+    private List<String> clusterLevelPoints(List<PriceLevelPoint> sortedPoints, double currentPrice, boolean isResistance) {
+        List<String> clusters = new ArrayList<>();
+        if (sortedPoints.isEmpty()) {
+            return clusters;
+        }
+
+        List<PriceLevelPoint> bucket = new ArrayList<>();
+        bucket.add(sortedPoints.get(0));
+        for (int i = 1; i < sortedPoints.size(); i++) {
+            PriceLevelPoint curr = sortedPoints.get(i);
+            PriceLevelPoint prev = bucket.get(bucket.size() - 1);
+            if (Math.abs(curr.price() - prev.price()) / currentPrice <= 0.0035) {
+                bucket.add(curr);
+            } else {
+                clusters.add(formatCluster(bucket, currentPrice, isResistance));
+                if (clusters.size() >= 3) {
+                    return clusters;
+                }
+                bucket = new ArrayList<>();
+                bucket.add(curr);
+            }
+        }
+        if (!bucket.isEmpty() && clusters.size() < 3) {
+            clusters.add(formatCluster(bucket, currentPrice, isResistance));
+        }
+        return clusters;
+    }
+
+    private String formatCluster(List<PriceLevelPoint> bucket, double currentPrice, boolean isResistance) {
+        PriceLevelPoint first = bucket.get(0);
+        PriceLevelPoint last = bucket.get(bucket.size() - 1);
+        double minVal = Math.min(first.price(), last.price());
+        double maxVal = Math.max(first.price(), last.price());
+        BigDecimal minBd = first.price() <= last.price() ? first.raw() : last.raw();
+        BigDecimal maxBd = first.price() >= last.price() ? first.raw() : last.raw();
+
+        Set<String> labels = new LinkedHashSet<>();
+        for (PriceLevelPoint p : bucket) {
+            labels.add(p.label());
+            if (labels.size() >= 4) {
+                break;
+            }
+        }
+
+        double pctA = (minVal - currentPrice) / currentPrice * 100.0;
+        double pctB = (maxVal - currentPrice) / currentPrice * 100.0;
+        String sign = isResistance ? "+" : "";
+        if (bucket.size() == 1 || minBd.compareTo(maxBd) == 0) {
+            return String.format("%s (%s%.2f%%: %s)", safePrice(minBd), sign, pctA, String.join("/", labels));
+        }
+        double nearPct = isResistance ? pctA : pctB;
+        double farPct = isResistance ? pctB : pctA;
+        return String.format("%s~%s (%s%.2f%%~%s%.2f%%: %s)",
+                safePrice(minBd), safePrice(maxBd),
+                sign, nearPct, sign, farPct,
+                String.join("/", labels));
+    }
+
+    private record PriceLevelPoint(double price, BigDecimal raw, String label) {
     }
 
     private String safeDec(BigDecimal val) {
