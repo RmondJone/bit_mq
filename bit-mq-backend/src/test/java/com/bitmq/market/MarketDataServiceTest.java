@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
 
 public class MarketDataServiceTest {
@@ -98,5 +99,70 @@ public class MarketDataServiceTest {
         Assertions.assertThrows(IllegalArgumentException.class, () -> KlineTimeframe.validateAndNormalize(""));
         Assertions.assertThrows(IllegalArgumentException.class, () -> KlineTimeframe.validateAndNormalize("2h"));
         Assertions.assertThrows(IllegalArgumentException.class, () -> KlineTimeframe.validateAndNormalize("1m,5m,15m,1h,4h"));
+    }
+
+    @Test
+    @DisplayName("测试OKX ticker 24h成交额换算为USDT口径，与K线成交额量纲一致")
+    public void testParseOkxTickerQuoteVolume24h() throws Exception {
+        String tickerJson = """
+                {
+                  "vol24h": "13000000",
+                  "volCcy24h": "13000000"
+                }
+                """;
+        JsonNode item = new ObjectMapper().readTree(tickerJson);
+        BigDecimal quoteVol = MarketDataService.parseOkxTickerQuoteVolume24h(item, new BigDecimal("70.00"));
+        Assertions.assertEquals(0, new BigDecimal("910000000.00").compareTo(quoteVol));
+
+        String fallbackJson = """
+                {
+                  "vol24h": "500000"
+                }
+                """;
+        JsonNode fallbackItem = new ObjectMapper().readTree(fallbackJson);
+        BigDecimal fallbackVol = MarketDataService.parseOkxTickerQuoteVolume24h(fallbackItem, new BigDecimal("70.00"));
+        Assertions.assertEquals(0, new BigDecimal("500000").compareTo(fallbackVol));
+    }
+
+    @Test
+    @DisplayName("测试未收盘K线不参与量比计算且展示区间与近期K线严格对齐")
+    public void testVolumeRatioUsesClosedBarAndRecentRangeMatchesVisibleBars() {
+        List<KlineBar> bars = new ArrayList<>();
+        long baseTs = 1732500000000L;
+        // 构造 20 根 4h K 线：第 0 根有极高价 99，但不在 4h 最近 12 根展示区间内
+        for (int i = 0; i < 20; i++) {
+            boolean isClosed = i < 19;
+            BigDecimal high = (i == 0) ? new BigDecimal("99.00") : new BigDecimal("72.00");
+            BigDecimal low = new BigDecimal("68.00");
+            BigDecimal vol;
+            if (i < 18) {
+                vol = new BigDecimal("1000");
+            } else if (i == 18) {
+                // 最近一根已收盘 K 线成交量为 500，相对前面均量 1000 应为 0.50x
+                vol = new BigDecimal("500");
+            } else {
+                // 最后一根未收盘 K 线成交量虽已大于 500，但量比仍应固定采用已收盘的倒数第二根
+                vol = new BigDecimal("800");
+            }
+            bars.add(KlineBar.builder()
+                    .openTime(baseTs + i * KlineTimeframe.H4.getDurationMs())
+                    .open(new BigDecimal("70.00"))
+                    .high(high)
+                    .low(low)
+                    .close(new BigDecimal("70.50"))
+                    .volume(vol)
+                    .closeTime(baseTs + (i + 1) * KlineTimeframe.H4.getDurationMs() - 1)
+                    .closed(isClosed)
+                    .build());
+        }
+
+        TimeframeSnapshot h4Snap = marketDataService.buildTimeframeSnapshot(
+                KlineTimeframe.H4, bars, new BigDecimal("70.50"), true);
+
+        Assertions.assertEquals(12, h4Snap.getRecentBars().size());
+        Assertions.assertEquals(0, new BigDecimal("0.50").compareTo(h4Snap.getVolumeRatio()),
+                "存在未收盘K线时，量比应统一以最近已收盘K线计算");
+        Assertions.assertEquals(0, new BigDecimal("72.00").compareTo(h4Snap.getRecentHigh()),
+                "展示区间高点应与喂给大模型的12根K线一致，不包含区间外极值");
     }
 }

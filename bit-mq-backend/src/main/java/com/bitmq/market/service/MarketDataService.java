@@ -335,11 +335,7 @@ public class MarketDataService {
                                     change24h = price.subtract(open24h).divide(open24h, 6, RoundingMode.HALF_UP);
                                 }
                             }
-                            BigDecimal volume24h = null;
-                            String vol24hStr = item.path("vol24h").asText();
-                            if (!vol24hStr.isEmpty()) {
-                                volume24h = new BigDecimal(vol24hStr);
-                            }
+                            BigDecimal volume24h = parseOkxTickerQuoteVolume24h(item, price);
                             BigDecimal bid1 = null;
                             String bidPxStr = item.path("bidPx").asText();
                             if (!bidPxStr.isEmpty()) {
@@ -664,11 +660,9 @@ public class MarketDataService {
         int recentCount = Math.min(bars.size(), tf.getPromptBarCount());
         List<KlineBar> recentBars = new ArrayList<>(bars.subList(bars.size() - recentCount, bars.size()));
 
-        int windowCount = Math.min(bars.size(), Math.max(recentCount, 20));
         BigDecimal recentHigh = null;
         BigDecimal recentLow = null;
-        for (int i = bars.size() - windowCount; i < bars.size(); i++) {
-            KlineBar bar = bars.get(i);
+        for (KlineBar bar : recentBars) {
             if (bar.getHigh() != null && (recentHigh == null || bar.getHigh().compareTo(recentHigh) > 0)) {
                 recentHigh = bar.getHigh();
             }
@@ -704,21 +698,34 @@ public class MarketDataService {
                 .build();
     }
 
+    /**
+     * 从 OKX ticker 节点统一换算 24h USDT 计价成交额，确保与 K 线成交额 (volCcyQuote) 量纲一致
+     */
+    public static BigDecimal parseOkxTickerQuoteVolume24h(JsonNode item, BigDecimal price) {
+        if (item == null) {
+            return null;
+        }
+        String volCcy24hStr = item.path("volCcy24h").asText("");
+        if (!volCcy24hStr.isEmpty() && price != null && price.compareTo(BigDecimal.ZERO) > 0) {
+            BigDecimal baseVol24h = new BigDecimal(volCcy24hStr);
+            if (baseVol24h.compareTo(BigDecimal.ZERO) > 0) {
+                return baseVol24h.multiply(price).setScale(2, RoundingMode.HALF_UP);
+            }
+        }
+        String vol24hStr = item.path("vol24h").asText("");
+        if (!vol24hStr.isEmpty()) {
+            return new BigDecimal(vol24hStr);
+        }
+        return null;
+    }
+
     private BigDecimal calculateVolumeRatio(List<KlineBar> bars) {
         if (bars == null || bars.size() < 3) {
             return BigDecimal.ONE;
         }
         KlineBar latest = bars.get(bars.size() - 1);
-        int targetIdx = bars.size() - 1;
-        // 未收盘 K 线成交量尚未走完，若其尚未超过上一根已收盘 K 线，则以最近一根完整已收盘 K 线计算量比，避免开盘初期出现“假缩量”误导
-        if (!latest.isClosed() && bars.size() >= 3) {
-            KlineBar prevClosed = bars.get(bars.size() - 2);
-            BigDecimal latestVol = latest.getVolume() != null ? latest.getVolume() : BigDecimal.ZERO;
-            BigDecimal prevVol = prevClosed.getVolume() != null ? prevClosed.getVolume() : BigDecimal.ZERO;
-            if (latestVol.compareTo(prevVol) <= 0) {
-                targetIdx = bars.size() - 2;
-            }
-        }
+        // 若最新 K 线尚未收盘，统一使用最近一根已收盘 K 线计算量比，避免各周期因盘中进度不同导致口径跳变
+        int targetIdx = !latest.isClosed() ? bars.size() - 2 : bars.size() - 1;
         BigDecimal targetVol = bars.get(targetIdx).getVolume();
         if (targetVol == null || targetVol.compareTo(BigDecimal.ZERO) <= 0) {
             return BigDecimal.ONE;

@@ -76,4 +76,33 @@ public class TechnicalIndicatorCalculatorTest {
         Assertions.assertTrue(macd.getDif().compareTo(macd.getDea()) < 0, "下行趋势中 DIF 应小于 DEA");
         Assertions.assertTrue(macd.getHistogram().compareTo(BigDecimal.ZERO) < 0, "死叉下行柱形图应为负数绿柱");
     }
+
+    @Test
+    @DisplayName("测试ATR采用Wilder平滑，对历史极端尖刺平滑衰减而非硬截断")
+    public void testAtrUsesWilderSmoothing() {
+        List<KlineBar> bars = new ArrayList<>();
+        long now = System.currentTimeMillis();
+        // 构造 20 根 K 线：前 15 根 TR=2，后 5 根 TR=10
+        for (int i = 0; i < 20; i++) {
+            BigDecimal high = (i < 15) ? new BigDecimal("102") : new BigDecimal("110");
+            BigDecimal low = new BigDecimal("100");
+            BigDecimal close = new BigDecimal("100");
+            bars.add(KlineBar.builder()
+                    .openTime(now + i * 60000L)
+                    .open(close)
+                    .high(high)
+                    .low(low)
+                    .close(close)
+                    .volume(BigDecimal.valueOf(100))
+                    .closeTime(now + (i + 1) * 60000L - 1)
+                    .build());
+        }
+
+        BigDecimal atr = calculator.calculateAtr(bars, 14);
+        // 初始前14根TR均值=2；后续第15根TR=2，第16~20根(5根)TR=10：
+        // Wilder ATR 递推约为 4.4776，而不是简单14根均值 (9*2 + 5*10)/14 = 4.8571
+        Assertions.assertTrue(atr.compareTo(new BigDecimal("4.3000")) > 0
+                        && atr.compareTo(new BigDecimal("4.6000")) < 0,
+                "Wilder平滑ATR应约为 4.4776，实际为: " + atr);
+    }
 }

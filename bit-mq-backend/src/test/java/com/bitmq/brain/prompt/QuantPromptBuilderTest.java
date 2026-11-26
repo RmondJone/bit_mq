@@ -21,6 +21,8 @@ public class QuantPromptBuilderTest {
         String systemPrompt = builder.buildMultiTimeframeSystemPrompt(tfs);
         Assertions.assertTrue(systemPrompt.contains("15m / 1h / 4h"));
         Assertions.assertTrue(systemPrompt.contains("进行中未收盘"));
+        Assertions.assertTrue(systemPrompt.contains("量价背离"));
+        Assertions.assertTrue(systemPrompt.contains("3.23%"));
 
         TimeframeSnapshot h4 = TimeframeSnapshot.builder()
                 .timeframe("4h")
@@ -75,5 +77,9 @@ public class QuantPromptBuilderTest {
         Assertions.assertTrue(userPrompt.contains("交易所真实K线"));
         Assertions.assertTrue(userPrompt.contains("进行中未收盘"));
         Assertions.assertTrue(userPrompt.contains("95150"));
+        Assertions.assertTrue(userPrompt.contains("24h 成交额: 800000 USDT"));
+        Assertions.assertTrue(userPrompt.contains("上根已收盘量比=1.45x"));
+        Assertions.assertTrue(userPrompt.contains("展示区间=[92100 ~ 95800]"));
+        Assertions.assertTrue(userPrompt.contains("成交额USDT"));
     }
 }

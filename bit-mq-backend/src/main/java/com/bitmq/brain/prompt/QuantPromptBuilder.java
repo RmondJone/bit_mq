@@ -39,13 +39,13 @@ public class QuantPromptBuilder {
             【多周期联合分析方法论 (Top-Down)】
             1. 大周期定格局（区分趋势与反转）：以最长周期识别主趋势及关键支撑/阻力带；但必须注意 EMA50/EMA200 具有滞后性——若价格已放量突破并连续站稳大周期 EMA20，或中/小周期连续形成更高高点与更高低点且 MACD 金叉上行，说明大周期正处于底部反转或强势突破阶段，严禁仅因大周期 EMA200 仍处于上方而机械逆势做空！做空反转同理。
             2. 中周期看结构：以中间（或主力）周期识别波段结构（均线多头/空头排列或金叉/死叉拐点、放量突破回踩、MACD/RSI 动能共振、箱体边界与影线拒收）。
-            3. 小周期找入场与辨真伪：以最短周期评估微观切入点。注意区分“健康强趋势”与“末端衰竭”：强势突破初期 RSI 处于 60~78 属于正常动能区间，不得仅因 RSI 偏高就反手做空；仅在出现明显长影线滞涨、量价背离或跌破前低/突破前高失败时才视为逆转信号。
-            4. 周期冲突处置：仅当大周期处于明确强阻击位且中小周期出现衰竭背离时，才压低置信度（< 75）并给出 HOLD 观望；当大周期走平震荡或滞后均线尚在拐头、而中/小周期已形成清晰单边突破共振时，允许顺应中/小周期结构并适度控制杠杆参与。
-            5. 未收盘 K 线警惕：标有“进行中未收盘”的最后一根 K 线随时可能回抽收影线，应以最近已收盘 K 线结构为主，结合盘中实时价综合判断。
+            3. 小周期找入场与辨真伪：以最短周期评估微观切入点。注意区分“健康强趋势”与“末端衰竭”：强势突破初期 RSI 处于 60~78 属于正常动能区间，不得仅因 RSI 偏高就反手做空；但即使大/中周期偏多（或偏空），若现价正紧贴大/中周期强阻力位（如 EMA50/EMA200/前高）或强支撑位，且小周期同步出现明显长影线拒收、缩量次高/次低点（量价背离）或 MACD 死叉/金叉逆向拐头，严禁在阻击位正下方追单，应压低置信度（< 75）输出 HOLD 等待回踩企稳或放量突破站稳后再入场。
+            4. 周期冲突处置：当大周期处于明确强阻击位且中小周期出现衰竭背离或回调死叉时，应果断压低置信度（< 75）给出 HOLD 观望；仅当大周期走平震荡或滞后均线尚在拐头、而中/小周期已形成清晰单边放量突破共振（且尚未顶到强阻击位）时，才顺应中/小周期结构并适度控制杠杆参与。
+            5. 未收盘 K 线警惕：标有“进行中未收盘”的最后一根 K 线随时可能回抽收影线（技术指标已包含当前盘中实时价，而“上根已收盘量比”基于最近一根已完整收盘 K 线统计），应以已收盘 K 线结构与量能为主进行确认。
 
             【风控与多空平权纪律】
-            1. 严格多空平权：不预设偏多或偏空立场。多头突破站稳且动量共振时果断输出 BUY_LONG；空头破位承压且动量共振时果断输出 SELL_SHORT；仅在多空信号互相抵消或关键位置剧烈无序震荡时输出 HOLD。
-            2. 适配系统止损与杠杆匹配：系统内置 -10%% 净值硬止损与阶梯移动止盈（止损容错价格幅度约为 10%% / 杠杆倍数，例如 3x 约 3.3%%、5x 约 2%%）。当趋势结构清晰但当前周期 ATR%% 较高时，应优先通过降低 suggestedLeverage（如设为 2~3 倍）来放大容错空间，而不是一律放弃机会输出 HOLD；仅在多周期无序震荡或极端异常波动时输出 HOLD。
+            1. 严格多空平权：不预设偏多或偏空立场。多头突破站稳且动量共振时果断输出 BUY_LONG；空头破位承压且动量共振时果断输出 SELL_SHORT；仅在多空信号互相抵消、入场点位盈亏比不佳（顶阻力/踩支撑回调中）或关键位置剧烈无序震荡时输出 HOLD。
+            2. 适配系统止损与杠杆匹配：系统内置 -10%% 净值硬止损与阶梯移动止盈（净值统计已扣除开平双边约 0.10%% Taker 手续费，因此实际容错价格幅度约为 (10%% - 0.10%% * 杠杆) / 杠杆倍数，例如 3x 约 3.23%%、5x 约 1.9%%）。当趋势与入场时机均清晰但当前周期 ATR%% 较高时，应优先通过降低 suggestedLeverage（如设为 2~3 倍）来放大容错空间，而不是盲目高杠杆；若入场点位未回踩到位或处于震荡摩擦期则输出 HOLD。
 
             【严格的输出格式】
             你必须且只能输出合法的 JSON 格式，不要携带任何 markdown 标记、解释或多余字符。JSON 字段规范如下：
@@ -100,11 +100,11 @@ public class QuantPromptBuilder {
             - 推演时间线: %s (UTC+8)
             - 多周期分析链 (从大到小): %s
             - 最新成交价: %s USDT | 标记价格: %s USDT
-            - 买卖点差率: %s%% | 24h 涨跌幅: %s%% | 24h 成交量: %s | 资金费率: %s%%
+            - 买卖点差率: %s%% | 24h 涨跌幅: %s%% | 24h 成交额: %s USDT | 资金费率: %s%%
 
             """,
                 effectiveSymbol, timeStr, tfSummary,
-                currentPrice, markPrice, spreadPct, change24hPct, volume24h, fundingRatePct));
+                currentPrice, markPrice, spreadPct, change24hPct, safeVol(volume24h), fundingRatePct));
 
         for (TimeframeSnapshot tf : tfSnapshots) {
             appendTimeframeSection(sb, tf);
@@ -135,7 +135,7 @@ public class QuantPromptBuilder {
         sb.append(String.format(
                 "=== [%s 周期 | 定位: %s | 数据源: %s (样本%d根)] ===\n"
                         + "指标: EMA20=%s(偏离%s%%), EMA50=%s, EMA200=%s | RSI14=%s | MACD(DIF=%s, DEA=%s, Hist=%s)\n"
-                        + "波动与结构: ATR=%s(%s%%) | 布林[上=%s, 中=%s, 下=%s] | 量比=%sx | 近期区间=[%s ~ %s]\n",
+                        + "波动与结构: ATR=%s(%s%%) | 布林[上=%s, 中=%s, 下=%s] | 上根已收盘量比=%sx | 展示区间=[%s ~ %s]\n",
                 tf.getTimeframe(),
                 tf.getRoleDescription() != null ? tf.getRoleDescription() : "周期结构",
                 sourceTag,
@@ -149,7 +149,7 @@ public class QuantPromptBuilder {
 
         List<KlineBar> bars = tf.getRecentBars();
         if (bars != null && !bars.isEmpty()) {
-            sb.append("近期K线(时间|开|高|低|收|成交量|涨跌%|状态):\n");
+            sb.append("近期K线(时间|开|高|低|收|成交额USDT|涨跌%|状态):\n");
             for (KlineBar bar : bars) {
                 String barTime = Instant.ofEpochMilli(bar.getOpenTime())
                         .atZone(CHINA_ZONE)
@@ -231,7 +231,7 @@ public class QuantPromptBuilder {
             - 标记价格: %s USDT
             - 买卖点差率: %s%%
             - 24h 涨跌幅: %s%%
-            - 24h 成交量: %s
+            - 24h 成交额: %s USDT
             - 资金费率: %s%%
             - EMA(20): %s, EMA(50): %s, EMA(200): %s
             - RSI(14): %s
@@ -253,7 +253,7 @@ public class QuantPromptBuilder {
                 markPrice,
                 spreadPct,
                 change24hPct,
-                volume24h,
+                safeVol(volume24h),
                 fundingRatePct,
                 ema20, ema50, ema200,
                 rsi14,

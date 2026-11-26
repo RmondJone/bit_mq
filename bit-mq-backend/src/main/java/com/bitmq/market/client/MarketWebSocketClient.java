@@ -171,11 +171,7 @@ public class MarketWebSocketClient {
                                             change24h = price.subtract(open24h).divide(open24h, 6, RoundingMode.HALF_UP);
                                         }
                                     }
-                                    BigDecimal volume24h = null;
-                                    String vol24hStr = item.path("vol24h").asText();
-                                    if (!vol24hStr.isEmpty()) {
-                                        volume24h = new BigDecimal(vol24hStr);
-                                    }
+                                    BigDecimal volume24h = MarketDataService.parseOkxTickerQuoteVolume24h(item, price);
                                     BigDecimal bid1 = null;
                                     String bidPxStr = item.path("bidPx").asText();
                                     if (!bidPxStr.isEmpty()) {
@@ -281,11 +277,7 @@ public class MarketWebSocketClient {
                                     change24h = price.subtract(open24h).divide(open24h, 6, RoundingMode.HALF_UP);
                                 }
                             }
-                            BigDecimal volume24h = null;
-                            String vol24hStr = item.path("vol24h").asText();
-                            if (!vol24hStr.isEmpty()) {
-                                volume24h = new BigDecimal(vol24hStr);
-                            }
+                            BigDecimal volume24h = MarketDataService.parseOkxTickerQuoteVolume24h(item, price);
                             BigDecimal bid1 = null;
                             String bidPxStr = item.path("bidPx").asText();
                             if (!bidPxStr.isEmpty()) {

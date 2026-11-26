@@ -129,26 +129,40 @@ public class TechnicalIndicatorCalculator {
         return rsi.setScale(2, RoundingMode.HALF_UP);
     }
 
+    /**
+     * Wilder 平滑 ATR（对齐交易所与 TradingView 口径）
+     */
     public BigDecimal calculateAtr(List<KlineBar> bars, int period) {
-        if (bars == null || bars.size() < 2) {
+        if (bars == null || bars.size() < 2 || period <= 0) {
             return BigDecimal.ZERO;
         }
-        int size = Math.min(bars.size(), period + 1);
+        int totalTrs = bars.size() - 1;
+        int initCount = Math.min(period, totalTrs);
         BigDecimal trSum = BigDecimal.ZERO;
 
-        for (int i = bars.size() - size + 1; i < bars.size(); i++) {
-            KlineBar current = bars.get(i);
-            KlineBar prev = bars.get(i - 1);
-
-            BigDecimal hl = current.getHigh().subtract(current.getLow());
-            BigDecimal hc = current.getHigh().subtract(prev.getClose()).abs();
-            BigDecimal lc = current.getLow().subtract(prev.getClose()).abs();
-
-            BigDecimal tr = hl.max(hc).max(lc);
-            trSum = trSum.add(tr);
+        for (int i = 1; i <= initCount; i++) {
+            trSum = trSum.add(calculateTrueRange(bars.get(i), bars.get(i - 1)));
         }
 
-        return trSum.divide(BigDecimal.valueOf(size - 1), 4, RoundingMode.HALF_UP);
+        BigDecimal atr = trSum.divide(BigDecimal.valueOf(initCount), 8, RoundingMode.HALF_UP);
+        if (totalTrs <= period) {
+            return atr.setScale(4, RoundingMode.HALF_UP);
+        }
+
+        BigDecimal periodDec = BigDecimal.valueOf(period);
+        BigDecimal periodMinusOne = BigDecimal.valueOf(period - 1L);
+        for (int i = period + 1; i < bars.size(); i++) {
+            BigDecimal tr = calculateTrueRange(bars.get(i), bars.get(i - 1));
+            atr = atr.multiply(periodMinusOne).add(tr).divide(periodDec, 8, RoundingMode.HALF_UP);
+        }
+        return atr.setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal calculateTrueRange(KlineBar current, KlineBar prev) {
+        BigDecimal hl = current.getHigh().subtract(current.getLow());
+        BigDecimal hc = current.getHigh().subtract(prev.getClose()).abs();
+        BigDecimal lc = current.getLow().subtract(prev.getClose()).abs();
+        return hl.max(hc).max(lc);
     }
 
     public BigDecimal calculateBollingerBand(List<KlineBar> bars, int period, double numStdDev, boolean isUpper) {
