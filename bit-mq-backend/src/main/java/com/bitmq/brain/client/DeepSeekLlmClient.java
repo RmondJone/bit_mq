@@ -28,8 +28,8 @@ public class DeepSeekLlmClient implements LlmClient {
     private final LocalQuantBrainEngine localQuantEngine;
 
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
             .build();
 
     @Override
@@ -85,43 +85,12 @@ public class DeepSeekLlmClient implements LlmClient {
                     String respStr = response.body().string();
                     JsonNode root = objectMapper.readTree(respStr);
                     String content = root.path("choices").get(0).path("message").path("content").asText();
-
-                    String cleanJson = content.trim();
-                    if (cleanJson.startsWith("```json")) {
-                        cleanJson = cleanJson.substring(7);
-                    } else if (cleanJson.startsWith("```")) {
-                        cleanJson = cleanJson.substring(3);
+                    LlmDecisionDto parsed = LlmModelUtil.parseDecisionResponse(
+                            objectMapper, content, "DEEPSEEK", modelName, effectiveSymbol, 75, "注意盘口异动并严格止损"
+                    );
+                    if (parsed != null) {
+                        return parsed;
                     }
-                    if (cleanJson.endsWith("```")) {
-                        cleanJson = cleanJson.substring(0, cleanJson.length() - 3);
-                    }
-                    cleanJson = cleanJson.trim();
-
-                    JsonNode decisionNode = objectMapper.readTree(cleanJson);
-
-                    String parsedDecision = decisionNode.path("decision").asText("HOLD");
-                    String parsedSymbol = decisionNode.path("targetSymbol").asText(effectiveSymbol);
-                    int parsedConfidence = decisionNode.path("confidence").asInt(75);
-                    int parsedLeverage = decisionNode.path("suggestedLeverage").asInt(5);
-                    String parsedRegime = decisionNode.path("marketRegime").asText("TRENDING_UP");
-                    String parsedReasoning = decisionNode.path("reasoning").asText();
-                    String parsedRisk = decisionNode.path("riskWarning").asText("注意盘口异动并严格止损");
-
-                    if (parsedReasoning == null || parsedReasoning.trim().isEmpty()) {
-                        parsedReasoning = String.format("DeepSeek模型对 %s 综合指标推演判定：%s", effectiveSymbol, parsedDecision);
-                    }
-
-                    return LlmDecisionDto.builder()
-                            .decision(parsedDecision)
-                            .targetSymbol(parsedSymbol)
-                            .confidence(parsedConfidence)
-                            .suggestedLeverage(parsedLeverage)
-                            .marketRegime(parsedRegime)
-                            .reasoning(parsedReasoning)
-                            .riskWarning(parsedRisk)
-                            .primaryProvider("DEEPSEEK(" + modelName + ")")
-                            .rawResponse(content)
-                            .build();
                 } else {
                     String err = response.body() != null ? response.body().string() : "HTTP " + response.code();
                     log.warn("DeepSeek 接口请求返回错误 [HTTP {}]: {}", response.code(), err);

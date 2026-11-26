@@ -30,8 +30,8 @@ public class ClaudeLlmClient implements LlmClient {
     private static final MediaType JSON_MEDIA_TYPE = MediaType.parse("application/json; charset=utf-8");
 
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
             .build();
 
     @Override
@@ -74,7 +74,7 @@ public class ClaudeLlmClient implements LlmClient {
                   "messages": [
                     {"role": "user", "content": %s}
                   ],
-                  "max_tokens": 1024,
+                  "max_tokens": 2048,
                   "temperature": 0.2
                 }
                 """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt));
@@ -99,7 +99,12 @@ public class ClaudeLlmClient implements LlmClient {
                     }
 
                     if (!content.isEmpty()) {
-                        return parseDecisionJson(content, "CLAUDE", modelName, effectiveSymbol);
+                        LlmDecisionDto parsed = LlmModelUtil.parseDecisionResponse(
+                                objectMapper, content, "CLAUDE", modelName, effectiveSymbol, 75, "警惕盘口波动插针风险"
+                        );
+                        if (parsed != null) {
+                            return parsed;
+                        }
                     }
                 } else {
                     String err = response.body() != null ? response.body().string() : "HTTP " + response.code();
@@ -111,48 +116,5 @@ public class ClaudeLlmClient implements LlmClient {
         }
 
         return localQuantEngine.evaluate("CLAUDE", modelName + "-Fallback", effectiveSymbol, snapshot);
-    }
-
-    private LlmDecisionDto parseDecisionJson(String content, String provider, String modelName, String fallbackSymbol) {
-        try {
-            String cleanJson = content.trim();
-            if (cleanJson.startsWith("```json")) {
-                cleanJson = cleanJson.substring(7);
-            } else if (cleanJson.startsWith("```")) {
-                cleanJson = cleanJson.substring(3);
-            }
-            if (cleanJson.endsWith("```")) {
-                cleanJson = cleanJson.substring(0, cleanJson.length() - 3);
-            }
-            cleanJson = cleanJson.trim();
-
-            JsonNode decisionNode = objectMapper.readTree(cleanJson);
-            String parsedDecision = decisionNode.path("decision").asText("HOLD");
-            String parsedSymbol = decisionNode.path("targetSymbol").asText(fallbackSymbol);
-            int parsedConfidence = decisionNode.path("confidence").asInt(86);
-            int parsedLeverage = decisionNode.path("suggestedLeverage").asInt(5);
-            String parsedRegime = decisionNode.path("marketRegime").asText("TRENDING_UP");
-            String parsedReasoning = decisionNode.path("reasoning").asText();
-            String parsedRisk = decisionNode.path("riskWarning").asText("警惕上方流动性真空区插针");
-
-            if (parsedReasoning == null || parsedReasoning.trim().isEmpty()) {
-                parsedReasoning = String.format("Claude模型对 %s 综合指标推演判定：%s", fallbackSymbol, parsedDecision);
-            }
-
-            return LlmDecisionDto.builder()
-                    .decision(parsedDecision)
-                    .targetSymbol(parsedSymbol)
-                    .confidence(parsedConfidence)
-                    .suggestedLeverage(parsedLeverage)
-                    .marketRegime(parsedRegime)
-                    .reasoning(parsedReasoning)
-                    .riskWarning(parsedRisk)
-                    .primaryProvider(provider + "(" + modelName + ")")
-                    .rawResponse(content)
-                    .build();
-        } catch (Exception e) {
-            log.warn("Claude 返回非标准JSON，使用本地量化推演提取: {}", e.getMessage());
-            return localQuantEngine.evaluate(provider, modelName, fallbackSymbol, null);
-        }
     }
 }

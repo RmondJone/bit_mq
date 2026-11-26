@@ -30,9 +30,21 @@ public class TechnicalIndicatorCalculator {
         }
         int count = bars.size();
         BigDecimal multiplier = BigDecimal.valueOf(2.0 / (period + 1.0));
-        BigDecimal ema = bars.get(0).getClose();
+        BigDecimal ema;
+        int startIdx;
+        if (count >= period) {
+            BigDecimal sum = BigDecimal.ZERO;
+            for (int i = 0; i < period; i++) {
+                sum = sum.add(bars.get(i).getClose());
+            }
+            ema = sum.divide(BigDecimal.valueOf(period), 8, RoundingMode.HALF_UP);
+            startIdx = period;
+        } else {
+            ema = bars.get(0).getClose();
+            startIdx = 1;
+        }
 
-        for (int i = 1; i < count; i++) {
+        for (int i = startIdx; i < count; i++) {
             BigDecimal close = bars.get(i).getClose();
             ema = close.subtract(ema).multiply(multiplier).add(ema);
         }
@@ -76,14 +88,14 @@ public class TechnicalIndicatorCalculator {
     }
 
     public BigDecimal calculateRsi(List<KlineBar> bars, int period) {
-        if (bars == null || bars.size() <= period) {
+        if (bars == null || bars.size() <= period || period <= 0) {
             return new BigDecimal("50.00");
         }
 
         BigDecimal gainSum = BigDecimal.ZERO;
         BigDecimal lossSum = BigDecimal.ZERO;
 
-        for (int i = bars.size() - period; i < bars.size(); i++) {
+        for (int i = 1; i <= period; i++) {
             BigDecimal change = bars.get(i).getClose().subtract(bars.get(i - 1).getClose());
             if (change.compareTo(BigDecimal.ZERO) > 0) {
                 gainSum = gainSum.add(change);
@@ -92,16 +104,27 @@ public class TechnicalIndicatorCalculator {
             }
         }
 
-        if (lossSum.compareTo(BigDecimal.ZERO) == 0) {
-            return new BigDecimal("100.00");
+        BigDecimal periodDec = BigDecimal.valueOf(period);
+        BigDecimal periodMinusOne = BigDecimal.valueOf(period - 1L);
+        BigDecimal avgGain = gainSum.divide(periodDec, 8, RoundingMode.HALF_UP);
+        BigDecimal avgLoss = lossSum.divide(periodDec, 8, RoundingMode.HALF_UP);
+
+        // Wilder 平滑 RSI（对齐交易所与 TradingView 口径，避免短窗口波动过于剧烈）
+        for (int i = period + 1; i < bars.size(); i++) {
+            BigDecimal change = bars.get(i).getClose().subtract(bars.get(i - 1).getClose());
+            BigDecimal gain = change.compareTo(BigDecimal.ZERO) > 0 ? change : BigDecimal.ZERO;
+            BigDecimal loss = change.compareTo(BigDecimal.ZERO) < 0 ? change.abs() : BigDecimal.ZERO;
+            avgGain = avgGain.multiply(periodMinusOne).add(gain).divide(periodDec, 8, RoundingMode.HALF_UP);
+            avgLoss = avgLoss.multiply(periodMinusOne).add(loss).divide(periodDec, 8, RoundingMode.HALF_UP);
         }
 
-        BigDecimal avgGain = gainSum.divide(BigDecimal.valueOf(period), 6, RoundingMode.HALF_UP);
-        BigDecimal avgLoss = lossSum.divide(BigDecimal.valueOf(period), 6, RoundingMode.HALF_UP);
+        if (avgLoss.compareTo(BigDecimal.ZERO) == 0) {
+            return avgGain.compareTo(BigDecimal.ZERO) == 0 ? new BigDecimal("50.00") : new BigDecimal("100.00");
+        }
 
-        BigDecimal rs = avgGain.divide(avgLoss, 6, RoundingMode.HALF_UP);
+        BigDecimal rs = avgGain.divide(avgLoss, 8, RoundingMode.HALF_UP);
         BigDecimal rsi = BigDecimal.valueOf(100.0).subtract(
-                BigDecimal.valueOf(100.0).divide(BigDecimal.ONE.add(rs), 4, RoundingMode.HALF_UP)
+                BigDecimal.valueOf(100.0).divide(BigDecimal.ONE.add(rs), 6, RoundingMode.HALF_UP)
         );
         return rsi.setScale(2, RoundingMode.HALF_UP);
     }

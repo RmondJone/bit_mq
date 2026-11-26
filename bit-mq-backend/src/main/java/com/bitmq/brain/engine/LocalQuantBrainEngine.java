@@ -70,9 +70,13 @@ public class LocalQuantBrainEngine {
 
         TrendState macroTrend = assessTrend(currentPrice, macroTf);
         TrendState structureTrend = assessTrend(currentPrice, structureTf);
+        TrendState timingTrend = assessTrend(currentPrice, timingTf);
 
-        boolean timingOverbought = timingTf.getRsi14() != null && timingTf.getRsi14().compareTo(new BigDecimal("72.0")) > 0;
-        boolean timingOversold = timingTf.getRsi14() != null && timingTf.getRsi14().compareTo(new BigDecimal("28.0")) < 0;
+        boolean timingOverbought = timingTf.getRsi14() != null && timingTf.getRsi14().compareTo(new BigDecimal("78.0")) > 0;
+        boolean timingOversold = timingTf.getRsi14() != null && timingTf.getRsi14().compareTo(new BigDecimal("22.0")) < 0;
+
+        boolean macroAboveEma20 = macroTf.getEma20() != null && currentPrice.compareTo(macroTf.getEma20()) > 0;
+        boolean macroBelowEma20 = macroTf.getEma20() != null && currentPrice.compareTo(macroTf.getEma20()) < 0;
 
         String tfChain = tfSnapshots.stream().map(TimeframeSnapshot::getTimeframe).collect(Collectors.joining("->"));
         String decision;
@@ -82,16 +86,24 @@ public class LocalQuantBrainEngine {
         String reasoning;
         String riskWarning;
 
-        boolean bullishAligned = macroTrend.bullish && structureTrend.bullish && !macroTrend.bearish && !timingOverbought;
-        boolean bearishAligned = macroTrend.bearish && structureTrend.bearish && !macroTrend.bullish && !timingOversold;
+        boolean strictBullish = macroTrend.bullish && structureTrend.bullish && !macroTrend.bearish && !timingOverbought;
+        boolean earlyBreakoutBull = tfSnapshots.size() >= 3 && !macroTrend.bearish && macroAboveEma20
+                && structureTrend.bullish && timingTrend.bullish && !timingOverbought;
+        boolean bullishAligned = strictBullish || earlyBreakoutBull;
+
+        boolean strictBearish = macroTrend.bearish && structureTrend.bearish && !macroTrend.bullish && !timingOversold;
+        boolean earlyBreakoutBear = tfSnapshots.size() >= 3 && !macroTrend.bullish && macroBelowEma20
+                && structureTrend.bearish && timingTrend.bearish && !timingOversold;
+        boolean bearishAligned = strictBearish || earlyBreakoutBear;
 
         if (bullishAligned) {
             decision = "BUY_LONG";
-            confidence = 82;
-            suggestedLeverage = resolveSafeLeverage(structureTf);
+            confidence = strictBullish ? 82 : 78;
+            int baseLev = resolveSafeLeverage(structureTf);
+            suggestedLeverage = strictBullish ? baseLev : Math.min(3, baseLev);
             marketRegime = "TRENDING_UP";
             reasoning = String.format(
-                    "【%s | 时间: %s | 市场价: %s USDT | 多周期: %s】\n%s多周期共振推演：大周期(%s)均线呈多头支撑(EMA20=%s > EMA50=%s, RSI=%s)；结构周期(%s)MACD红柱放大(Hist=%s, RSI=%s)；入场周期(%s)RSI=%s未超买且量比=%sx，多周期顺势共振确立，执行顺势做多。",
+                    "【%s | 时间: %s | 市场价: %s USDT | 多周期: %s】\n%s多周期共振推演：大周期(%s)均线呈多头支撑(现价企稳 EMA20=%s, EMA50=%s, RSI=%s)；结构周期(%s)MACD红柱放大(Hist=%s, RSI=%s)；入场周期(%s)RSI=%s且量比=%sx，多周期顺势共振确立，执行顺势做多。",
                     effectiveSymbol, timeStr, currentPrice, tfChain, providerName,
                     macroTf.getTimeframe(), safeStr(macroTf.getEma20()), safeStr(macroTf.getEma50()), safeStr(macroTf.getRsi14()),
                     structureTf.getTimeframe(), safeStr(structureTf.getMacdHist()), safeStr(structureTf.getRsi14()),
@@ -102,11 +114,12 @@ public class LocalQuantBrainEngine {
                     pctStr(structureTf.getAtrPct()));
         } else if (bearishAligned) {
             decision = "SELL_SHORT";
-            confidence = 82;
-            suggestedLeverage = resolveSafeLeverage(structureTf);
+            confidence = strictBearish ? 82 : 78;
+            int baseLev = resolveSafeLeverage(structureTf);
+            suggestedLeverage = strictBearish ? baseLev : Math.min(3, baseLev);
             marketRegime = "TRENDING_DOWN";
             reasoning = String.format(
-                    "【%s | 时间: %s | 市场价: %s USDT | 多周期: %s】\n%s多周期共振推演：大周期(%s)受均线反压呈空头格局(EMA20=%s < EMA50=%s, RSI=%s)；结构周期(%s)MACD绿柱下行(Hist=%s, RSI=%s)；入场周期(%s)RSI=%s未超卖盲区，空头多周期共振明确，执行顺势做空。",
+                    "【%s | 时间: %s | 市场价: %s USDT | 多周期: %s】\n%s多周期共振推演：大周期(%s)受均线反压(现价压制于 EMA20=%s 下方, EMA50=%s, RSI=%s)；结构周期(%s)MACD绿柱下行(Hist=%s, RSI=%s)；入场周期(%s)RSI=%s未触及超卖极限，空头多周期共振明确，执行顺势做空。",
                     effectiveSymbol, timeStr, currentPrice, tfChain, providerName,
                     macroTf.getTimeframe(), safeStr(macroTf.getEma20()), safeStr(macroTf.getEma50()), safeStr(macroTf.getRsi14()),
                     structureTf.getTimeframe(), safeStr(structureTf.getMacdHist()), safeStr(structureTf.getRsi14()),
@@ -122,9 +135,9 @@ public class LocalQuantBrainEngine {
             marketRegime = "CHOPPY";
             String conflictDesc;
             if (timingOverbought) {
-                conflictDesc = String.format("入场周期(%s) RSI=%s 已处于超买区间(>72)，拒绝高位追多", timingTf.getTimeframe(), safeStr(timingTf.getRsi14()));
+                conflictDesc = String.format("入场周期(%s) RSI=%s 已处于极端超买区间(>78)，拒绝高位追多", timingTf.getTimeframe(), safeStr(timingTf.getRsi14()));
             } else if (timingOversold) {
-                conflictDesc = String.format("入场周期(%s) RSI=%s 已触及超卖盲区(<28)，拒绝地板追空", timingTf.getTimeframe(), safeStr(timingTf.getRsi14()));
+                conflictDesc = String.format("入场周期(%s) RSI=%s 已触及极端超卖盲区(<22)，拒绝地板追空", timingTf.getTimeframe(), safeStr(timingTf.getRsi14()));
             } else {
                 conflictDesc = String.format("大周期(%s:%s)与结构周期(%s:%s)未形成顺势共振",
                         macroTf.getTimeframe(), macroTrend.label, structureTf.getTimeframe(), structureTrend.label);
@@ -164,8 +177,8 @@ public class LocalQuantBrainEngine {
 
         boolean emaBull = ema20 != null && ema50 != null && price.compareTo(ema20) > 0 && ema20.compareTo(ema50) > 0;
         boolean emaBear = ema20 != null && ema50 != null && price.compareTo(ema20) < 0 && ema20.compareTo(ema50) < 0;
-        boolean rsiBull = rsi != null && rsi.compareTo(new BigDecimal("45.0")) >= 0 && rsi.compareTo(new BigDecimal("70.0")) <= 0;
-        boolean rsiBear = rsi != null && rsi.compareTo(new BigDecimal("30.0")) >= 0 && rsi.compareTo(new BigDecimal("55.0")) <= 0;
+        boolean rsiBull = rsi != null && rsi.compareTo(new BigDecimal("45.0")) >= 0 && rsi.compareTo(new BigDecimal("74.0")) <= 0;
+        boolean rsiBear = rsi != null && rsi.compareTo(new BigDecimal("26.0")) >= 0 && rsi.compareTo(new BigDecimal("55.0")) <= 0;
         boolean macdBull = macdHist != null && macdDif != null && macdDea != null
                 && macdHist.compareTo(BigDecimal.ZERO) > 0 && macdDif.compareTo(macdDea) > 0;
         boolean macdBear = macdHist != null && macdDif != null && macdDea != null

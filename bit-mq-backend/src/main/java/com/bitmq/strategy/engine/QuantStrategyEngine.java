@@ -330,6 +330,14 @@ public class QuantStrategyEngine {
         }
 
         List<KlineTimeframe> configuredTimeframes = KlineTimeframe.parseListOrDefault(config.getKlineTimeframes());
+
+        // 开仓大模型研判节流控制：在扫描全部候选币行情前先校验节流窗口，避免每1秒重复拉取多周期上下文
+        long throttleMs = KlineTimeframe.resolveMinThrottleMs(configuredTimeframes);
+        long now = System.currentTimeMillis();
+        if (now - lastTradeScanTime < throttleMs) {
+            return;
+        }
+
         String selectedSymbol = coinScanner.selectBestCandidate(supportedCandidates, holdingSymbols, configuredTimeframes);
 
         if (selectedSymbol == null) {
@@ -354,12 +362,6 @@ public class QuantStrategyEngine {
             return;
         }
 
-        // 开仓大模型研判节流控制：根据最小启用K线周期动态计算节流间隔，避免无效刷屏或高频踏空
-        long throttleMs = KlineTimeframe.resolveMinThrottleMs(configuredTimeframes);
-        long now = System.currentTimeMillis();
-        if (now - lastTradeScanTime < throttleMs) {
-            return;
-        }
         lastTradeScanTime = now;
 
         // 调用大模型量化大脑进行综合技术面研判
@@ -407,7 +409,11 @@ public class QuantStrategyEngine {
         BigDecimal price = marketDataService.getCurrentPrice(symbol);
         BigDecimal availableUsdt = gateway.getAvailableBalanceUsdt();
         if (availableUsdt == null) {
-            log.warn("无法获取账户可用余额，放弃开仓");
+            String errMsg = "无法获取账户可用余额，放弃开仓";
+            log.warn(errMsg);
+            quantBrainService.markExecutionFailure(symbol, errMsg);
+            coinScanner.putCooldown(symbol, 60 * 1000L, errMsg);
+            currentState.set(StrategyState.SCANNING);
             return;
         }
 
@@ -422,8 +428,15 @@ public class QuantStrategyEngine {
 
         // 2. 检查可用开仓预算是否达到单仓最低保证金要求
         if (investableBudget.compareTo(minMarginPerSlot) < 0) {
-            log.warn("可用开仓预算不足单仓最低要求 {} USDT (当前可用: {} USDT, 留存安全垫: {} USDT, 可用预算: {} USDT)，暂不开新仓",
-                    minMarginPerSlot, availableUsdt, safetyBuffer, investableBudget);
+            String errMsg = String.format("可用开仓预算不足单仓最低要求 %s USDT (当前可用: %s USDT, 留存安全垫: %s USDT, 可用预算: %s USDT)",
+                    minMarginPerSlot.stripTrailingZeros().toPlainString(),
+                    availableUsdt.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString(),
+                    safetyBuffer.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString(),
+                    investableBudget.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString());
+            log.warn("{}，暂不开新仓", errMsg);
+            quantBrainService.markExecutionFailure(symbol, errMsg);
+            coinScanner.putCooldown(symbol, 60 * 1000L, "可用保证金预算不足");
+            currentState.set(StrategyState.SCANNING);
             return;
         }
 
@@ -434,6 +447,7 @@ public class QuantStrategyEngine {
         int remainingSlots = maxPositions - (currentHoldingCount != null ? currentHoldingCount.intValue() : 0);
         if (remainingSlots <= 0) {
             log.info("当前持仓数已达上限 {}，不再开新仓", maxPositions);
+            currentState.set(StrategyState.MONITORING_NORMAL);
             return;
         }
 
@@ -445,11 +459,18 @@ public class QuantStrategyEngine {
         }
 
         if (marginToUse.compareTo(minMarginPerSlot) < 0) {
-            log.warn("计算后可用保证金 {} USDT 低于单仓最低要求 {} USDT，暂不开仓", marginToUse, minMarginPerSlot);
+            String errMsg = String.format("计算后可用保证金 %s USDT 低于单仓最低要求 %s USDT",
+                    marginToUse.stripTrailingZeros().toPlainString(),
+                    minMarginPerSlot.stripTrailingZeros().toPlainString());
+            log.warn("{}，暂不开仓", errMsg);
+            quantBrainService.markExecutionFailure(symbol, errMsg);
+            coinScanner.putCooldown(symbol, 60 * 1000L, "可用保证金不足");
+            currentState.set(StrategyState.SCANNING);
             return;
         }
 
-        int leverage = decision.getSuggestedLeverage() > 0 ? decision.getSuggestedLeverage() : config.getLeverage();
+        int rawLeverage = decision.getSuggestedLeverage() > 0 ? decision.getSuggestedLeverage() : config.getLeverage();
+        int leverage = Math.max(1, Math.min(10, rawLeverage));
         BigDecimal totalQuote = marginToUse.multiply(BigDecimal.valueOf(leverage));
         BigDecimal quantity = totalQuote.divide(price, 4, RoundingMode.HALF_UP);
 

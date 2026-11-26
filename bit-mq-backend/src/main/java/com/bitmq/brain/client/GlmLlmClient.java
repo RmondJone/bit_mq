@@ -30,8 +30,8 @@ public class GlmLlmClient implements LlmClient {
     private static final MediaType JSON_MEDIA_TYPE = MediaType.parse("application/json; charset=utf-8");
 
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
             .build();
 
     @Override
@@ -79,7 +79,7 @@ public class GlmLlmClient implements LlmClient {
                       "messages": [
                         {"role": "user", "content": %s}
                       ],
-                      "max_tokens": 1024,
+                      "max_tokens": 2048,
                       "temperature": 0.2
                     }
                     """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt));
@@ -143,7 +143,12 @@ public class GlmLlmClient implements LlmClient {
 
                     if (!content.isEmpty()) {
                         log.info("GLM 大模型响应成功，提取到推演决策文本，长度: {}", content.length());
-                        return parseDecisionJson(content, "GLM", modelName, effectiveSymbol);
+                        LlmDecisionDto parsed = LlmModelUtil.parseDecisionResponse(
+                                objectMapper, content, "GLM", modelName, effectiveSymbol, 75, "注意支撑阻力位与波动风险"
+                        );
+                        if (parsed != null) {
+                            return parsed;
+                        }
                     } else {
                         log.warn("GLM 响应成功但未能提取到有效 content: {}", respStr);
                     }
@@ -157,48 +162,5 @@ public class GlmLlmClient implements LlmClient {
         }
 
         return localQuantEngine.evaluate("GLM", modelName + "-Fallback", effectiveSymbol, snapshot);
-    }
-
-    private LlmDecisionDto parseDecisionJson(String content, String provider, String modelName, String fallbackSymbol) {
-        try {
-            String cleanJson = content.trim();
-            if (cleanJson.startsWith("```json")) {
-                cleanJson = cleanJson.substring(7);
-            } else if (cleanJson.startsWith("```")) {
-                cleanJson = cleanJson.substring(3);
-            }
-            if (cleanJson.endsWith("```")) {
-                cleanJson = cleanJson.substring(0, cleanJson.length() - 3);
-            }
-            cleanJson = cleanJson.trim();
-
-            JsonNode decisionNode = objectMapper.readTree(cleanJson);
-            String parsedDecision = decisionNode.path("decision").asText("HOLD");
-            String parsedSymbol = decisionNode.path("targetSymbol").asText(fallbackSymbol);
-            int parsedConfidence = decisionNode.path("confidence").asInt(82);
-            int parsedLeverage = decisionNode.path("suggestedLeverage").asInt(5);
-            String parsedRegime = decisionNode.path("marketRegime").asText("TRENDING_UP");
-            String parsedReasoning = decisionNode.path("reasoning").asText();
-            String parsedRisk = decisionNode.path("riskWarning").asText("注意阻力位急速回踩");
-
-            if (parsedReasoning == null || parsedReasoning.trim().isEmpty()) {
-                parsedReasoning = String.format("GLM模型对 %s 综合指标推演判定：%s", fallbackSymbol, parsedDecision);
-            }
-
-            return LlmDecisionDto.builder()
-                    .decision(parsedDecision)
-                    .targetSymbol(parsedSymbol)
-                    .confidence(parsedConfidence)
-                    .suggestedLeverage(parsedLeverage)
-                    .marketRegime(parsedRegime)
-                    .reasoning(parsedReasoning)
-                    .riskWarning(parsedRisk)
-                    .primaryProvider(provider + "(" + modelName + ")")
-                    .rawResponse(content)
-                    .build();
-        } catch (Exception e) {
-            log.warn("GLM 返回非标准JSON，使用文本推演提取: {}", e.getMessage());
-            return localQuantEngine.evaluate(provider, modelName, fallbackSymbol, null);
-        }
     }
 }

@@ -62,9 +62,9 @@ public class MarketDataService {
             .build();
 
     private static final String OKX_INSTRUMENTS_URL = "https://www.okx.com/api/v5/public/instruments?instType=SWAP";
-    private static final int KLINE_HISTORY_LIMIT = 240;
+    private static final int KLINE_HISTORY_LIMIT = 300;
     private static final long FUNDING_RATE_TTL_MS = 5 * 60_000L;
-    private static final long OKX_MIN_REQUEST_INTERVAL_MS = 80L;
+    private static final long OKX_MIN_REQUEST_INTERVAL_MS = 120L;
     private static final long OKX_429_COOLDOWN_MS = 15_000L;
     private static final BigDecimal DEFAULT_FUNDING_RATE = new BigDecimal("0.0001");
 
@@ -710,9 +710,14 @@ public class MarketDataService {
         }
         KlineBar latest = bars.get(bars.size() - 1);
         int targetIdx = bars.size() - 1;
-        // 若最后一根仍在运行且尚未积累有效成交量，取上一根已收盘K线做对比
-        if (!latest.isClosed() && bars.size() >= 3 && latest.getVolume() != null && latest.getVolume().compareTo(BigDecimal.ZERO) <= 0) {
-            targetIdx = bars.size() - 2;
+        // 未收盘 K 线成交量尚未走完，若其尚未超过上一根已收盘 K 线，则以最近一根完整已收盘 K 线计算量比，避免开盘初期出现“假缩量”误导
+        if (!latest.isClosed() && bars.size() >= 3) {
+            KlineBar prevClosed = bars.get(bars.size() - 2);
+            BigDecimal latestVol = latest.getVolume() != null ? latest.getVolume() : BigDecimal.ZERO;
+            BigDecimal prevVol = prevClosed.getVolume() != null ? prevClosed.getVolume() : BigDecimal.ZERO;
+            if (latestVol.compareTo(prevVol) <= 0) {
+                targetIdx = bars.size() - 2;
+            }
         }
         BigDecimal targetVol = bars.get(targetIdx).getVolume();
         if (targetVol == null || targetVol.compareTo(BigDecimal.ZERO) <= 0) {

@@ -28,8 +28,8 @@ public class KimiLlmClient implements LlmClient {
     private final LocalQuantBrainEngine localQuantEngine;
 
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
             .build();
 
     @Override
@@ -85,42 +85,12 @@ public class KimiLlmClient implements LlmClient {
                     String respStr = response.body().string();
                     JsonNode root = objectMapper.readTree(respStr);
                     String content = root.path("choices").get(0).path("message").path("content").asText();
-
-                    String cleanJson = content.trim();
-                    if (cleanJson.startsWith("```json")) {
-                        cleanJson = cleanJson.substring(7);
-                    } else if (cleanJson.startsWith("```")) {
-                        cleanJson = cleanJson.substring(3);
+                    LlmDecisionDto parsed = LlmModelUtil.parseDecisionResponse(
+                            objectMapper, content, "KIMI", modelName, effectiveSymbol, 75, "关注短线波动与关键支撑阻力位"
+                    );
+                    if (parsed != null) {
+                        return parsed;
                     }
-                    if (cleanJson.endsWith("```")) {
-                        cleanJson = cleanJson.substring(0, cleanJson.length() - 3);
-                    }
-                    cleanJson = cleanJson.trim();
-
-                    JsonNode decisionNode = objectMapper.readTree(cleanJson);
-                    String parsedDecision = decisionNode.path("decision").asText("HOLD");
-                    String parsedSymbol = decisionNode.path("targetSymbol").asText(effectiveSymbol);
-                    int parsedConfidence = decisionNode.path("confidence").asInt(84);
-                    int parsedLeverage = decisionNode.path("suggestedLeverage").asInt(5);
-                    String parsedRegime = decisionNode.path("marketRegime").asText("TRENDING_UP");
-                    String parsedReasoning = decisionNode.path("reasoning").asText();
-                    String parsedRisk = decisionNode.path("riskWarning").asText("关注短线 15 分钟级别 RSI 超买背离风险");
-
-                    if (parsedReasoning == null || parsedReasoning.trim().isEmpty()) {
-                        parsedReasoning = String.format("Kimi模型对 %s 综合指标推演判定：%s", effectiveSymbol, parsedDecision);
-                    }
-
-                    return LlmDecisionDto.builder()
-                            .decision(parsedDecision)
-                            .targetSymbol(parsedSymbol)
-                            .confidence(parsedConfidence)
-                            .suggestedLeverage(parsedLeverage)
-                            .marketRegime(parsedRegime)
-                            .reasoning(parsedReasoning)
-                            .riskWarning(parsedRisk)
-                            .primaryProvider("KIMI(" + modelName + ")")
-                            .rawResponse(content)
-                            .build();
                 } else {
                     String err = response.body() != null ? response.body().string() : "HTTP " + response.code();
                     log.warn("Kimi 接口请求返回错误: {}", err);

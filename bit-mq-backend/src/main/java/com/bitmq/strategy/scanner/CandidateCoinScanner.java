@@ -197,11 +197,12 @@ public class CandidateCoinScanner {
 
         if (snap.getRsi14() != null) {
             double rsi = snap.getRsi14().doubleValue();
-            if (rsi >= 45.0 && rsi <= 65.0) bull += 15.0;
-            else if (rsi < 25.0) bull += 10.0;
+            // 多空动能对称评估：强势多头(45~72)与强势超买延续(>72)计入多头动量，不因RSI偏高反手给空头加分
+            if (rsi >= 45.0 && rsi <= 72.0) bull += 15.0;
+            else if (rsi > 72.0) bull += 6.0;
 
-            if (rsi >= 35.0 && rsi <= 52.0) bear += 15.0;
-            else if (rsi > 75.0) bear += 10.0;
+            if (rsi >= 28.0 && rsi <= 55.0) bear += 15.0;
+            else if (rsi < 28.0) bear += 6.0;
         }
 
         if (snap.getMacdHist() != null && snap.getMacdDif() != null && snap.getMacdDea() != null) {
@@ -259,21 +260,19 @@ public class CandidateCoinScanner {
             }
         }
 
-        // 2. RSI 动能区间
+        // 2. RSI 动能区间（严格多空对称，不凭超买/超卖机械逆势加分）
         if (snapshot.getRsi14() != null) {
             double rsi = snapshot.getRsi14().doubleValue();
-            // 多头动能：健康上升通道 (45~65) 或 极度超卖反弹 (< 25)
-            if (rsi >= 45.0 && rsi <= 65.0) {
+            if (rsi >= 45.0 && rsi <= 72.0) {
                 bullishScore += 15.0;
-            } else if (rsi < 25.0) {
-                bullishScore += 15.0;
+            } else if (rsi > 72.0) {
+                bullishScore += 6.0;
             }
 
-            // 空头动能：顺势破位下行通道 (35~52) 或 极度超买顶背离/滞涨见顶 (> 75)
-            if (rsi >= 35.0 && rsi <= 52.0) {
+            if (rsi >= 28.0 && rsi <= 55.0) {
                 bearishScore += 15.0;
-            } else if (rsi > 75.0) {
-                bearishScore += 15.0;
+            } else if (rsi < 28.0) {
+                bearishScore += 6.0;
             }
         }
 
