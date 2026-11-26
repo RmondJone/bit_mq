@@ -75,6 +75,96 @@ public final class LlmModelUtil {
     }
 
     /**
+     * 安全提取 Anthropic Messages API 响应中的文本内容：
+     * 跳过 type="thinking" 等推理块，提取所有 type="text"（或无 type 但包含 text 字段）的有效文本，
+     * 防止推理模型将思考块放在 content[0] 导致误取空串并静默降级。
+     */
+    public static String extractAnthropicText(JsonNode root) {
+        if (root == null || root.isMissingNode()) {
+            return "";
+        }
+        JsonNode contentArr = root.path("content");
+        if (!contentArr.isArray() || contentArr.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (JsonNode block : contentArr) {
+            if (block == null || block.isNull()) {
+                continue;
+            }
+            String type = block.path("type").asText("");
+            if ("thinking".equalsIgnoreCase(type) || "redacted_thinking".equalsIgnoreCase(type)) {
+                continue;
+            }
+            if ("text".equalsIgnoreCase(type) || type.isEmpty()) {
+                String text = block.path("text").asText("");
+                if (!text.isEmpty()) {
+                    if (sb.length() > 0) {
+                        sb.append('\n');
+                    }
+                    sb.append(text);
+                }
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    /**
+     * 安全提取 OpenAI Chat Completions 兼容响应中的文本内容
+     */
+    public static String extractOpenAiText(JsonNode root) {
+        if (root == null || root.isMissingNode()) {
+            return "";
+        }
+        JsonNode choices = root.path("choices");
+        if (!choices.isArray() || choices.isEmpty()) {
+            return "";
+        }
+        return choices.get(0).path("message").path("content").asText("").trim();
+    }
+
+    /**
+     * 安全提取 Google Gemini 原生 generateContent 响应中的文本内容，跳过 thought=true 思考块
+     */
+    public static String extractGeminiText(JsonNode root) {
+        if (root == null || root.isMissingNode()) {
+            return "";
+        }
+        JsonNode candidates = root.path("candidates");
+        if (!candidates.isArray() || candidates.isEmpty()) {
+            return "";
+        }
+        JsonNode parts = candidates.get(0).path("content").path("parts");
+        if (!parts.isArray() || parts.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (JsonNode part : parts) {
+            if (part == null || part.isNull() || part.path("thought").asBoolean(false)) {
+                continue;
+            }
+            String text = part.path("text").asText("");
+            if (!text.isEmpty()) {
+                if (sb.length() > 0) {
+                    sb.append('\n');
+                }
+                sb.append(text);
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    /**
+     * 截取响应文本前 400 字符用于异常告警日志
+     */
+    public static String truncateForLog(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        return raw.length() <= 400 ? raw : raw.substring(0, 400) + "...";
+    }
+
+    /**
      * 清洗大模型返回文本中的思考标签 (<think>...</think>)、Markdown 代码块与前后多余解释文字，提取标准 JSON 对象
      */
     public static String extractJsonObject(String rawContent) {

@@ -29,9 +29,11 @@ public class GlmLlmClient implements LlmClient {
 
     private static final MediaType JSON_MEDIA_TYPE = MediaType.parse("application/json; charset=utf-8");
 
+    private static final int ANTHROPIC_MAX_TOKENS = 16384;
+
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
             .build();
 
     @Override
@@ -79,10 +81,10 @@ public class GlmLlmClient implements LlmClient {
                       "messages": [
                         {"role": "user", "content": %s}
                       ],
-                      "max_tokens": 2048,
+                      "max_tokens": %d,
                       "temperature": 0.2
                     }
-                    """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt));
+                    """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt), ANTHROPIC_MAX_TOKENS);
 
                 RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
                 request = new Request.Builder()
@@ -120,25 +122,16 @@ public class GlmLlmClient implements LlmClient {
                 if (response.isSuccessful() && response.body() != null) {
                     String respStr = response.body().string();
                     JsonNode root = objectMapper.readTree(respStr);
-                    String content = "";
-
-                    // 兼容 Anthropic content 数组
-                    JsonNode contentArr = root.path("content");
-                    if (contentArr.isArray() && contentArr.size() > 0) {
-                        content = contentArr.get(0).path("text").asText();
-                    }
+                    String content = LlmModelUtil.extractAnthropicText(root);
 
                     // 兼容 OpenAI choices 数组
                     if (content.isEmpty()) {
-                        JsonNode choices = root.path("choices");
-                        if (choices.isArray() && choices.size() > 0) {
-                            content = choices.get(0).path("message").path("content").asText();
-                        }
+                        content = LlmModelUtil.extractOpenAiText(root);
                     }
 
                     // 兼容直接 text 字段
                     if (content.isEmpty()) {
-                        content = root.path("text").asText("");
+                        content = root.path("text").asText("").trim();
                     }
 
                     if (!content.isEmpty()) {
@@ -150,7 +143,8 @@ public class GlmLlmClient implements LlmClient {
                             return parsed;
                         }
                     } else {
-                        log.warn("GLM 响应成功但未能提取到有效 content: {}", respStr);
+                        log.warn("GLM 响应成功但未能提取到有效 content(stop_reason={}): {}",
+                                root.path("stop_reason").asText(""), LlmModelUtil.truncateForLog(respStr));
                     }
                 } else {
                     String err = response.body() != null ? response.body().string() : "HTTP " + response.code();

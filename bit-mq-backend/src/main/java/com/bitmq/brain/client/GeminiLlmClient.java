@@ -31,7 +31,7 @@ public class GeminiLlmClient implements LlmClient {
 
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
             .build();
 
     @Override
@@ -113,8 +113,8 @@ public class GeminiLlmClient implements LlmClient {
                     String respStr = response.body().string();
                     JsonNode root = objectMapper.readTree(respStr);
                     String content = isOpenAiProxy
-                            ? root.path("choices").path(0).path("message").path("content").asText("")
-                            : root.path("candidates").path(0).path("content").path("parts").path(0).path("text").asText("");
+                            ? LlmModelUtil.extractOpenAiText(root)
+                            : LlmModelUtil.extractGeminiText(root);
                     if (!content.isEmpty()) {
                         LlmDecisionDto parsed = LlmModelUtil.parseDecisionResponse(
                                 objectMapper, content, "GEMINI", modelName, effectiveSymbol, 75, "注意盘口波动并严格止损"
@@ -122,6 +122,8 @@ public class GeminiLlmClient implements LlmClient {
                         if (parsed != null) {
                             return parsed;
                         }
+                    } else {
+                        log.warn("Gemini 响应成功但未提取到有效文本: {}", LlmModelUtil.truncateForLog(respStr));
                     }
                 } else {
                     String err = response.body() != null ? response.body().string() : "HTTP " + response.code();

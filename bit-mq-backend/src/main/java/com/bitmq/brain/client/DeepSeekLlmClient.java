@@ -84,12 +84,16 @@ public class DeepSeekLlmClient implements LlmClient {
                 if (response.isSuccessful() && response.body() != null) {
                     String respStr = response.body().string();
                     JsonNode root = objectMapper.readTree(respStr);
-                    String content = root.path("choices").get(0).path("message").path("content").asText();
-                    LlmDecisionDto parsed = LlmModelUtil.parseDecisionResponse(
-                            objectMapper, content, "DEEPSEEK", modelName, effectiveSymbol, 75, "注意盘口异动并严格止损"
-                    );
-                    if (parsed != null) {
-                        return parsed;
+                    String content = LlmModelUtil.extractOpenAiText(root);
+                    if (!content.isEmpty()) {
+                        LlmDecisionDto parsed = LlmModelUtil.parseDecisionResponse(
+                                objectMapper, content, "DEEPSEEK", modelName, effectiveSymbol, 75, "注意盘口异动并严格止损"
+                        );
+                        if (parsed != null) {
+                            return parsed;
+                        }
+                    } else {
+                        log.warn("DeepSeek 响应成功但未提取到有效文本: {}", LlmModelUtil.truncateForLog(respStr));
                     }
                 } else {
                     String err = response.body() != null ? response.body().string() : "HTTP " + response.code();

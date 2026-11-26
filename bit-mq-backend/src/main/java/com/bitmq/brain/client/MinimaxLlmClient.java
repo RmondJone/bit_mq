@@ -29,9 +29,11 @@ public class MinimaxLlmClient implements LlmClient {
 
     private static final MediaType JSON_MEDIA_TYPE = MediaType.parse("application/json; charset=utf-8");
 
+    private static final int ANTHROPIC_MAX_TOKENS = 16384;
+
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
             .build();
 
     @Override
@@ -73,10 +75,10 @@ public class MinimaxLlmClient implements LlmClient {
                       "messages": [
                         {"role": "user", "content": %s}
                       ],
-                      "max_tokens": 2048,
+                      "max_tokens": %d,
                       "temperature": 0.2
                     }
-                    """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt));
+                    """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt), ANTHROPIC_MAX_TOKENS);
 
                 RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
                 request = new Request.Builder()
@@ -113,16 +115,9 @@ public class MinimaxLlmClient implements LlmClient {
                 if (response.isSuccessful() && response.body() != null) {
                     String respStr = response.body().string();
                     JsonNode root = objectMapper.readTree(respStr);
-                    String content = "";
-
-                    if (isAnthropicFormat) {
-                        JsonNode contentArr = root.path("content");
-                        if (contentArr.isArray() && contentArr.size() > 0) {
-                            content = contentArr.get(0).path("text").asText();
-                        }
-                    } else {
-                        content = root.path("choices").get(0).path("message").path("content").asText();
-                    }
+                    String content = isAnthropicFormat
+                            ? LlmModelUtil.extractAnthropicText(root)
+                            : LlmModelUtil.extractOpenAiText(root);
 
                     if (!content.isEmpty()) {
                         LlmDecisionDto parsed = LlmModelUtil.parseDecisionResponse(
@@ -131,6 +126,12 @@ public class MinimaxLlmClient implements LlmClient {
                         if (parsed != null) {
                             return parsed;
                         }
+                    } else {
+                        String stopReason = isAnthropicFormat
+                                ? root.path("stop_reason").asText("")
+                                : root.path("choices").path(0).path("finish_reason").asText("");
+                        log.warn("Minimax 响应成功但未提取到有效文本(stop_reason={}), 将触发本地兜底引擎: {}",
+                                stopReason, LlmModelUtil.truncateForLog(respStr));
                     }
                 } else {
                     String err = response.body() != null ? response.body().string() : "HTTP " + response.code();
