@@ -45,8 +45,8 @@ public class QuantPromptBuilder {
             2. 中周期看结构：以中间周期识别波段结构（均线排列与拐点、高低点抬高/降低、长影线拒收或承接、MACD/RSI 动能共振）。
             3. 小周期找入场（两类开仓 vs 一类观望）：
                - 果断开仓（置信度 >= 75）：满足任一高胜率形态即果断出手——①顺势回踩企稳/反抽受阻拐点（大/中周期结构完整，小周期回踩支撑止跌或反抽阻力滞涨并出现止跌/滞涨 K 线或 MACD 柱收窄拐头，且距下一大/中周期 [强] 阻击位 >= 0.8%% 空间，回踩拐点无需等待巨量放量即可入场；最小周期 [短] 布林/前高低点仅作短线减仓参考，不可单独机械否决顺势回踩机会）；②实体饱满的放量突破站稳（无明显反向长影线阻击，突破初期 RSI 60~78 属健康动能，不可机械恐高）。
-               - 纪律观望（HOLD，置信度 < 75）：仅当现价紧贴（< 0.8%%）大/中周期 [强] 阻击位且小周期出现长影线拒收或量价背离，或小周期急涨急跌刚留下明显长反向影线极易均值回抽，或大小周期信号互相抵消时，暂不追单，等待确认。
-            4. 未收盘 K 线与术语：标有“进行中未收盘”的 K 线随时会回抽（指标含实时价，“上根已收盘量比”基于上根完整已收盘 K 线，局部量比基于前3根已收盘均值），须对比上根已收盘结构为主，勿把未收盘 K 线初段拉扯或高低点当成有效突破或波段顶底，周期名称须与输入一致。
+               - 纪律观望（HOLD，置信度 < 75）：仅当现价紧贴（< 0.8%%）大/中周期 [强] 阻击位且小周期出现长影线拒收或量价背离，或小周期急涨急跌刚留下明显长反向影线极易均值回抽，或大小周期信号互相抵消时，暂不追单，等待确认；特别注意：当行情呈震荡格局（CHOPPY）且大/中周期“上根已收盘”尚未确认有效破位/突破关键均线时，严禁在最小周期连续3~4根缩量K线末端追单。
+            4. 未收盘 K 线与术语：标有“进行中未收盘”的 K 线随时会回抽（指标含实时价，“上根已收盘量比”基于上根完整已收盘 K 线，局部量比基于前3根已收盘均值），须以“上根已收盘”位置及结构为主，严禁把未收盘 K 线盘中下探/上冲误述为“上根已收盘已破位/突破”，勿把未收盘 K 线初段拉扯或高低点当成波段顶底，周期名称须与输入一致。
 
             【风控与多空平权纪律】
             1. 严格多空平权：不预设偏多或偏空立场。满足上述多头入场即输出 BUY_LONG，满足空头入场即输出 SELL_SHORT，仅在多空抵消、无序震荡或紧贴强阻击位回调中输出 HOLD。
@@ -57,7 +57,7 @@ public class QuantPromptBuilder {
             {
               "decision": "BUY_LONG" | "SELL_SHORT" | "HOLD" | "CLOSE",
               "targetSymbol": "币种代码例如 BTCUSDT",
-              "confidence": 0到100的整数置信度,
+              "confidence": 0到100的整数(开仓确定性评分：决定开仓BUY_LONG/SELL_SHORT时>=75；决定HOLD时必须严格<75，严禁输出HOLD却给>=75分),
               "suggestedLeverage": 2到10的整数杠杆,
               "marketRegime": "TRENDING_UP" | "TRENDING_DOWN" | "CHOPPY" | "EXTREME_VOLATILE",
               "reasoning": "简明扼要(建议180字内)。必须严格包含：【具体币种】+【时间线与市场现价】+【自上而下的多周期联合推导（逐个点明大/中/小周期的K线形态/影线、均线/RSI/MACD/量能及是否共振）】",
@@ -156,7 +156,7 @@ public class QuantPromptBuilder {
 
         List<KlineBar> bars = tf.getRecentBars();
         if (bars != null && !bars.isEmpty()) {
-            appendStructureSummary(sb, bars);
+            appendStructureSummary(sb, bars, tf);
             sb.append("近期K线(时间|开|高|低|收|成交额USDT|涨跌%|状态):\n");
             for (KlineBar bar : bars) {
                 String barTime = Instant.ofEpochMilli(bar.getOpenTime())
@@ -187,9 +187,9 @@ public class QuantPromptBuilder {
     }
 
     /**
-     * 基于近期已收盘 K 线预计算结构特征（局部量比、高低点序列、显著长影线），减少 LLM 算数开销并防误判
+     * 基于近期已收盘 K 线预计算结构特征（上根已收盘均线锚点、局部量比、高低点序列、显著长影线），减少 LLM 算数开销并防误判
      */
-    private void appendStructureSummary(StringBuilder sb, List<KlineBar> bars) {
+    private void appendStructureSummary(StringBuilder sb, List<KlineBar> bars, TimeframeSnapshot tf) {
         List<KlineBar> closedBars = new ArrayList<>();
         for (KlineBar bar : bars) {
             if (bar != null && bar.isClosed()) {
@@ -200,10 +200,16 @@ public class QuantPromptBuilder {
             return;
         }
 
-        List<String> parts = new ArrayList<>(3);
+        List<String> parts = new ArrayList<>(4);
+
+        // 0. 上根已收盘价相对 EMA20/EMA50 位置锚点，防止 LLM 把未收盘实时价误判为“上根已收盘破位/突破”
+        KlineBar lastClosed = closedBars.get(closedBars.size() - 1);
+        if (lastClosed.getClose() != null && tf != null) {
+            String posDesc = formatClosedEmaPosition(lastClosed.getClose(), tf.getEma20(), tf.getEma50());
+            parts.add("上根已收盘=" + safePrice(lastClosed.getClose()) + (posDesc.isEmpty() ? "" : "(" + posDesc + ")"));
+        }
 
         // 1. 局部量比：最新已收盘 K 线相对前 3 根已收盘均值，防止 20 期均值被旧巨量拉偏
-        KlineBar lastClosed = closedBars.get(closedBars.size() - 1);
         if (lastClosed.getVolume() != null && lastClosed.getVolume().compareTo(BigDecimal.ZERO) > 0) {
             int start = Math.max(0, closedBars.size() - 4);
             BigDecimal sum = BigDecimal.ZERO;
@@ -307,6 +313,29 @@ public class QuantPromptBuilder {
                 .collect(Collectors.toList());
     }
 
+    private String formatClosedEmaPosition(BigDecimal closedPrice, BigDecimal ema20, BigDecimal ema50) {
+        boolean has20 = ema20 != null && ema20.compareTo(BigDecimal.ZERO) > 0;
+        boolean has50 = ema50 != null && ema50.compareTo(BigDecimal.ZERO) > 0;
+        if (!has20 && !has50) {
+            return "";
+        }
+        if (has20 && has50) {
+            boolean above20 = closedPrice.compareTo(ema20) >= 0;
+            boolean above50 = closedPrice.compareTo(ema50) >= 0;
+            if (above20 && above50) {
+                return "在EMA20/50之上";
+            }
+            if (!above20 && !above50) {
+                return "在EMA20/50之下";
+            }
+            return (above20 ? "高于EMA20" : "低于EMA20") + "," + (above50 ? "高于EMA50" : "低于EMA50");
+        }
+        if (has20) {
+            return closedPrice.compareTo(ema20) >= 0 ? "高于EMA20" : "低于EMA20";
+        }
+        return closedPrice.compareTo(ema50) >= 0 ? "高于EMA50" : "低于EMA50";
+    }
+
     private record WickSignal(int barIndex, double volume, double wickRatio, String text) {
     }
 
@@ -335,6 +364,12 @@ public class QuantPromptBuilder {
             classifyLevel(resistances, supports, price, tf.getBollingerLower(), code + "布林下", tfWeight, !isSmallestTf);
             classifyLevel(resistances, supports, price, tf.getRecentHigh(), code + "前高", tfWeight, !isSmallestTf);
             classifyLevel(resistances, supports, price, tf.getRecentLow(), code + "前低", tfWeight, !isSmallestTf);
+
+            // 提取大/中周期近 6 根已收盘局部波段高低点：仅最长周期(如4h)标为[强]颈线，中间周期(如1h)标为[短]参考，防止日内小高点卡死顺势开仓空间
+            if (!isSmallestTf && tf.getRecentBars() != null && !tf.getRecentBars().isEmpty()) {
+                boolean isLargestTf = (i == 0);
+                addRecentSwingLevels(resistances, supports, price, tf, tfWeight, isLargestTf);
+            }
         }
 
         resistances.sort(Comparator.comparingDouble(PriceLevelPoint::price));
@@ -354,6 +389,35 @@ public class QuantPromptBuilder {
             sb.append("- 下方支撑: ").append(String.join(" | ", supClusters)).append("\n");
         }
         sb.append("\n");
+    }
+
+    private void addRecentSwingLevels(List<PriceLevelPoint> resistances, List<PriceLevelPoint> supports,
+                                      double currentPrice, TimeframeSnapshot tf, int tfWeight, boolean isStrong) {
+        List<KlineBar> closed = tf.getRecentBars().stream()
+                .filter(b -> b != null && b.isClosed())
+                .collect(Collectors.toList());
+        if (closed.size() < 3) {
+            return;
+        }
+        int start = Math.max(0, closed.size() - 6);
+        BigDecimal swingHigh = null;
+        BigDecimal swingLow = null;
+        for (int i = start; i < closed.size(); i++) {
+            KlineBar bar = closed.get(i);
+            if (bar.getHigh() != null && (swingHigh == null || bar.getHigh().compareTo(swingHigh) > 0)) {
+                swingHigh = bar.getHigh();
+            }
+            if (bar.getLow() != null && (swingLow == null || bar.getLow().compareTo(swingLow) < 0)) {
+                swingLow = bar.getLow();
+            }
+        }
+        String code = tf.getTimeframe();
+        if (swingHigh != null && (tf.getRecentHigh() == null || swingHigh.compareTo(tf.getRecentHigh()) != 0)) {
+            classifyLevel(resistances, supports, currentPrice, swingHigh, code + "近期波段高", tfWeight, isStrong);
+        }
+        if (swingLow != null && (tf.getRecentLow() == null || swingLow.compareTo(tf.getRecentLow()) != 0)) {
+            classifyLevel(resistances, supports, currentPrice, swingLow, code + "近期波段低", tfWeight, isStrong);
+        }
     }
 
     private void classifyLevel(List<PriceLevelPoint> resistances, List<PriceLevelPoint> supports,
@@ -379,6 +443,7 @@ public class QuantPromptBuilder {
             return clusters;
         }
 
+        int strongCount = 0;
         List<PriceLevelPoint> bucket = new ArrayList<>();
         bucket.add(sortedPoints.get(0));
         for (int i = 1; i < sortedPoints.size(); i++) {
@@ -391,15 +456,18 @@ public class QuantPromptBuilder {
             if (nearPrev && withinSpan) {
                 bucket.add(curr);
             } else {
+                if (bucket.stream().anyMatch(PriceLevelPoint::isStrong)) {
+                    strongCount++;
+                }
                 clusters.add(formatCluster(bucket, currentPrice, isResistance));
-                if (clusters.size() >= 4) {
+                if (clusters.size() >= 5 || (clusters.size() >= 4 && strongCount >= 3)) {
                     return clusters;
                 }
                 bucket = new ArrayList<>();
                 bucket.add(curr);
             }
         }
-        if (!bucket.isEmpty() && clusters.size() < 4) {
+        if (!bucket.isEmpty() && clusters.size() < 5 && !(clusters.size() >= 4 && strongCount >= 3)) {
             clusters.add(formatCluster(bucket, currentPrice, isResistance));
         }
         return clusters;
