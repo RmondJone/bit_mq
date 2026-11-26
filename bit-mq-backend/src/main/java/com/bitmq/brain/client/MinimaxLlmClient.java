@@ -16,6 +16,7 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 import org.springframework.stereotype.Service;
 
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -63,55 +64,13 @@ public class MinimaxLlmClient implements LlmClient {
         }
 
         try {
-            boolean isAnthropicFormat = baseUrl.toLowerCase().contains("anthropic");
-            Request request;
+            boolean isAnthropicFormat = baseUrl.toLowerCase(Locale.ROOT).contains("anthropic");
+            boolean useLowEffort = isAnthropicFormat && shouldUseLowReasoningEffort(modelName);
+            Request request = buildMinimaxRequest(
+                    isAnthropicFormat, baseUrl, apiKey, modelName, systemPrompt, userPrompt, useLowEffort);
 
-            if (isAnthropicFormat) {
-                String targetUrl = LlmModelUtil.buildAnthropicMessagesUrl(baseUrl);
-                String jsonBody = String.format("""
-                    {
-                      "model": "%s",
-                      "system": %s,
-                      "messages": [
-                        {"role": "user", "content": %s}
-                      ],
-                      "max_tokens": %d,
-                      "temperature": 0.2
-                    }
-                    """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt), ANTHROPIC_MAX_TOKENS);
-
-                RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
-                request = new Request.Builder()
-                        .url(targetUrl)
-                        .addHeader("x-api-key", apiKey)
-                        .addHeader("Authorization", "Bearer " + apiKey)
-                        .addHeader("anthropic-version", "2023-06-01")
-                        .post(body)
-                        .build();
-            } else {
-                String jsonBody = String.format("""
-                    {
-                      "model": "%s",
-                      "messages": [
-                        {"role": "system", "content": %s},
-                        {"role": "user", "content": %s}
-                      ],
-                      "temperature": 0.2
-                    }
-                    """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt));
-
-                RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
-                String cleanBase = baseUrl.replaceAll("/+$", "");
-                String targetUrl = cleanBase.endsWith("/chat/completions") ? cleanBase : cleanBase + "/chat/completions";
-
-                request = new Request.Builder()
-                        .url(targetUrl)
-                        .addHeader("Authorization", "Bearer " + apiKey)
-                        .post(body)
-                        .build();
-            }
-
-            try (Response response = httpClient.newCall(request).execute()) {
+            try (Response response = executeWithEffortFallback(
+                    request, isAnthropicFormat, baseUrl, apiKey, modelName, systemPrompt, userPrompt, useLowEffort)) {
                 if (response.isSuccessful() && response.body() != null) {
                     String respStr = response.body().string();
                     JsonNode root = objectMapper.readTree(respStr);
@@ -143,5 +102,92 @@ public class MinimaxLlmClient implements LlmClient {
         }
 
         return localQuantEngine.evaluate("MINIMAX", modelName + "-Fallback", effectiveSymbol, snapshot);
+    }
+
+    private boolean shouldUseLowReasoningEffort(String modelName) {
+        if (modelName == null) {
+            return false;
+        }
+        String lower = modelName.toLowerCase(Locale.ROOT);
+        return lower.contains("m3.1") || lower.contains("flash");
+    }
+
+    private Response executeWithEffortFallback(
+            Request initialRequest,
+            boolean isAnthropicFormat,
+            String baseUrl,
+            String apiKey,
+            String modelName,
+            String systemPrompt,
+            String userPrompt,
+            boolean useLowEffort
+    ) throws Exception {
+        Response response = httpClient.newCall(initialRequest).execute();
+        if (useLowEffort && response.code() == 400) {
+            String errBody = response.body() != null ? response.body().string() : "";
+            response.close();
+            log.warn("Minimax 请求附带 output_config 触发 HTTP 400，回退标准请求体重试: {}", LlmModelUtil.truncateForLog(errBody));
+            Request retryReq = buildMinimaxRequest(
+                    isAnthropicFormat, baseUrl, apiKey, modelName, systemPrompt, userPrompt, false);
+            return httpClient.newCall(retryReq).execute();
+        }
+        return response;
+    }
+
+    private Request buildMinimaxRequest(
+            boolean isAnthropicFormat,
+            String baseUrl,
+            String apiKey,
+            String modelName,
+            String systemPrompt,
+            String userPrompt,
+            boolean useLowEffort
+    ) throws Exception {
+        if (isAnthropicFormat) {
+            String targetUrl = LlmModelUtil.buildAnthropicMessagesUrl(baseUrl);
+            String effortClause = useLowEffort ? ",\n  \"output_config\": {\"effort\": \"low\"}" : "";
+            String jsonBody = String.format("""
+                {
+                  "model": "%s",
+                  "system": %s,
+                  "messages": [
+                    {"role": "user", "content": %s}
+                  ],
+                  "max_tokens": %d,
+                  "temperature": 0.2%s
+                }
+                """, modelName, objectMapper.writeValueAsString(systemPrompt),
+                    objectMapper.writeValueAsString(userPrompt), ANTHROPIC_MAX_TOKENS, effortClause);
+
+            RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
+            return new Request.Builder()
+                    .url(targetUrl)
+                    .addHeader("x-api-key", apiKey)
+                    .addHeader("Authorization", "Bearer " + apiKey)
+                    .addHeader("anthropic-version", "2023-06-01")
+                    .post(body)
+                    .build();
+        }
+
+        String jsonBody = String.format("""
+            {
+              "model": "%s",
+              "messages": [
+                {"role": "system", "content": %s},
+                {"role": "user", "content": %s}
+              ],
+              "temperature": 0.2
+            }
+            """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt));
+
+        RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
+        String cleanBase = baseUrl.replaceAll("/+$", "");
+        String targetUrl = cleanBase.endsWith("/chat/completions") ? cleanBase : cleanBase + "/chat/completions";
+
+        return new Request.Builder()
+                .url(targetUrl)
+                .addHeader("Authorization", "Bearer " + apiKey)
+                .post(body)
+                .build();
     }
 }

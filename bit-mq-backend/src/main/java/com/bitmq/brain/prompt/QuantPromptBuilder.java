@@ -53,7 +53,7 @@ public class QuantPromptBuilder {
             2. 止损与杠杆匹配：系统内置 -10%% 净值硬止损（已扣开平双边约 0.10%% Taker 手续费，3x 价格容错约 3.23%%、5x 约 1.9%%）。高 ATR%% 时优先降杠杆（2~3x）参与，而非一律放弃机会。
 
             【严格的输出格式】
-            你必须且只能输出合法的 JSON 格式，不要携带任何 markdown 标记、解释或多余字符。JSON 字段规范如下：
+            你必须且只能输出合法的 JSON 格式，不要携带任何 markdown 标记、解释或多余字符。禁止在思考中逐根复述或验算历史K线，直接基于指标与预计算特征快速输出 JSON：
             {
               "decision": "BUY_LONG" | "SELL_SHORT" | "HOLD" | "CLOSE",
               "targetSymbol": "币种代码例如 BTCUSDT",

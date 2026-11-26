@@ -16,6 +16,7 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 import org.springframework.stereotype.Service;
 
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -63,62 +64,15 @@ public class GlmLlmClient implements LlmClient {
         }
 
         try {
-            boolean isAnthropicFormat = baseUrl.toLowerCase().contains("anthropic");
-            Request request;
+            boolean isAnthropicFormat = baseUrl.toLowerCase(Locale.ROOT).contains("anthropic");
+            boolean applyThinkingLimit = shouldLimitThinking(modelName);
+            Request request = buildGlmRequest(
+                    isAnthropicFormat, baseUrl, apiKey, modelName, systemPrompt, userPrompt, applyThinkingLimit);
 
-            if (isAnthropicFormat) {
-                String cleanBase = baseUrl.replaceAll("/+$", "");
-                String targetUrl = cleanBase.endsWith("/v1/messages") ? cleanBase
-                        : (cleanBase.endsWith("/v1") ? cleanBase + "/messages" : cleanBase + "/v1/messages");
-                while (targetUrl.contains("/v1/v1")) {
-                    targetUrl = targetUrl.replace("/v1/v1", "/v1");
-                }
-
-                String jsonBody = String.format("""
-                    {
-                      "model": "%s",
-                      "system": %s,
-                      "messages": [
-                        {"role": "user", "content": %s}
-                      ],
-                      "max_tokens": %d,
-                      "temperature": 0.2
-                    }
-                    """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt), ANTHROPIC_MAX_TOKENS);
-
-                RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
-                request = new Request.Builder()
-                        .url(targetUrl)
-                        .addHeader("x-api-key", apiKey)
-                        .addHeader("Authorization", "Bearer " + apiKey)
-                        .addHeader("anthropic-version", "2023-06-01")
-                        .post(body)
-                        .build();
-            } else {
-                String jsonBody = String.format("""
-                    {
-                      "model": "%s",
-                      "messages": [
-                        {"role": "system", "content": %s},
-                        {"role": "user", "content": %s}
-                      ],
-                      "temperature": 0.2
-                    }
-                    """, modelName, objectMapper.writeValueAsString(systemPrompt), objectMapper.writeValueAsString(userPrompt));
-
-                RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
-                String cleanBase = baseUrl.replaceAll("/+$", "");
-                String targetUrl = cleanBase.endsWith("/chat/completions") ? cleanBase : cleanBase + "/chat/completions";
-
-                request = new Request.Builder()
-                        .url(targetUrl)
-                        .addHeader("Authorization", "Bearer " + apiKey)
-                        .post(body)
-                        .build();
-            }
-
-            log.info("GLM 发起推演请求: targetUrl={}, model={}, isAnthropicFormat={}", request.url(), modelName, isAnthropicFormat);
-            try (Response response = httpClient.newCall(request).execute()) {
+            log.info("GLM 发起推演请求: targetUrl={}, model={}, isAnthropicFormat={}, limitThinking={}",
+                    request.url(), modelName, isAnthropicFormat, applyThinkingLimit);
+            try (Response response = executeWithThinkingFallback(
+                    request, isAnthropicFormat, baseUrl, apiKey, modelName, systemPrompt, userPrompt, applyThinkingLimit)) {
                 if (response.isSuccessful() && response.body() != null) {
                     String respStr = response.body().string();
                     JsonNode root = objectMapper.readTree(respStr);
@@ -156,5 +110,114 @@ public class GlmLlmClient implements LlmClient {
         }
 
         return localQuantEngine.evaluate("GLM", modelName + "-Fallback", effectiveSymbol, snapshot);
+    }
+
+    private boolean shouldLimitThinking(String modelName) {
+        if (modelName == null) {
+            return false;
+        }
+        String lower = modelName.toLowerCase(Locale.ROOT);
+        return lower.contains("glm-4.5")
+                || lower.contains("glm-4.6")
+                || lower.contains("glm-4.7")
+                || lower.contains("glm-5")
+                || lower.contains("z1");
+    }
+
+    private boolean isGlm5Series(String modelName) {
+        return modelName != null && modelName.toLowerCase(Locale.ROOT).contains("glm-5");
+    }
+
+    private Response executeWithThinkingFallback(
+            Request initialRequest,
+            boolean isAnthropicFormat,
+            String baseUrl,
+            String apiKey,
+            String modelName,
+            String systemPrompt,
+            String userPrompt,
+            boolean applyThinkingLimit
+    ) throws Exception {
+        Response response = httpClient.newCall(initialRequest).execute();
+        if (applyThinkingLimit && response.code() == 400) {
+            String errBody = response.body() != null ? response.body().string() : "";
+            response.close();
+            log.warn("GLM 请求附带思考限制参数触发 HTTP 400，回退标准请求体重试: {}", LlmModelUtil.truncateForLog(errBody));
+            Request retryReq = buildGlmRequest(
+                    isAnthropicFormat, baseUrl, apiKey, modelName, systemPrompt, userPrompt, false);
+            return httpClient.newCall(retryReq).execute();
+        }
+        return response;
+    }
+
+    private Request buildGlmRequest(
+            boolean isAnthropicFormat,
+            String baseUrl,
+            String apiKey,
+            String modelName,
+            String systemPrompt,
+            String userPrompt,
+            boolean applyThinkingLimit
+    ) throws Exception {
+        boolean glm5 = isGlm5Series(modelName);
+        if (isAnthropicFormat) {
+            String targetUrl = LlmModelUtil.buildAnthropicMessagesUrl(baseUrl);
+            String thinkingClause = "";
+            if (applyThinkingLimit) {
+                thinkingClause = glm5
+                        ? ",\n  \"output_config\": {\"effort\": \"low\"}"
+                        : ",\n  \"thinking\": {\"type\": \"disabled\"}";
+            }
+            String jsonBody = String.format("""
+                {
+                  "model": "%s",
+                  "system": %s,
+                  "messages": [
+                    {"role": "user", "content": %s}
+                  ],
+                  "max_tokens": %d,
+                  "temperature": 0.2%s
+                }
+                """, modelName, objectMapper.writeValueAsString(systemPrompt),
+                    objectMapper.writeValueAsString(userPrompt), ANTHROPIC_MAX_TOKENS, thinkingClause);
+
+            RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
+            return new Request.Builder()
+                    .url(targetUrl)
+                    .addHeader("x-api-key", apiKey)
+                    .addHeader("Authorization", "Bearer " + apiKey)
+                    .addHeader("anthropic-version", "2023-06-01")
+                    .post(body)
+                    .build();
+        }
+
+        String thinkingClause = "";
+        if (applyThinkingLimit) {
+            // GLM-5.3 等强制思考模型拒绝 thinking=disabled，仅支持 reasoning_effort=low；GLM-4.x 可直接关闭思考
+            thinkingClause = glm5
+                    ? ",\n  \"reasoning_effort\": \"low\""
+                    : ",\n  \"thinking\": {\"type\": \"disabled\"}";
+        }
+        String jsonBody = String.format("""
+            {
+              "model": "%s",
+              "messages": [
+                {"role": "system", "content": %s},
+                {"role": "user", "content": %s}
+              ],
+              "temperature": 0.2%s
+            }
+            """, modelName, objectMapper.writeValueAsString(systemPrompt),
+                objectMapper.writeValueAsString(userPrompt), thinkingClause);
+
+        RequestBody body = RequestBody.create(jsonBody, JSON_MEDIA_TYPE);
+        String cleanBase = baseUrl.replaceAll("/+$", "");
+        String targetUrl = cleanBase.endsWith("/chat/completions") ? cleanBase : cleanBase + "/chat/completions";
+
+        return new Request.Builder()
+                .url(targetUrl)
+                .addHeader("Authorization", "Bearer " + apiKey)
+                .post(body)
+                .build();
     }
 }
