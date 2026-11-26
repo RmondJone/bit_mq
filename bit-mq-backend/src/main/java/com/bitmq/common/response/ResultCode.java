@@ -15,7 +15,12 @@ public enum ResultCode {
     STRATEGY_NOT_RUNNING(1003, "当前策略未处于运行状态"),
     POSITION_ALREADY_EXISTS(1004, "已有同币种活动持仓，禁止重复开仓"),
     LLM_DECISION_ERROR(1005, "大模型量化决策解析异常"),
-    RISK_CIRCUIT_BREAKER(1006, "触发黑天鹅风控熔断，拒绝操作");
+    RISK_CIRCUIT_BREAKER(1006, "触发黑天鹅风控熔断，拒绝操作"),
+    AUTH_ALREADY_INITIALIZED(4001, "系统管理员已初始化，禁止重复设置"),
+    AUTH_INVALID_CREDENTIALS(4002, "用户名或密码错误"),
+    AUTH_TOO_MANY_ATTEMPTS(4003, "失败次数过多，请稍后再试"),
+    AUTH_2FA_INVALID(4004, "动态验证码错误或已过期"),
+    AUTH_TOKEN_EXPIRED(401, "登录状态已过期，请重新登录");
 
     private final int code;
     private final String message;

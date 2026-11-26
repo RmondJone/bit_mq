@@ -8,6 +8,19 @@ import { SaveSystemConfigRequest } from '../modules/quant/models/request/saveSys
 import { CheckLlmRequest } from '../modules/quant/models/request/checkLlm.request';
 import { CheckExchangeRequest, SelectExchangeRequest } from '../modules/quant/models/request/checkExchange.request';
 import { LlmDecisionPageRequest } from '../modules/quant/models/request/llmDecisionPage.request';
+import type { AuthSetupRequest } from '../modules/auth/models/request/authSetup.request';
+import type { AuthLoginRequest, Auth2FaVerifyRequest } from '../modules/auth/models/request/authLogin.request';
+import type { AuthLogoutRequest, AuthRefreshRequest } from '../modules/auth/models/request/authSession.request';
+import type { UpdatePasswordRequest } from '../modules/auth/models/request/updatePassword.request';
+import type {
+  Auth2FaDisableRequest,
+  Auth2FaEnableRequest,
+  Auth2FaSetupRequest,
+} from '../modules/auth/models/request/auth2fa.request';
+
+import type { AuthStatusResponse } from '../modules/auth/models/response/authStatus.response';
+import type { AuthLoginResponse, AuthTokenResponse } from '../modules/auth/models/response/authToken.response';
+import type { AuthProfileResponse, TotpSetupResponse } from '../modules/auth/models/response/authProfile.response';
 
 import { StrategyStatusResponse } from '../modules/quant/models/response/strategyStatus.response';
 import { LivePositionResponse } from '../modules/quant/models/response/livePosition.response';
@@ -138,5 +151,60 @@ export class NetWorkController {
   /// 注释：多条件分页查询大模型决策历史
   static async getLlmDecisionHistoryPage(request: LlmDecisionPageRequest): Promise<ApiResponse<LlmDecisionPageResponse>> {
     return post<LlmDecisionPageResponse>('/api/brain/history/page', request);
+  }
+
+  /// 注释：查询系统初始化状态与当前登录态
+  static async getAuthStatus(): Promise<ApiResponse<AuthStatusResponse>> {
+    return get<AuthStatusResponse>('/api/auth/status');
+  }
+
+  /// 注释：首次进入强制初始化管理员用户名与密码
+  static async setupInitialAuth(request: AuthSetupRequest): Promise<ApiResponse<AuthTokenResponse>> {
+    return post<AuthTokenResponse>('/api/auth/setup', request);
+  }
+
+  /// 注释：管理员账号密码登录
+  static async login(request: AuthLoginRequest): Promise<ApiResponse<AuthLoginResponse>> {
+    return post<AuthLoginResponse>('/api/auth/login', request);
+  }
+
+  /// 注释：登录二次 2FA 动态码校验
+  static async verifyLogin2Fa(request: Auth2FaVerifyRequest): Promise<ApiResponse<AuthTokenResponse>> {
+    return post<AuthTokenResponse>('/api/auth/login/2fa', request);
+  }
+
+  /// 注释：使用 Refresh Token 滑动续签双令牌
+  static async refreshAuthToken(request: AuthRefreshRequest): Promise<ApiResponse<AuthTokenResponse>> {
+    return post<AuthTokenResponse>('/api/auth/refresh', request);
+  }
+
+  /// 注释：退出登录并吊销会话
+  static async logout(request: AuthLogoutRequest): Promise<ApiResponse<void>> {
+    return post<void>('/api/auth/logout', request);
+  }
+
+  /// 注释：获取当前管理员账户安全资料
+  static async getAuthProfile(): Promise<ApiResponse<AuthProfileResponse>> {
+    return get<AuthProfileResponse>('/api/auth/profile');
+  }
+
+  /// 注释：修改管理员用户名与登录密码
+  static async updatePassword(request: UpdatePasswordRequest): Promise<ApiResponse<AuthTokenResponse>> {
+    return post<AuthTokenResponse>('/api/auth/password/update', request);
+  }
+
+  /// 注释：发起 2FA 绑定并生成密钥与二维码 URI
+  static async setup2Fa(request: Auth2FaSetupRequest): Promise<ApiResponse<TotpSetupResponse>> {
+    return post<TotpSetupResponse>('/api/auth/2fa/setup', request);
+  }
+
+  /// 注释：校验 6 位动态码并正式开启 2FA
+  static async enable2Fa(request: Auth2FaEnableRequest): Promise<ApiResponse<void>> {
+    return post<void>('/api/auth/2fa/enable', request);
+  }
+
+  /// 注释：验证密码与动态码后关闭 2FA
+  static async disable2Fa(request: Auth2FaDisableRequest): Promise<ApiResponse<void>> {
+    return post<void>('/api/auth/2fa/disable', request);
   }
 }

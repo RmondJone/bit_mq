@@ -4,6 +4,8 @@ import { useState, useEffect, useRef } from 'react';
 import { StrategyStatusResponse } from '@/lib/modules/quant/models/response/strategyStatus.response';
 import { LivePositionResponse } from '@/lib/modules/quant/models/response/livePosition.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
+import { useAuth } from '@/components/auth/AuthProvider';
+import { ensureValidAccessToken } from '@/lib/auth/tokenStorage';
 
 export interface TelemetryState {
   status: StrategyStatusResponse | null;
@@ -28,6 +30,7 @@ export interface TelemetryData extends TelemetryState {
 }
 
 export function useQuantTelemetry(): TelemetryData {
+  const { isAuthenticated } = useAuth();
   const [data, setData] = useState<TelemetryState>({
     status: null,
     position: null,
@@ -44,6 +47,7 @@ export function useQuantTelemetry(): TelemetryData {
   });
 
   const wsRef = useRef<WebSocket | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
 
   // 注释：主动拉取最新服务端状态与持仓信息
   // 时间：2026/11/23
@@ -91,11 +95,24 @@ export function useQuantTelemetry(): TelemetryData {
   }
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      setData((prev) => ({ ...prev, isConnected: false }));
+      return;
+    }
+
     let active = true;
 
     refetch();
 
-    function getTelemetryWsUrl(): string {
+    function getBaseTelemetryWsUrl(): string {
       if (process.env.NEXT_PUBLIC_WS_URL) {
         return process.env.NEXT_PUBLIC_WS_URL;
       }
@@ -106,10 +123,28 @@ export function useQuantTelemetry(): TelemetryData {
       return 'ws://localhost:3300/ws/telemetry';
     }
 
-    const wsUrl = getTelemetryWsUrl();
-    function connectWs() {
+    function scheduleReconnect() {
+      if (!active) {
+        return;
+      }
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+      }
+      reconnectTimerRef.current = window.setTimeout(connectWs, 3000);
+    }
+
+    async function connectWs() {
+      if (!active) {
+        return;
+      }
       try {
-        const ws = new WebSocket(wsUrl);
+        const token = await ensureValidAccessToken(false);
+        if (!active || !token) {
+          return;
+        }
+        const baseWsUrl = getBaseTelemetryWsUrl();
+        const separator = baseWsUrl.includes('?') ? '&' : '?';
+        const ws = new WebSocket(`${baseWsUrl}${separator}token=${encodeURIComponent(token)}`);
         wsRef.current = ws;
 
         ws.onopen = function handleWsOpen() {
@@ -165,7 +200,7 @@ export function useQuantTelemetry(): TelemetryData {
         ws.onclose = function handleWsClose() {
           if (active) {
             setData((prev) => ({ ...prev, isConnected: false }));
-            setTimeout(connectWs, 3000);
+            scheduleReconnect();
           }
         };
 
@@ -173,7 +208,7 @@ export function useQuantTelemetry(): TelemetryData {
           ws.close();
         };
       } catch (e) {
-        if (active) setTimeout(connectWs, 3000);
+        scheduleReconnect();
       }
     }
 
@@ -181,9 +216,16 @@ export function useQuantTelemetry(): TelemetryData {
 
     return function cleanup() {
       active = false;
-      if (wsRef.current) wsRef.current.close();
+      if (reconnectTimerRef.current) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
     };
-  }, []);
+  }, [isAuthenticated]);
 
   return {
     ...data,

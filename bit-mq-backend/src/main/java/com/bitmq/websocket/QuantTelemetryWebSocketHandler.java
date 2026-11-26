@@ -1,6 +1,8 @@
 package com.bitmq.websocket;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.bitmq.common.security.AuthSessionStore;
+import com.bitmq.config.security.WebSocketAuthInterceptor;
 import com.bitmq.domain.dto.LivePositionResponseDto;
 import com.bitmq.domain.dto.StrategyStatusResponseDto;
 import com.bitmq.domain.dto.TelemetryMessageDto;
@@ -27,7 +29,10 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 import java.math.BigDecimal;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -42,6 +47,7 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
     private final ExchangeGatewayFactory gatewayFactory;
     private final LlmDecisionLogMapper decisionLogMapper;
     private final LivePositionSyncService livePositionSyncService;
+    private final AuthSessionStore authSessionStore;
     private final ObjectMapper objectMapper;
 
     private final Set<WebSocketSession> sessions = ConcurrentHashMap.newKeySet();
@@ -138,14 +144,34 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
 
             String payload = objectMapper.writeValueAsString(message);
             TextMessage textMessage = new TextMessage(payload);
+            Map<Long, Integer> tokenVersionCache = new HashMap<>();
 
             for (WebSocketSession session : sessions) {
-                if (session.isOpen()) {
-                    session.sendMessage(textMessage);
+                if (!session.isOpen()) {
+                    continue;
                 }
+                if (!isSessionTokenValid(session, tokenVersionCache)) {
+                    sessions.remove(session);
+                    try {
+                        session.close(new CloseStatus(4001, "Session invalidated"));
+                    } catch (Exception ignored) {
+                    }
+                    continue;
+                }
+                session.sendMessage(textMessage);
             }
         } catch (Exception e) {
             log.trace("广播遥测消息异常: {}", e.getMessage());
         }
+    }
+
+    private boolean isSessionTokenValid(WebSocketSession session, Map<Long, Integer> cache) {
+        Object userIdObj = session.getAttributes().get(WebSocketAuthInterceptor.WS_ATTR_USER_ID);
+        Object tokenVerObj = session.getAttributes().get(WebSocketAuthInterceptor.WS_ATTR_TOKEN_VERSION);
+        if (!(userIdObj instanceof Long userId) || !(tokenVerObj instanceof Integer sessionTv)) {
+            return false;
+        }
+        Integer effectiveTv = cache.computeIfAbsent(userId, authSessionStore::getEffectiveTokenVersion);
+        return effectiveTv != null && Objects.equals(effectiveTv, sessionTv);
     }
 }

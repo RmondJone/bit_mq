@@ -91,6 +91,15 @@ bitmq:
   security:
     # 凭证加密主密钥 (AES-256)
     aes-master-key: ${BITMQ_AES_KEY:U2FS1a-fPNtskj24gtbcUy5RfxGyEDA4cTLpBThkZFg}
+    auth:
+      # JWT 签名密钥（为空时自动基于 aes-master-key 派生 256-bit 密钥）
+      jwt-secret: ${BITMQ_JWT_SECRET:}
+      # Access Token 有效期（秒）：默认 2 小时
+      access-token-ttl-seconds: ${BITMQ_ACCESS_TOKEN_TTL:7200}
+      # Refresh Token 有效期（秒）：默认 7 天（滑动自动续签）
+      refresh-token-ttl-seconds: ${BITMQ_REFRESH_TOKEN_TTL:604800}
+      # TOTP 发行方名称
+      totp-issuer: BitQuant
   quant:
     default-symbol: BTCUSDT
     candidate-symbols: BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,DOGEUSDT

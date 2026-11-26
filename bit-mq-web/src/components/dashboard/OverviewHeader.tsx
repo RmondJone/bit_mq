@@ -1,10 +1,11 @@
 'use client';
 
 import React from 'react';
-import { ShieldAlert, Settings, Activity, Power, Wallet } from 'lucide-react';
+import { ShieldAlert, Settings, Wallet, LogOut, User } from 'lucide-react';
 import { StrategyStatusResponse } from '@/lib/modules/quant/models/response/strategyStatus.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 import { useModal } from '@/components/common/ModalContext';
+import { useAuth } from '@/components/auth/AuthProvider';
 
 interface Props {
   status: StrategyStatusResponse | null;
@@ -19,6 +20,22 @@ interface Props {
 // 作者：BitQuant
 export function OverviewHeader({ status, isConnected, onUpdateStatus, onOpenSettings, onRefresh }: Props) {
   const modal = useModal();
+  const { username, logout } = useAuth();
+
+  // 注释：处理安全退出登录
+  async function handleLogoutClick() {
+    const confirmed = await modal.confirm({
+      title: '退出登录确认',
+      content: '确定要退出当前管理员账号吗？退出后将清除浏览器缓存 Token，下次访问需重新认证。',
+      type: 'warning',
+      confirmText: '确认退出',
+      cancelText: '取消',
+    });
+    if (!confirmed) {
+      return;
+    }
+    await logout(false);
+  }
 
   // 注释：处理一键紧急急停与全平
   // 时间：2026/11/23
@@ -114,6 +131,16 @@ export function OverviewHeader({ status, isConnected, onUpdateStatus, onOpenSett
         >
           <Settings className="w-4 h-4" />
           系统设置
+        </button>
+
+        <button
+          onClick={handleLogoutClick}
+          title={`当前登录: ${username || 'admin'}`}
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-gray-900 hover:bg-gray-800 text-gray-300 hover:text-white text-xs font-medium rounded border border-crypto-border transition-all"
+        >
+          <User className="w-3.5 h-3.5 text-yellow-400" />
+          <span className="hidden sm:inline">{username || 'admin'}</span>
+          <LogOut className="w-3.5 h-3.5 text-gray-400" />
         </button>
       </div>
     );

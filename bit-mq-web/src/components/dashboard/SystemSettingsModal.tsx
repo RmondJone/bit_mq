@@ -21,6 +21,7 @@ import { NetWorkController } from '@/lib/axios/NetWorkController';
 import type { CheckLlmResponse, CodePlanQuotaInfo } from '@/lib/modules/quant/models/response/checkLlm.response';
 import { useModal } from '@/components/common/ModalContext';
 import { ExchangeSettingsTab } from './ExchangeSettingsTab';
+import { AccountSecurityTab } from './AccountSecurityTab';
 
 interface Props {
   isOpen: boolean;
@@ -101,7 +102,7 @@ const LLM_PROVIDERS: ProviderMeta[] = [
 // 作者：BitQuant
 export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
   const modal = useModal();
-  const [activeTab, setActiveTab] = useState<'EXCHANGE' | 'LLM'>('EXCHANGE');
+  const [activeTab, setActiveTab] = useState<'EXCHANGE' | 'LLM' | 'SECURITY'>('EXCHANGE');
 
   // 策略当前启用的 LLM 列表 (最多2个，用于交叉验证)
   const [selectedStrategyProviders, setSelectedStrategyProviders] = useState<string[]>(['DEEPSEEK']);
@@ -838,13 +839,26 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
             <Cpu className="w-4 h-4" />
             大模型 Key / 选型 / 双LLM交叉验证
           </button>
+          <button
+            onClick={() => setActiveTab('SECURITY')}
+            className={`flex-1 py-3 font-semibold flex items-center justify-center gap-2 border-b-2 transition-all ${
+              activeTab === 'SECURITY'
+                ? 'border-cyan-500 text-cyan-400 bg-crypto-card'
+                : 'border-transparent text-gray-400 hover:text-gray-200'
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4" />
+            账户安全与 2FA
+          </button>
         </div>
 
         <div className="p-6 overflow-y-auto flex-1">
           {activeTab === 'EXCHANGE' ? (
             <ExchangeSettingsTab isOpen={isOpen} onRefresh={onRefresh} />
-          ) : (
+          ) : activeTab === 'LLM' ? (
             renderLlmTab()
+          ) : (
+            <AccountSecurityTab isOpen={isOpen} />
           )}
         </div>
       </div>

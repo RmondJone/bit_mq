@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { ModalProvider } from "@/components/common/ModalContext";
+import { AuthProvider } from "@/components/auth/AuthProvider";
 
 export const metadata: Metadata = {
   title: "BitQuant Brain - 比特币合约智能量化终端",
@@ -16,7 +17,7 @@ export default function RootLayout({
     <html lang="zh-CN">
       <body className="min-h-screen bg-[#0b0e11] text-[#eaecef]">
         <ModalProvider>
-          {children}
+          <AuthProvider>{children}</AuthProvider>
         </ModalProvider>
       </body>
     </html>
