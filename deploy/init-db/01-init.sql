@@ -106,7 +106,7 @@ CREATE TABLE IF NOT EXISTS `t_llm_decision_log` (
     `decision` VARCHAR(16) NOT NULL COMMENT '决策输出: BUY_LONG, SELL_SHORT, HOLD, CLOSE',
     `confidence` INT NOT NULL DEFAULT 0 COMMENT '置信度得分 (0-100)',
     `reasoning` TEXT COMMENT '大模型核心推演分析依据',
-    `risk_warning` VARCHAR(512) COMMENT '大模型给出的风险提示',
+    `risk_warning` TEXT COMMENT '大模型给出的风险提示',
     `passed_risk_guard` TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否通过系统风控门禁: 1-放行, 0-拦截',
     `risk_intercept_reason` VARCHAR(255) COMMENT '拦截原因说明',
     `latency_ms` BIGINT COMMENT '大模型推理耗时 (毫秒)',

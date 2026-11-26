@@ -344,16 +344,16 @@ public class QuantBrainService {
         }
         try {
             LlmDecisionLog logEntity = new LlmDecisionLog();
-            logEntity.setProvider(provider);
-            logEntity.setModelName(modelName);
-            logEntity.setSymbol(symbol);
+            logEntity.setProvider(truncateToMax(provider, 32));
+            logEntity.setModelName(truncateToMax(modelName, 64));
+            logEntity.setSymbol(truncateToMax(symbol, 32));
             logEntity.setMarketContextJson(objectMapper.writeValueAsString(marketContext));
-            logEntity.setDecision(decision.getDecision());
+            logEntity.setDecision(truncateToMax(decision.getDecision(), 16));
             logEntity.setConfidence(decision.getConfidence());
             logEntity.setReasoning(decision.getReasoning());
             logEntity.setRiskWarning(decision.getRiskWarning());
             logEntity.setPassedRiskGuard(passed ? 1 : 0);
-            logEntity.setRiskInterceptReason(interceptReason);
+            logEntity.setRiskInterceptReason(truncateToMax(interceptReason, 255));
             logEntity.setLlmPrompt(LlmModelUtil.formatLlmPrompt(decision));
             logEntity.setLlmRawResponse(LlmModelUtil.resolveLlmRawResponse(decision));
             logEntity.setLatencyMs(latency);
@@ -362,6 +362,13 @@ public class QuantBrainService {
         } catch (Exception e) {
             log.warn("保存大模型量化决策日志异常: {}", e.getMessage());
         }
+    }
+
+    private String truncateToMax(String val, int maxLen) {
+        if (val == null || val.length() <= maxLen) {
+            return val;
+        }
+        return val.substring(0, maxLen);
     }
 
     public LlmClient getClient(String provider) {

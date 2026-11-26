@@ -57,8 +57,8 @@ public class QuantPromptBuilder {
               "confidence": 0到100的整数置信度,
               "suggestedLeverage": 2到10的整数杠杆,
               "marketRegime": "TRENDING_UP" | "TRENDING_DOWN" | "CHOPPY" | "EXTREME_VOLATILE",
-              "reasoning": "核心量化推演思维依据。必须严格包含：【具体币种】+【时间线与市场现价】+【自上而下的多周期联合推导（逐个点明大/中/小周期的K线形态、均线/RSI/MACD/量能表现及是否共振）】",
-              "riskWarning": "关键风控点(结合实际K线高低点给出明确的上方阻力位、下方支撑位、ATR波动风险及止损预警)"
+              "reasoning": "核心量化推演思维依据（简明扼要）。必须严格包含：【具体币种】+【时间线与市场现价】+【自上而下的多周期联合推导（逐个点明大/中/小周期的K线形态、均线/RSI/MACD/量能表现及是否共振）】",
+              "riskWarning": "关键风控点（简明扼要，结合实际K线高低点给出明确的上方阻力位、下方支撑位、ATR波动风险及止损预警）"
             }
             """, tfDesc);
     }
