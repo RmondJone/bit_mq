@@ -64,19 +64,23 @@ export default function DashboardPage() {
             onUpdateStatus={telemetry.updateStatus}
             onRefresh={handleManualRefresh}
           />
-          <LlmBrainTerminal
-            strategyStatus={telemetry.status?.strategyStatus}
-            currentProvider={telemetry.status?.llmProvider}
-            klineTimeframes={telemetry.status?.klineTimeframes}
-            latestDecision={telemetry.latestLlmDecision}
-            latestConfidence={telemetry.llmConfidence}
-            latestReasoning={telemetry.latestLlmReasoning}
-            latestModelName={telemetry.latestLlmModelName}
-            latestTime={telemetry.latestLlmTime}
-            latestRiskWarning={telemetry.latestLlmRiskWarning}
-            latestPassed={telemetry.latestLlmPassed}
-            onRefresh={handleManualRefresh}
-          />
+          <div className="lg:relative min-h-0">
+            <div className="lg:absolute lg:inset-0 flex flex-col">
+              <LlmBrainTerminal
+                strategyStatus={telemetry.status?.strategyStatus}
+                currentProvider={telemetry.status?.llmProvider}
+                klineTimeframes={telemetry.status?.klineTimeframes}
+                latestDecision={telemetry.latestLlmDecision}
+                latestConfidence={telemetry.llmConfidence}
+                latestReasoning={telemetry.latestLlmReasoning}
+                latestModelName={telemetry.latestLlmModelName}
+                latestTime={telemetry.latestLlmTime}
+                latestRiskWarning={telemetry.latestLlmRiskWarning}
+                latestPassed={telemetry.latestLlmPassed}
+                onRefresh={handleManualRefresh}
+              />
+            </div>
+          </div>
         </div>
 
         {/* 历史开仓交易记录表格 */}
