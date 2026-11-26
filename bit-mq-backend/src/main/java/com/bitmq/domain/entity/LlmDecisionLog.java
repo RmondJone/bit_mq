@@ -50,6 +50,12 @@ public class LlmDecisionLog implements Serializable {
     @Schema(description = "拦截原因说明")
     private String riskInterceptReason;
 
+    @Schema(description = "发送给LLM的完整提示词")
+    private String llmPrompt;
+
+    @Schema(description = "LLM分析的原始返回内容")
+    private String llmRawResponse;
+
     @Schema(description = "推理耗时毫秒")
     private Long latencyMs;
 

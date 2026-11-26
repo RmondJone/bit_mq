@@ -18,12 +18,15 @@ export interface LlmDecisionLogItem {
   provider: string;
   modelName: string;
   symbol: string;
+  marketContextJson?: string;
   decision: string;
   confidence: number;
   reasoning: string;
   riskWarning: string;
   passedRiskGuard: number;
   riskInterceptReason?: string;
+  llmPrompt?: string;
+  llmRawResponse?: string;
   latencyMs: number;
   createTime: string;
 }

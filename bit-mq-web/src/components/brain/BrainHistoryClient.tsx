@@ -19,6 +19,7 @@ import {
   Calendar,
   Layers,
   ArrowLeft,
+  MessageSquareCode,
 } from 'lucide-react';
 import { LlmDecisionLogItem } from '@/lib/modules/quant/models/response/llmDecision.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
@@ -26,6 +27,7 @@ import { LlmDecisionPageRequest } from '@/lib/modules/quant/models/request/llmDe
 import { SymbolSearchFilter } from '@/components/dashboard/SymbolSearchFilter';
 import { DateTimeRangePicker } from '@/components/common/DateTimeRangePicker';
 import { Pagination } from '@/components/common/Pagination';
+import { LlmTraceViewerData, LlmTraceViewerModal } from '@/components/common/LlmTraceViewerModal';
 
 // 注释：LLM 决策历史全量分页与条件查询客户端核心交互组件
 // 时间：2026/11/23
@@ -43,6 +45,7 @@ export function BrainHistoryClient() {
   const [list, setList] = useState<LlmDecisionLogItem[]>([]);
   const [total, setTotal] = useState(0);
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [traceItem, setTraceItem] = useState<LlmDecisionLogItem | null>(null);
 
   useEffect(() => {
     fetchData(1, 20);
@@ -171,6 +174,16 @@ export function BrainHistoryClient() {
   // 注释：处理切换展开/收起 JSON 快照
   function handleToggleExpand(id: number) {
     setExpandedId((prev) => (prev === id ? null : id));
+  }
+
+  // 注释：打开单条推演记录的 LLM 提示词与分析返回溯源弹窗
+  function handleOpenTraceModal(item: LlmDecisionLogItem) {
+    setTraceItem(item);
+  }
+
+  // 注释：关闭 LLM 提示词与分析返回溯源弹窗
+  function handleCloseTraceModal() {
+    setTraceItem(null);
   }
 
   // 注释：处理页码翻页跳转
@@ -317,23 +330,64 @@ export function BrainHistoryClient() {
     );
   }
 
+  // 注释：渲染单条推演记录底部交互栏（盘口快照 JSON 与 LLM 提示词/分析返回入口）
+  function renderLogCardFooter(item: LlmDecisionLogItem, isExpanded: boolean) {
+    let formattedContext = '';
+    if (isExpanded && item.marketContextJson) {
+      try {
+        formattedContext = JSON.stringify(JSON.parse(item.marketContextJson), null, 2);
+      } catch {
+        formattedContext = item.marketContextJson;
+      }
+    }
+
+    const hasTrace = Boolean(item.llmPrompt?.trim() || item.llmRawResponse?.trim());
+
+    return (
+      <div className="space-y-2 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {item.marketContextJson ? (
+            <button
+              type="button"
+              onClick={() => handleToggleExpand(item.id)}
+              className="flex items-center gap-1 text-[11px] text-gray-400 hover:text-purple-300 transition-colors font-mono"
+            >
+              <Code2 className="w-3.5 h-3.5" />
+              <span>{isExpanded ? '收起指标盘口输入快照 (JSON)' : '查看指标盘口输入快照 (JSON)'}</span>
+              {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+            </button>
+          ) : (
+            <span />
+          )}
+
+          <button
+            type="button"
+            onClick={() => handleOpenTraceModal(item)}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-purple-950/60 hover:bg-purple-900/70 text-purple-200 border border-purple-700/60 text-[11px] font-mono transition-colors"
+            title="查看发送给 LLM 的完整提示词与分析返回内容"
+          >
+            <MessageSquareCode className="w-3.5 h-3.5 text-purple-300" />
+            <span>查看 LLM 提示词与分析返回</span>
+            {!hasTrace && <span className="text-[10px] text-gray-400">(历史无提示词)</span>}
+          </button>
+        </div>
+
+        {isExpanded && item.marketContextJson && (
+          <pre className="p-3 rounded bg-[#07090c] border border-gray-800 text-[11px] text-green-400 font-mono max-h-60 overflow-y-auto leading-relaxed">
+            {formattedContext}
+          </pre>
+        )}
+      </div>
+    );
+  }
+
   // 注释：渲染单个推演日志卡片
   function renderLogCard(item: LlmDecisionLogItem) {
     const isBuy = item.decision === 'BUY_LONG';
     const isSell = item.decision === 'SELL_SHORT';
-    const isHold = item.decision === 'HOLD';
     const isClose = item.decision === 'CLOSE';
     const isExpanded = expandedId === item.id;
     const isPassed = item.passedRiskGuard === 1;
-
-    let formattedContext = '';
-    if (isExpanded && (item as any).marketContextJson) {
-      try {
-        formattedContext = JSON.stringify(JSON.parse((item as any).marketContextJson), null, 2);
-      } catch {
-        formattedContext = (item as any).marketContextJson;
-      }
-    }
 
     return (
       <div
@@ -418,25 +472,7 @@ export function BrainHistoryClient() {
           </div>
         )}
 
-        {/* 展开盘口快照 JSON 按钮 */}
-        {(item as any).marketContextJson && (
-          <div>
-            <button
-              type="button"
-              onClick={() => handleToggleExpand(item.id)}
-              className="flex items-center gap-1 text-[11px] text-gray-400 hover:text-purple-300 transition-colors font-mono"
-            >
-              <Code2 className="w-3.5 h-3.5" />
-              <span>{isExpanded ? '收起指标盘口输入快照 (JSON)' : '查看指标盘口输入快照 (JSON)'}</span>
-              {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-            </button>
-            {isExpanded && (
-              <pre className="mt-2 p-3 rounded bg-[#07090c] border border-gray-800 text-[11px] text-green-400 font-mono max-h-60 overflow-y-auto leading-relaxed">
-                {formattedContext}
-              </pre>
-            )}
-          </div>
-        )}
+        {renderLogCardFooter(item, isExpanded)}
       </div>
     );
   }
@@ -500,12 +536,46 @@ export function BrainHistoryClient() {
     );
   }
 
+  // 注释：组装决策历史记录的 LLM 溯源弹窗数据
+  function buildTraceViewerData(item: LlmDecisionLogItem | null): LlmTraceViewerData | null {
+    if (!item) {
+      return null;
+    }
+    const badgeTone =
+      item.decision === 'BUY_LONG'
+        ? 'green'
+        : item.decision === 'SELL_SHORT'
+        ? 'red'
+        : item.decision === 'CLOSE'
+        ? 'orange'
+        : 'yellow';
+    return {
+      title: `${item.symbol} 推演 LLM 提示词与分析返回`,
+      badgeText: item.decision,
+      badgeTone,
+      provider: item.modelName ? `${item.provider} (${item.modelName})` : item.provider,
+      confidence: item.confidence,
+      timeLabel: '推演时间',
+      timeValue: item.createTime,
+      llmPrompt: item.llmPrompt,
+      llmRawResponse: item.llmRawResponse,
+      fallbackReason: item.reasoning,
+      promptEmptyText: '暂无该条推演记录的完整提示词（可能为本次功能升级前产生的历史记录）。',
+      responseEmptyText: '暂无该条推演记录的 LLM 原始返回内容。',
+    };
+  }
+
   return (
     <div className="space-y-5">
       {renderHeaderBar()}
       {renderFilterBar()}
       {renderListContent()}
       {renderPagination()}
+      <LlmTraceViewerModal
+        open={Boolean(traceItem)}
+        data={buildTraceViewerData(traceItem)}
+        onClose={handleCloseTraceModal}
+      />
     </div>
   );
 }

@@ -11,6 +11,7 @@ import com.bitmq.brain.client.MinimaxLlmClient;
 import com.bitmq.brain.client.OpenAiLlmClient;
 import com.bitmq.brain.dto.LlmDecisionDto;
 import com.bitmq.brain.prompt.QuantPromptBuilder;
+import com.bitmq.brain.util.LlmModelUtil;
 import com.bitmq.common.exception.BusinessException;
 import com.bitmq.common.response.ResultCode;
 import com.bitmq.domain.entity.LlmDecisionLog;
@@ -353,6 +354,8 @@ public class QuantBrainService {
             logEntity.setRiskWarning(decision.getRiskWarning());
             logEntity.setPassedRiskGuard(passed ? 1 : 0);
             logEntity.setRiskInterceptReason(interceptReason);
+            logEntity.setLlmPrompt(LlmModelUtil.formatLlmPrompt(decision));
+            logEntity.setLlmRawResponse(LlmModelUtil.resolveLlmRawResponse(decision));
             logEntity.setLatencyMs(latency);
             logEntity.setCreateTime(LocalDateTime.now());
             decisionLogMapper.insert(logEntity);

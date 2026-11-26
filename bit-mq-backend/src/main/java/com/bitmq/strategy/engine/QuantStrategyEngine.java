@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.bitmq.brain.dto.LlmDecisionDto;
 import com.bitmq.brain.service.QuantBrainService;
+import com.bitmq.brain.util.LlmModelUtil;
 import com.bitmq.common.exception.BusinessException;
 import com.bitmq.common.response.ResultCode;
 import com.bitmq.domain.entity.StrategyConfig;
@@ -782,19 +783,11 @@ public class QuantStrategyEngine {
     }
 
     private String formatLlmPrompt(LlmDecisionDto decision) {
-        String sys = decision.getSystemPrompt() != null ? decision.getSystemPrompt() : "";
-        String usr = decision.getUserPrompt() != null ? decision.getUserPrompt() : "";
-        if (sys.isEmpty() && usr.isEmpty()) {
-            return "";
-        }
-        return "=== System Prompt ===\n" + sys + "\n\n=== User Prompt ===\n" + usr;
+        return LlmModelUtil.formatLlmPrompt(decision);
     }
 
     private String resolveLlmRawResponse(LlmDecisionDto decision) {
-        if (decision.getRawResponse() != null && !decision.getRawResponse().isBlank()) {
-            return decision.getRawResponse();
-        }
-        return decision.getReasoning() != null ? decision.getReasoning() : "";
+        return LlmModelUtil.resolveLlmRawResponse(decision);
     }
 
     private BigDecimal resolvePositive(BigDecimal preferred, BigDecimal fallback) {

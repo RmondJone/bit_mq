@@ -153,4 +153,32 @@ public final class LlmModelUtil {
             return null;
         }
     }
+
+    /**
+     * 统一拼接发送给大模型的完整提示词（System Prompt + User Prompt）
+     */
+    public static String formatLlmPrompt(LlmDecisionDto decision) {
+        if (decision == null) {
+            return "";
+        }
+        String sys = decision.getSystemPrompt() != null ? decision.getSystemPrompt() : "";
+        String usr = decision.getUserPrompt() != null ? decision.getUserPrompt() : "";
+        if (sys.isEmpty() && usr.isEmpty()) {
+            return "";
+        }
+        return "=== System Prompt ===\n" + sys + "\n\n=== User Prompt ===\n" + usr;
+    }
+
+    /**
+     * 统一提取大模型原始分析返回内容，缺失时回退为决策推演理由
+     */
+    public static String resolveLlmRawResponse(LlmDecisionDto decision) {
+        if (decision == null) {
+            return "";
+        }
+        if (decision.getRawResponse() != null && !decision.getRawResponse().isBlank()) {
+            return decision.getRawResponse();
+        }
+        return decision.getReasoning() != null ? decision.getReasoning() : "";
+    }
 }
