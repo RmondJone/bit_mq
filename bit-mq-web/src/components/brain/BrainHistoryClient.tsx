@@ -416,7 +416,7 @@ export function BrainHistoryClient() {
             </span>
             <span className="text-xs font-mono text-gray-300">
               置信度:{' '}
-              <span className={`font-bold ${item.confidence >= 75 ? 'text-crypto-green' : 'text-amber-400'}`}>
+              <span className={`font-bold ${item.confidence >= 80 ? 'text-crypto-green' : 'text-amber-400'}`}>
                 {item.confidence}%
               </span>
             </span>

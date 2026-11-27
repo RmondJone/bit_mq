@@ -1,5 +1,6 @@
 package com.bitmq.brain.prompt;
 
+import com.bitmq.brain.service.QuantBrainService;
 import com.bitmq.market.model.KlineBar;
 import com.bitmq.market.model.KlineTimeframe;
 import com.bitmq.market.model.MarketSnapshot;
@@ -35,6 +36,7 @@ public class QuantPromptBuilder {
         String tfDesc = (timeframes != null && !timeframes.isEmpty())
                 ? timeframes.stream().map(KlineTimeframe::getCode).collect(Collectors.joining(" / "))
                 : KlineTimeframe.DEFAULT_TIMEFRAMES_STR;
+        int threshold = QuantBrainService.CONFIDENCE_THRESHOLD;
 
         return String.format("""
             你是一个在顶级加密货币对冲基金工作的高级多周期量化策略决策专家 (Quant Brain)。
@@ -44,10 +46,10 @@ public class QuantPromptBuilder {
             1. 大周期定格局（防滞后僵化）：以最长周期识别主趋势及关键支撑/阻力带；EMA50/EMA200 具有滞后性——当大周期走平震荡、处于反转初期或滞后均线尚在远处，而价格已站稳/压制于大周期 EMA20 且中/小周期顺向推进时，应顺应中/小周期结构并匹配适当杠杆果断参与，严禁机械逆势或因过度追求完美共振而长期僵化观望。大周期当前 K 线尚未收盘时，可参考其“盘中量能”与中/小周期已收盘突破结构，不得因为大周期要数小时后才收盘而僵化等待。
             2. 中周期看结构：以中间周期识别波段结构（均线排列与拐点、高低点抬高/降低、长影线拒收或承接、MACD/RSI 动能共振）。
             3. 小周期找入场（两类开仓 vs 一类观望）：
-               - 果断开仓（置信度 >= 75）：满足任一高胜率形态即果断出手——
+               - 果断开仓（置信度 >= %d）：满足任一高胜率形态即果断出手——
                  ① 顺势回踩企稳/反抽受阻拐点：大/中周期结构完整，小周期回踩支撑止跌或反抽阻力滞涨并出现止跌/滞涨 K 线或 MACD 柱收窄拐头，且距下一尚未突破的大周期 [强] 阻击位 >= 0.8%% 空间，回踩拐点无需等待巨量放量即可入场；[短] 级别（含布林上下轨、小周期前高低点）仅作短线减仓参考，不可否决顺势机会；
                  ② 实体饱满的放量突破/破位共振：中周期或小周期已收盘 K 线放量（上根已收盘量比或局部量比 >= 1.5x）实体站稳/跌破关键均线或前高/前低，且无显著反向长影线阻击、MACD 与均线同向共振。此类突破单豁免 0.8%% 阻力空间限制（不得以 [短] 布林轨或刚打出的盘中高低点为由否决突破），突破初期 RSI 60~82（空头 18~40）属强势加速动能，不可机械恐高/恐低，可匹配 2~4x 稳健杠杆果断入场。
-               - 纪律观望（HOLD，置信度 < 75）：仅当现价未发生放量突破且紧贴（< 0.8%%）尚未突破的大周期 [强] 阻击位并伴随小周期长影线拒收或量价背离，或小周期急涨急跌刚留下明显长反向影线极易均值回抽，或大小周期信号互相抵消时，暂不追单，等待确认；特别注意：当行情呈震荡格局（CHOPPY）且大/中周期“上根已收盘”尚未确认有效破位/突破关键均线时，严禁在最小周期连续3~4根缩量K线末端追单。
+               - 纪律观望（HOLD，置信度 < %d）：仅当现价未发生放量突破且紧贴（< 0.8%%）尚未突破的大周期 [强] 阻击位并伴随小周期长影线拒收或量价背离，或小周期急涨急跌刚留下明显长反向影线极易均值回抽，或大小周期信号互相抵消时，暂不追单，等待确认；特别注意：当行情呈震荡格局（CHOPPY）且大/中周期“上根已收盘”尚未确认有效破位/突破关键均线时，严禁在最小周期连续3~4根缩量K线末端追单。
             4. 未收盘 K 线与术语：标有“进行中未收盘”的 K 线随时会回抽（指标含实时价，“上根已收盘量比”基于上根完整已收盘 K 线，局部量比基于前3根已收盘均值），须以“上根已收盘”位置及结构为主，严禁把未收盘 K 线盘中下探/上冲误述为“上根已收盘已破位/突破”，勿把未收盘 K 线初段拉扯或高低点当成波段顶底，周期名称须与输入一致。
 
             【风控与多空平权纪律】
@@ -59,13 +61,13 @@ public class QuantPromptBuilder {
             {
               "decision": "BUY_LONG" | "SELL_SHORT" | "HOLD" | "CLOSE",
               "targetSymbol": "币种代码例如 BTCUSDT",
-              "confidence": 0到100的整数(开仓确定性评分：决定开仓BUY_LONG/SELL_SHORT时>=75；决定HOLD时必须严格<75，严禁输出HOLD却给>=75分),
+              "confidence": 0到100的整数(开仓确定性评分：决定开仓BUY_LONG/SELL_SHORT时>=%d；决定HOLD时必须严格<%d，严禁输出HOLD却给>=%d分),
               "suggestedLeverage": 2到10的整数杠杆,
               "marketRegime": "TRENDING_UP" | "TRENDING_DOWN" | "CHOPPY" | "EXTREME_VOLATILE",
               "reasoning": "简明扼要(建议180字内)。必须严格包含：【具体币种】+【时间线与市场现价】+【自上而下的多周期联合推导（逐个点明大/中/小周期的K线形态/影线、均线/RSI/MACD/量能及是否共振）】",
               "riskWarning": "简明扼要(建议140字内)。必须严格忠实引用「跨周期关键价位」给出的真实数字按由近到远列出上方阻力与下方支撑（严禁篡改区间上下限，不得跳过近端 [强] 共振带）、说明ATR波动风险；若为HOLD，须写明具体价格级别的多空右侧触发条件，且回踩类触发价距下一 [强] 阻击位须留足 >= 0.8%% 空间"
             }
-            """, tfDesc);
+            """, tfDesc, threshold, threshold, threshold, threshold, threshold);
     }
 
     public String buildMultiTimeframeUserPrompt(MultiTimeframeMarketContext context, String activeSymbol) {

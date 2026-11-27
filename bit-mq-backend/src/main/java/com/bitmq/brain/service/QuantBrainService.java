@@ -44,7 +44,14 @@ import java.util.concurrent.atomic.AtomicReference;
 @RequiredArgsConstructor
 public class QuantBrainService {
 
-    public static final int CONFIDENCE_THRESHOLD = 75;
+    public static final int CONFIDENCE_THRESHOLD = 80;
+
+    /**
+     * 判断大模型置信度是否达到开仓门槛（>= 80%）
+     */
+    public static boolean isConfidenceQualified(int confidence) {
+        return confidence >= CONFIDENCE_THRESHOLD;
+    }
 
     private static final ExecutorService DUAL_LLM_EXECUTOR = Executors.newFixedThreadPool(4, runnable -> {
         Thread thread = new Thread(runnable, "quant-dual-llm");
@@ -211,8 +218,8 @@ public class QuantBrainService {
         boolean passed = true;
         String interceptReason = null;
 
-        // 75% 置信度红线门禁
-        if (decision.getConfidence() < CONFIDENCE_THRESHOLD) {
+        // 80% 置信度红线门禁
+        if (!isConfidenceQualified(decision.getConfidence())) {
             passed = false;
             interceptReason = String.format("模型置信度 %d%% 低于 %d%% 决策红线，拦截开仓操作", decision.getConfidence(), CONFIDENCE_THRESHOLD);
         } else if (!riskGuard.isSafeToOpen(snapshot, guardedLeverage)) {
@@ -258,7 +265,7 @@ public class QuantBrainService {
      * 双大模型交叉验证决策推演
      * 规则:
      * 1. 2种LLM交叉验证，方向必须一致 (同为 BUY_LONG 或 同为 SELL_SHORT)；
-     * 2. 两者置信度均需在 75% 以上，综合平均置信度 >= 75%；
+     * 2. 两者置信度均需在 80% 以上，综合平均置信度 >= 80%；
      * 3. 任一条件不满足则判定交叉验证未通过，综合决策强制降级为 HOLD，不进行仓位操作。
      */
     private LlmDecisionDto executeDualLlmCrossValidation(String providerA, String providerB, String symbol,
@@ -290,7 +297,7 @@ public class QuantBrainService {
             passed = false;
             interceptReason = String.format("双模型交叉验证分歧: %s判定为[%s], %s判定为[%s]，观点未达成共识",
                     providerA, decisionA.getDecision(), providerB, decisionB.getDecision());
-        } else if (avgConfidence < CONFIDENCE_THRESHOLD || minConfidence < CONFIDENCE_THRESHOLD) {
+        } else if (!isConfidenceQualified(avgConfidence) || !isConfidenceQualified(minConfidence)) {
             passed = false;
             interceptReason = String.format("双模型置信度未达 %d%% 门槛 (综合均值: %d%%, %s: %d%%, %s: %d%%)",
                     CONFIDENCE_THRESHOLD, avgConfidence, providerA, decisionA.getConfidence(), providerB, decisionB.getConfidence());
@@ -337,7 +344,9 @@ public class QuantBrainService {
                 .primaryProvider(providerA)
                 .secondaryProvider(providerB)
                 .isCrossValidated(1)
-                .crossValidationDetail(directionAgreed && avgConfidence >= CONFIDENCE_THRESHOLD ? "双模型达成" + CONFIDENCE_THRESHOLD + "%+强共识" : "模型观点分歧或置信度不足")
+                .crossValidationDetail(directionAgreed && isConfidenceQualified(avgConfidence) && isConfidenceQualified(minConfidence)
+                        ? "双模型达成" + CONFIDENCE_THRESHOLD + "%+强共识"
+                        : "模型观点分歧或置信度不足")
                 .systemPrompt(systemPrompt)
                 .userPrompt(userPrompt)
                 .rawResponse(combinedRawResponse)

@@ -1,6 +1,7 @@
 package com.bitmq.brain.engine;
 
 import com.bitmq.brain.dto.LlmDecisionDto;
+import com.bitmq.brain.service.QuantBrainService;
 import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.model.TimeframeSnapshot;
 import org.junit.jupiter.api.Assertions;
@@ -51,7 +52,7 @@ public class LocalQuantBrainEngineTest {
 
         Assertions.assertNotNull(decision);
         Assertions.assertEquals("SELL_SHORT", decision.getDecision(), "空头强共振信号必须判定为 SELL_SHORT");
-        Assertions.assertTrue(decision.getConfidence() >= 75, "开空置信度必须达到开仓门槛 75% 以上");
+        Assertions.assertTrue(decision.getConfidence() >= QuantBrainService.CONFIDENCE_THRESHOLD, "开空置信度必须达到开仓门槛 80% 以上");
         Assertions.assertEquals("TRENDING_DOWN", decision.getMarketRegime());
         Assertions.assertTrue(decision.getReasoning().contains("空头排列") || decision.getReasoning().contains("做空"),
                 "决策推演依据应明确指出空头做空理由");
@@ -88,7 +89,7 @@ public class LocalQuantBrainEngineTest {
 
         Assertions.assertNotNull(decision);
         Assertions.assertEquals("BUY_LONG", decision.getDecision(), "多头强共振信号必须判定为 BUY_LONG");
-        Assertions.assertTrue(decision.getConfidence() >= 75, "开多置信度必须达到开仓门槛 75% 以上");
+        Assertions.assertTrue(decision.getConfidence() >= QuantBrainService.CONFIDENCE_THRESHOLD, "开多置信度必须达到开仓门槛 80% 以上");
         Assertions.assertEquals("TRENDING_UP", decision.getMarketRegime());
     }
 

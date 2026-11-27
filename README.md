@@ -34,7 +34,7 @@ flowchart TD
 
     %% 单模型模式
     ModelCount -- 单模型 --> SingleLLM["单模型执行 Top-Down 多周期推演<br/>(无 Key 或异常时降级至多周期本地量化引擎)"]
-    SingleLLM --> SingleConfidence{"模型置信度 >= 75% 且 方向为 BUY_LONG 或 SELL_SHORT?"}
+    SingleLLM --> SingleConfidence{"模型置信度 >= 80% 且 方向为 BUY_LONG 或 SELL_SHORT?"}
     SingleConfidence -- 否 --> HoldSingle["降级为 HOLD 并加入 60s 冷却"] --> EndLoop
 
     %% 双模型交叉验证
@@ -42,7 +42,7 @@ flowchart TD
     DualLLM --> CheckDirection{"两模型方向是否完全一致? (同为 BUY_LONG 或同为 SELL_SHORT)"}
     CheckDirection -- 否 (分歧) --> HoldDualDiff["降级为 HOLD (双模型分歧拦截，冷却 60s)"] --> EndLoop
 
-    CheckDirection -- 是 (共识) --> CheckDualConf{"双模型置信度各自 >= 75% 且 平均置信度 >= 75%?"}
+    CheckDirection -- 是 (共识) --> CheckDualConf{"双模型置信度各自 >= 80% 且 平均置信度 >= 80%?"}
     CheckDualConf -- 否 --> HoldDualConf["降级为 HOLD (置信度门禁拦截，冷却 60s)"] --> EndLoop
 
     %% 风控守卫
@@ -73,9 +73,9 @@ flowchart TD
    * 后端按周期从交易所拉取最近 **240 根真实历史 K 线** 计算 `EMA(20/50/200)`、`RSI(14)`、`MACD`、`ATR(14)`、布林带、量比与近期高低区间，并配合实时 WebSocket Ticker 刷新最新未收盘 K 线，见 [MarketDataService.java](bit-mq-backend/src/main/java/com/bitmq/market/service/MarketDataService.java)；
    * 喂给 LLM 时按**从大周期到小周期**排列（大周期定方向 → 中周期看结构 → 小周期找入场与防追高），同时提供精确计算指标与近期紧凑 OHLCV 序列（明确区分 `已收盘` 与 `进行中未收盘`），见 [QuantPromptBuilder.java](bit-mq-backend/src/main/java/com/bitmq/brain/prompt/QuantPromptBuilder.java)。
 3. **多周期候选币优选、动态节流与冷却**：结合各启用周期的加权多空动能与共振加成筛选最优标的，并依据最小选中周期动态控制 LLM 调用节流间隔（`1m→15s`、`5m→20s`、`15m→30s`、`1h→45s`、`4h/1d→60s`）；自动跳过处于冷却期的币种（止损冷却 15 分钟、止盈冷却 10 分钟、观望/拦截冷却 60 秒），见 [CandidateCoinScanner.java](bit-mq-backend/src/main/java/com/bitmq/strategy/scanner/CandidateCoinScanner.java)。
-4. **大模型 $\ge 75\%$ 置信度红线**：
-   * **单模型模式**：置信度必须 $\ge 75\%$，且方向为 `BUY_LONG` 或 `SELL_SHORT`，否则自动降级为 `HOLD`。
-   * **双模型模式**：两模型方向必须 100% 一致（共识），且各自及平均置信度均需 $\ge 75\%$，见 [QuantBrainService.java](bit-mq-backend/src/main/java/com/bitmq/brain/service/QuantBrainService.java#L110-L304)。
+4. **大模型 $\ge 80\%$ 置信度红线**：
+   * **单模型模式**：置信度必须 $\ge 80\%$，且方向为 `BUY_LONG` 或 `SELL_SHORT`，否则自动降级为 `HOLD`。
+   * **双模型模式**：两模型方向必须 100% 一致（共识），且各自及平均置信度均需 $\ge 80\%$，见 [QuantBrainService.java](bit-mq-backend/src/main/java/com/bitmq/brain/service/QuantBrainService.java#L130-L365)。
 5. **黑天鹅风控守卫**：买卖点差率 $> 0.3\%$、杠杆违规（超出 `1x~10x`）或价格异常时熔断拦截，见 [BlackSwanRiskGuard.java](bit-mq-backend/src/main/java/com/bitmq/strategy/risk/BlackSwanRiskGuard.java#L17-L38)。
 6. **动态槽位资金分配与 15% 安全垫（小资金自适应）**：
    * 彻底告别原 100U 硬编码门槛；

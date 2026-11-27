@@ -174,7 +174,7 @@ export function LlmBrainTerminal({
     const isBuy = activeDecision.decision === 'BUY_LONG';
     const isSell = activeDecision.decision === 'SELL_SHORT';
     const isHold = activeDecision.decision === 'HOLD';
-    const CONFIDENCE_THRESHOLD = 75;
+    const CONFIDENCE_THRESHOLD = 80;
     const confidenceMet = activeDecision.confidence >= CONFIDENCE_THRESHOLD;
     const isActionable = (isBuy || isSell) && confidenceMet && activeDecision.passed !== 0;
 

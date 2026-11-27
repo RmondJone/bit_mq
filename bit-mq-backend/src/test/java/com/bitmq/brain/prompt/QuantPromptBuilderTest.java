@@ -28,6 +28,8 @@ public class QuantPromptBuilderTest {
         Assertions.assertTrue(systemPrompt.contains("0.8%"));
         Assertions.assertTrue(systemPrompt.contains("无需等待巨量放量"));
         Assertions.assertTrue(systemPrompt.contains("长期僵化观望"));
+        Assertions.assertTrue(systemPrompt.contains("置信度 >= 80"));
+        Assertions.assertTrue(systemPrompt.contains("置信度 < 80"));
 
         TimeframeSnapshot h4 = TimeframeSnapshot.builder()
                 .timeframe("4h")

@@ -387,8 +387,8 @@ public class QuantStrategyEngine {
         }
 
         if ("BUY_LONG".equalsIgnoreCase(decision.getDecision()) || "SELL_SHORT".equalsIgnoreCase(decision.getDecision())) {
-            // 策略使用的LLM无论1个还是2个交叉验证，置信度在 75% 以上才去进行仓位操作
-            if (decision.getConfidence() >= QuantBrainService.CONFIDENCE_THRESHOLD) {
+            // 策略使用的LLM无论1个还是2个交叉验证，置信度达到 80% 以上才去进行仓位操作
+            if (QuantBrainService.isConfidenceQualified(decision.getConfidence())) {
                 log.info("【大模型量化决策触发开仓】币种: {}, 动作: {}, 置信度: {}%, 理由: {}",
                         selectedSymbol, decision.getDecision(), decision.getConfidence(), decision.getReasoning());
 

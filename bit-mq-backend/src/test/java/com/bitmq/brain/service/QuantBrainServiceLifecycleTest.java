@@ -198,4 +198,84 @@ class QuantBrainServiceLifecycleTest {
         assertEquals(4, result.getSuggestedLeverage(), "ATR% >= 1.8% 时杠杆应被安全限制在 <= 4x");
         assertTrue(elapsed < 450, "双模型应并发执行，耗时应小于串行之和(500ms)，实际: " + elapsed + "ms");
     }
+
+    @Test
+    @DisplayName("单模型置信度低于 80%（如 79%）应被门禁拦截为 HOLD，达到 80% 应正常放行")
+    void shouldEnforce80ConfidenceThresholdInSingleMode() {
+        StrategyConfig running = new StrategyConfig();
+        running.setId(1L);
+        running.setStatus("RUNNING");
+        running.setLlmProvider("DEEPSEEK");
+        when(strategyConfigMapper.selectById(1L)).thenReturn(running);
+
+        MarketSnapshot snapshot = MarketSnapshot.builder()
+                .symbol("BTCUSDT")
+                .currentPrice(new BigDecimal("60500"))
+                .build();
+        when(marketDataService.getSnapshot("BTCUSDT")).thenReturn(snapshot);
+        when(promptBuilder.buildSystemPrompt()).thenReturn("sys");
+        when(promptBuilder.buildUserPrompt(any(), anyString())).thenReturn("usr");
+        when(riskGuard.isSafeToOpen(any(), Mockito.anyInt())).thenReturn(true);
+
+        when(deepSeekLlmClient.generateDecision(anyString(), anyString(), any(), anyString()))
+                .thenReturn(LlmDecisionDto.builder()
+                        .decision("BUY_LONG")
+                        .confidence(79)
+                        .suggestedLeverage(3)
+                        .reasoning("79分测试")
+                        .build())
+                .thenReturn(LlmDecisionDto.builder()
+                        .decision("BUY_LONG")
+                        .confidence(80)
+                        .suggestedLeverage(3)
+                        .reasoning("80分测试")
+                        .build());
+
+        LlmDecisionDto intercepted = quantBrainService.evaluateSymbol("BTCUSDT");
+        assertEquals("HOLD", intercepted.getDecision());
+        assertEquals(79, intercepted.getConfidence());
+
+        LlmDecisionDto passed = quantBrainService.evaluateSymbol("BTCUSDT");
+        assertEquals("BUY_LONG", passed.getDecision());
+        assertEquals(80, passed.getConfidence());
+    }
+
+    @Test
+    @DisplayName("双模型交叉验证任一模型低于 80%（即使均值>=80%）也应被门禁拦截为 HOLD")
+    void shouldInterceptDualLlmWhenOneModelBelow80() {
+        StrategyConfig running = new StrategyConfig();
+        running.setId(1L);
+        running.setStatus("RUNNING");
+        running.setLlmProvider("DEEPSEEK,OPENAI");
+        when(strategyConfigMapper.selectById(1L)).thenReturn(running);
+
+        MarketSnapshot snapshot = MarketSnapshot.builder()
+                .symbol("BTCUSDT")
+                .currentPrice(new BigDecimal("60500"))
+                .build();
+        when(marketDataService.getSnapshot("BTCUSDT")).thenReturn(snapshot);
+        when(promptBuilder.buildSystemPrompt()).thenReturn("sys");
+        when(promptBuilder.buildUserPrompt(any(), anyString())).thenReturn("usr");
+        when(riskGuard.isSafeToOpen(any(), Mockito.anyInt())).thenReturn(true);
+
+        when(deepSeekLlmClient.generateDecision(anyString(), anyString(), any(), anyString()))
+                .thenReturn(LlmDecisionDto.builder()
+                        .decision("BUY_LONG")
+                        .confidence(85)
+                        .suggestedLeverage(3)
+                        .reasoning("ds")
+                        .build());
+        when(openAiLlmClient.generateDecision(anyString(), anyString(), any(), anyString()))
+                .thenReturn(LlmDecisionDto.builder()
+                        .decision("BUY_LONG")
+                        .confidence(79)
+                        .suggestedLeverage(3)
+                        .reasoning("oai")
+                        .build());
+
+        LlmDecisionDto result = quantBrainService.evaluateSymbol("BTCUSDT");
+        assertEquals("HOLD", result.getDecision());
+        assertEquals(82, result.getConfidence());
+        assertEquals("模型观点分歧或置信度不足", result.getCrossValidationDetail());
+    }
 }
