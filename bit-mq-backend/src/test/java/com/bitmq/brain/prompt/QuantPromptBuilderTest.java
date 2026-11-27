@@ -181,4 +181,123 @@ public class QuantPromptBuilderTest {
         Assertions.assertTrue(userPrompt.contains("4h EMA20"));
         Assertions.assertTrue(userPrompt.contains("1h EMA20"));
     }
+
+    @Test
+    public void testBreakoutUnclosedSpikeDoesNotBecomeStrongResistance() {
+        QuantPromptBuilder builder = new QuantPromptBuilder();
+        String systemPrompt = builder.buildMultiTimeframeSystemPrompt(List.of(KlineTimeframe.M15, KlineTimeframe.H1, KlineTimeframe.H4));
+        Assertions.assertTrue(systemPrompt.contains("豁免 0.8% 阻力空间限制"));
+
+        // 构造真实突破场景：前几根已收盘最高 61040，当前进行中未收盘K线放量拉升打出 61879.7 高点，现价 61609.8
+        List<KlineBar> h4Bars = List.of(
+                KlineBar.builder().openTime(1732579200000L).open(new BigDecimal("60400")).high(new BigDecimal("61040"))
+                        .low(new BigDecimal("60300")).close(new BigDecimal("60750")).volume(new BigDecimal("300000000")).closed(true).build(),
+                KlineBar.builder().openTime(1732593600000L).open(new BigDecimal("60750")).high(new BigDecimal("60990"))
+                        .low(new BigDecimal("60360")).close(new BigDecimal("60550")).volume(new BigDecimal("320000000")).closed(true).build(),
+                KlineBar.builder().openTime(1732608000000L).open(new BigDecimal("60550")).high(new BigDecimal("61879.7"))
+                        .low(new BigDecimal("60442.9")).close(new BigDecimal("61609.8")).volume(new BigDecimal("810000000")).closed(false).build()
+        );
+
+        TimeframeSnapshot h4 = TimeframeSnapshot.builder()
+                .timeframe("4h")
+                .roleDescription("中期趋势方向与支撑阻力")
+                .realKline(true)
+                .totalBars(300)
+                .ema20(new BigDecimal("60410"))
+                .ema50(new BigDecimal("61357"))
+                .ema200(new BigDecimal("69378"))
+                .priceVsEma20Pct(new BigDecimal("0.0199"))
+                .rsi14(new BigDecimal("59.3"))
+                .macdDif(new BigDecimal("29"))
+                .macdDea(new BigDecimal("-205"))
+                .macdHist(new BigDecimal("469"))
+                .atr(new BigDecimal("1141"))
+                .atrPct(new BigDecimal("0.0185"))
+                .bollingerUpper(new BigDecimal("61782.96"))
+                .bollingerMiddle(new BigDecimal("60109"))
+                .bollingerLower(new BigDecimal("58435"))
+                .volumeRatio(new BigDecimal("0.34"))
+                .recentHigh(new BigDecimal("61879.7"))
+                .recentLow(new BigDecimal("60300"))
+                .recentBars(h4Bars)
+                .build();
+
+        TimeframeSnapshot h1 = TimeframeSnapshot.builder()
+                .timeframe("1h")
+                .roleDescription("主波段结构与强弱")
+                .realKline(true)
+                .totalBars(300)
+                .ema20(new BigDecimal("60670"))
+                .ema50(new BigDecimal("60395"))
+                .ema200(new BigDecimal("61233"))
+                .priceVsEma20Pct(new BigDecimal("0.0155"))
+                .rsi14(new BigDecimal("69.9"))
+                .macdDif(new BigDecimal("196"))
+                .macdDea(new BigDecimal("173"))
+                .macdHist(new BigDecimal("45"))
+                .atr(new BigDecimal("445"))
+                .atrPct(new BigDecimal("0.0072"))
+                .bollingerUpper(new BigDecimal("61206"))
+                .bollingerMiddle(new BigDecimal("60707"))
+                .bollingerLower(new BigDecimal("60208"))
+                .volumeRatio(new BigDecimal("0.58"))
+                .recentHigh(new BigDecimal("61879.7"))
+                .recentLow(new BigDecimal("60300"))
+                .recentBars(h4Bars)
+                .build();
+
+        List<KlineBar> m15Bars = List.of(
+                KlineBar.builder().openTime(1732608000000L).open(new BigDecimal("60708.8")).high(new BigDecimal("61463.3"))
+                        .low(new BigDecimal("60708.8")).close(new BigDecimal("61236.8")).volume(new BigDecimal("293692445")).closed(true).build(),
+                KlineBar.builder().openTime(1732608900000L).open(new BigDecimal("61236.8")).high(new BigDecimal("61879.7"))
+                        .low(new BigDecimal("61150")).close(new BigDecimal("61504.2")).volume(new BigDecimal("258827374")).closed(true).build(),
+                KlineBar.builder().openTime(1732609800000L).open(new BigDecimal("61504.1")).high(new BigDecimal("61710"))
+                        .low(new BigDecimal("61483.3")).close(new BigDecimal("61609.2")).volume(new BigDecimal("44872273")).closed(false).build()
+        );
+
+        TimeframeSnapshot m15 = TimeframeSnapshot.builder()
+                .timeframe("15m")
+                .roleDescription("中短期波段结构")
+                .realKline(true)
+                .totalBars(300)
+                .ema20(new BigDecimal("60855"))
+                .ema50(new BigDecimal("60715"))
+                .ema200(new BigDecimal("60344"))
+                .priceVsEma20Pct(new BigDecimal("0.0124"))
+                .rsi14(new BigDecimal("77.9"))
+                .macdDif(new BigDecimal("171"))
+                .macdDea(new BigDecimal("63"))
+                .macdHist(new BigDecimal("215"))
+                .atr(new BigDecimal("238"))
+                .atrPct(new BigDecimal("0.0039"))
+                .bollingerUpper(new BigDecimal("61383"))
+                .bollingerMiddle(new BigDecimal("60732"))
+                .bollingerLower(new BigDecimal("60080"))
+                .volumeRatio(new BigDecimal("6.72"))
+                .recentHigh(new BigDecimal("61879.7"))
+                .recentLow(new BigDecimal("60708.8"))
+                .recentBars(m15Bars)
+                .build();
+
+        MultiTimeframeMarketContext ctx = MultiTimeframeMarketContext.builder()
+                .symbol("BTCUSDT")
+                .baseSnapshot(MarketSnapshot.builder()
+                        .symbol("BTCUSDT")
+                        .currentPrice(new BigDecimal("61609.8"))
+                        .markPrice(new BigDecimal("61606.3"))
+                        .spreadPct(new BigDecimal("0.000002"))
+                        .change24hPct(new BigDecimal("0.0119"))
+                        .volume24h(new BigDecimal("4580000000"))
+                        .fundingRate(new BigDecimal("0.000064"))
+                        .build())
+                .timeframeSnapshots(List.of(h4, h1, m15))
+                .build();
+
+        String userPrompt = builder.buildMultiTimeframeUserPrompt(ctx, "BTCUSDT");
+        // 未收盘尖刺 61879.7 与 4h布林上 61782.96 只能是 [短] 参考，绝不能标为 [强] 阻力堵死突破
+        Assertions.assertTrue(userPrompt.contains("- 上方阻力: [短]61782.96~61879.7"),
+                "上方阻力不应被未收盘新高或布林上轨标记为[强]: " + userPrompt);
+        Assertions.assertTrue(userPrompt.contains("盘中实时量比(对比前2根已收盘)="),
+                "大周期进行中显著放量时应提示盘中实时量比");
+    }
 }
