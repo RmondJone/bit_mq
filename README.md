@@ -47,11 +47,8 @@ flowchart TD
     HardGate{"代码层硬风控门禁 validateHardEntryRiskGates:<br/>1. 置信度 >= 80% (单模型及双模型均满足)<br/>2. BlackSwanRiskGuard 点差 <= 0.3% 且杠杆 1x~10x<br/>3. 非 CHOPPY / EXTREME_VOLATILE 震荡极端体制<br/>4. 非大周期明确主趋势逆势 & 非结构周期 RSI>70/<32 极值<br/>5. 开仓方向距最近 [强] 阻击位空间 >= 0.8%"}
 
     HardGate -- 不通过 --> InterceptHard["代码硬风控拦截 (强制降级 HOLD，冷却 60s)"] --> EndLoop
-    HardGate -- 通过 --> CheckSameSide{"同方向(LONG/SHORT)持仓数 < 2仓上限?"}
-    CheckSameSide -- 否 --> InterceptCorr["相关性风控拦截 (防同向扎堆，冷却 60s)"] --> EndLoop
-
     %% 资金预算与槽位均分仓控 (保持不变)
-    CheckSameSide -- 是 --> CalcSafetyBuffer["核算风控安全垫与可投预算:<br/>safetyBuffer = max(可用余额 * 15%, 5 USDT)<br/>investableBudget = 可用余额 - safetyBuffer"]
+    HardGate -- 通过 --> CalcSafetyBuffer["核算风控安全垫与可投预算:<br/>safetyBuffer = max(可用余额 * 15%, 5 USDT)<br/>investableBudget = 可用余额 - safetyBuffer"]
     CalcSafetyBuffer --> CheckBudget{"investableBudget >= 单仓最低要求 minMarginAmount (默认 10 USDT)?"}
     CheckBudget -- 否 --> InterceptBudget["可用预算不足单仓最低门槛，暂不开新仓"] --> EndLoop
 
@@ -66,9 +63,9 @@ flowchart TD
 ```
 
 ### 2. 开仓节点核心说明
-1. **并发槽位管理与相关性防扎堆**：
-   * 支持多币种并发持仓（默认最大 `2` 仓，可配置 `1~5` 仓），已持仓币种（`holdingSymbols`）严格排他不重复加仓；
-   * **全局开仓冷却 & 同向并发上限**：任意两笔开仓之间至少间隔 **`30 秒`**，且同一方向（`LONG` 或 `SHORT`）同时最多持有 **`2` 仓**，防止主流加密资产在瞬时内全仓押向同一侧，见 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java#L492-L606)。
+1. **并发槽位管理与开仓节流**：
+   * 支持多币种并发持仓（默认最大 `2` 仓，可在面板自由配置 `1~5` 仓，完全按面板设置的 `maxActivePositions` 执行不做同向数量限制），已持仓币种（`holdingSymbols`）严格排他不重复加仓；
+   * **全局开仓冷却**：任意两笔开仓之间至少间隔 **`30 秒`**，防止同一秒并发触发冲突，见 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java#L455-L545)。
 2. **多周期真实 K 线与防追单 Top-Down 研判**：
    * 按配置周期（默认 `15m, 1h, 4h`）从交易所拉取最近 **300 根真实历史 K 线** 计算 `EMA(20/50/200)`、`RSI(14)`、`MACD`、`ATR(14)`、布林带、局部量比与跨周期 `[强]/[短]` 阻击位，见 [MarketDataService.java](bit-mq-backend/src/main/java/com/bitmq/market/service/MarketDataService.java#L366-L699) 与 [QuantPromptBuilder.java](bit-mq-backend/src/main/java/com/bitmq/brain/prompt/QuantPromptBuilder.java#L36-L86)；
    * 提示词严禁 `CHOPPY` 震荡市追单，取消旧版“放量突破豁免空间限制”漏洞，明确要求开仓方向距下一 `[强]` 阻击位空间 **`>= 0.8%`**，且拒绝中周期 `RSI > 70` 追高 / `RSI < 32` 地板追空。
@@ -83,8 +80,9 @@ flowchart TD
      * 大周期明确多/空排列时直接拦截逆势反向开单；
      * 结构周期 `RSI > 70` 拦截追多、`RSI < 32` 拦截追空；
      * 通过 `findNearestStrongObstacleDistancePct` 实算距最近 `[强]` 支撑/阻力距离 `< 0.8%` 直接拦截。
-5. **纯代码 ATR 动态止损（24 小时持续运行无日熔断阻断）**：
-   * 开仓杠杆与止损由 [HardStopLossRule.java](bit-mq-backend/src/main/java/com/bitmq/strategy/rule/HardStopLossRule.java#L35-L84) 纯代码确定性计算：按结构周期（优先 `1h`）`2.0x ATR`（价格止损距限制在 `1.2%~4.5%`）与硬止损上限（`-10%`）取严，同步下发交易所止损条件单；
+5. **杠杆上限控制与纯代码 ATR 动态止损（24 小时持续运行无日熔断阻断）**：
+   * **杠杆双重约束**：面板配置的 `leverage` 作为最大杠杆上限（且系统风控封顶 `10x`），大模型给出的 `suggestedLeverage` 不可超过面板上限，同时受 [HardStopLossRule.java](bit-mq-backend/src/main/java/com/bitmq/strategy/rule/HardStopLossRule.java#L35-L84) 的 ATR 安全杠杆与波动率保护二次收紧；
+   * 开仓杠杆与止损由纯代码确定性计算：按结构周期（优先 `1h`）`2.0x ATR`（价格止损距限制在 `1.2%~4.5%`）与硬止损上限（`-10%`）取严，同步下发交易所止损条件单；
    * 策略引擎不设单日净回撤或连亏停机熔断，保持 24 小时全天候扫描捕捉市场机会（仅在黑天鹅点差/杠杆异常与单币种分级冷却期间跳过）。
 6. **动态槽位资金分配与 15% 安全垫**：
    * 自动扣除 **$15\%$ 或最低 $5\text{ USDT}$** 作为安全缓冲垫，剩余预算由可用槽位均分，单仓最低保证不低于 `minMarginAmount`（默认 `10 USDT`），见 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java#L562-L615)。

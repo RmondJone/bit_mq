@@ -82,10 +82,10 @@ public class LivePositionResponseDto {
     @Schema(description = "历史最高未实现收益率")
     private BigDecimal peakPnlPct;
 
-    @Schema(description = "当前锁定的保盈阶梯档位 (如 0.10, 0.20, 0.30)")
+    @Schema(description = "当前锁定的保盈阶梯档位 (如 0.05, 0.10, 0.15, 0.20)")
     private BigDecimal highestLadderTier;
 
-    @Schema(description = "当前档位连续跌破回落计数 (满2次回落立即止盈)")
+    @Schema(description = "连续跌破保护线回落计数 (移动保本满3次/阶梯锁盈满5次触发平仓)")
     private Integer retraceCount;
 
     @Schema(description = "持仓状态: OPEN, CLOSING, CLOSED")

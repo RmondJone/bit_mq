@@ -429,8 +429,8 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
       <div className="py-3.5 border-b border-crypto-border text-xs">
         <div className="flex items-center justify-between mb-2">
           <div className="flex items-center gap-2">
-            <span className="font-medium text-gray-300">默认逐仓杠杆自定义</span>
-            <span className="text-[11px] text-gray-500 font-mono">(1x - 20x)</span>
+            <span className="font-medium text-gray-300">最大逐仓杠杆上限</span>
+            <span className="text-[11px] text-gray-500 font-mono">(LLM 建议杠杆不超过此值，系统风控封顶 10x)</span>
           </div>
           <div className="flex items-center gap-1.5">
             {isHighRisk ? (

@@ -163,63 +163,78 @@ export function LivePositionCard({
     );
   }
 
-  // 注释：绘制阶梯保盈与回退计数器进度条
-  // 时间：2026/11/23
+  // 注释：绘制移动保本 (+4%) 与阶梯锁盈 (+6%起步/5%步长) 追踪进度条
+  // 时间：2026/11/28
   // 作者：郭翰林
   function renderLadderIndicator(pos: LivePositionResponse) {
     const tier = (pos.highestLadderTier ?? 0) * 100;
+    const peakPct = (pos.peakPnlPct ?? 0) * 100;
     const retrace = pos.retraceCount ?? 0;
+    const isLadderActive = tier >= 5;
+    const isBreakevenActive = !isLadderActive && peakPct >= 4;
+    const maxRetraceLimit = isBreakevenActive ? 3 : 5;
+    const steps = [
+      { label: '4% 保本线', reached: isLadderActive || peakPct >= 4 },
+      { label: '5% 档位', reached: tier >= 5 },
+      { label: '10% 档位', reached: tier >= 10 },
+      { label: '15% 档位', reached: tier >= 15 },
+      { label: '20%+ 档位', reached: tier >= 20 },
+    ];
 
     return (
       <div className="mt-4 p-3 rounded-lg bg-gray-900/60 border border-crypto-border">
-        <div className="flex items-center justify-between text-xs mb-2">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-gray-300">阶梯保盈追踪 (10%/20%/30%...)</span>
-            {tier > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-semibold text-gray-300">移动保本与阶梯止盈追踪 (4%保本 / 5%阶梯)</span>
+            {isLadderActive ? (
               <span className="px-2 py-0.5 rounded bg-crypto-green/20 text-crypto-green font-bold text-[11px] border border-crypto-green/30">
-                已锁死 {tier.toFixed(0)}% 保盈基准档位
+                已锁定 {tier.toFixed(0)}% 阶梯 (峰值 {peakPct.toFixed(1)}%)
+              </span>
+            ) : isBreakevenActive ? (
+              <span className="px-2 py-0.5 rounded bg-blue-900/40 text-blue-300 font-bold text-[11px] border border-blue-600/50">
+                已激活 +0.5% 移动保本 (峰值 {peakPct.toFixed(1)}%)
               </span>
             ) : (
-              <span className="text-gray-400">尚未触及 10% 初始档位</span>
+              <span className="text-gray-400">尚未触及 +4% 保本线 / +6% 初始阶梯</span>
             )}
           </div>
           <div className="flex items-center gap-1 font-mono text-xs">
             <span className="text-gray-400">连续跌破计数:</span>
             <span
               className={`font-bold px-1.5 py-0.5 rounded ${
-                retrace === 1
+                retrace > 0 && (isLadderActive || isBreakevenActive)
                   ? 'bg-amber-900/40 text-amber-300 border border-amber-600'
                   : 'bg-gray-800 text-gray-300'
               }`}
             >
-              {retrace} / 2 次
+              {retrace} / {maxRetraceLimit} 次
             </span>
           </div>
         </div>
 
-        <div className="grid grid-cols-4 gap-2 text-center text-[11px]">
-          {['10% 档位', '20% 档位', '30% 档位', '40%+ 档位'].map((label, idx) => {
-            const threshold = (idx + 1) * 10;
-            const reached = tier >= threshold;
-            return (
-              <div
-                key={label}
-                className={`py-1.5 px-2 rounded border font-medium transition-all ${
-                  reached
-                    ? 'bg-crypto-green/10 border-crypto-green text-crypto-green'
-                    : 'bg-gray-800/40 border-gray-700 text-gray-400'
-                }`}
-              >
-                {reached ? '✓ ' : ''}{label}
-              </div>
-            );
-          })}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-[11px]">
+          {steps.map((step) => (
+            <div
+              key={step.label}
+              className={`py-1.5 px-2 rounded border font-medium transition-all ${
+                step.reached
+                  ? 'bg-crypto-green/10 border-crypto-green text-crypto-green'
+                  : 'bg-gray-800/40 border-gray-700 text-gray-400'
+              }`}
+            >
+              {step.reached ? '✓ ' : ''}{step.label}
+            </div>
+          ))}
         </div>
 
-        {retrace === 1 && (
+        {retrace > 0 && (isLadderActive || isBreakevenActive) && (
           <div className="flex items-center gap-1.5 text-xs text-amber-400 mt-2 bg-amber-900/20 px-2.5 py-1 rounded">
             <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-            <span>收益率已从高位跌破当前保盈档第 1 次，若再次跌破将立即以市价全部止盈！</span>
+            <span>
+              {isBreakevenActive
+                ? `净收益率已回落跌破 +0.5% 保本线 (${retrace}/3 次)，连续 3 次确认将立即市价保本平仓！`
+                : `净收益率已回落跌破动态锁盈线 (${retrace}/5 次)，连续 5 次确认将立即市价止盈平仓！`}
+            </span>
           </div>
         )}
       </div>

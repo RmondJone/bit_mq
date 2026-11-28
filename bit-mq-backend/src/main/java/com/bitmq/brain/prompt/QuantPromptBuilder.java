@@ -31,14 +31,19 @@ public class QuantPromptBuilder {
     private static final ZoneId CHINA_ZONE = ZoneId.of("Asia/Shanghai");
 
     public String buildSystemPrompt() {
-        return buildMultiTimeframeSystemPrompt(KlineTimeframe.defaultList());
+        return buildMultiTimeframeSystemPrompt(KlineTimeframe.defaultList(), 10);
     }
 
     public String buildMultiTimeframeSystemPrompt(List<KlineTimeframe> timeframes) {
+        return buildMultiTimeframeSystemPrompt(timeframes, 10);
+    }
+
+    public String buildMultiTimeframeSystemPrompt(List<KlineTimeframe> timeframes, int maxLeverage) {
         String tfDesc = (timeframes != null && !timeframes.isEmpty())
                 ? timeframes.stream().map(KlineTimeframe::getCode).collect(Collectors.joining(" / "))
                 : KlineTimeframe.DEFAULT_TIMEFRAMES_STR;
         int threshold = QuantBrainService.CONFIDENCE_THRESHOLD;
+        int cappedMaxLev = maxLeverage > 0 ? Math.max(1, Math.min(10, maxLeverage)) : 5;
 
         return String.format("""
             你是一个在顶级加密货币对冲基金工作的高级多周期量化策略决策专家 (Quant Brain)。
@@ -69,12 +74,12 @@ public class QuantPromptBuilder {
               "decision": "BUY_LONG" | "SELL_SHORT" | "HOLD" | "CLOSE",
               "targetSymbol": "币种代码例如 BTCUSDT",
               "confidence": 0到100的整数(开仓确定性评分：仅在全部高胜率条件与>=0.8%%空间均满足时>=%d；决定HOLD时必须严格<%d，严禁输出HOLD却给>=%d分),
-              "suggestedLeverage": 2到10的整数杠杆,
+              "suggestedLeverage": 1到%d的整数杠杆(不得超过面板配置上限 %dx),
               "marketRegime": "TRENDING_UP" | "TRENDING_DOWN" | "CHOPPY" | "EXTREME_VOLATILE",
               "reasoning": "简明扼要(建议180字内)。必须严格包含：【具体币种】+【时间线与市场现价】+【自上而下的多周期联合推导（逐个点明大/中/小周期的K线形态/影线、均线/RSI/MACD/量能及是否共振）】",
               "riskWarning": "简明扼要(建议140字内)。必须严格忠实引用「跨周期关键价位」给出的真实数字按由近到远列出上方阻力与下方支撑（严禁篡改区间上下限，不得跳过近端 [强] 共振带）、说明ATR波动风险；若为HOLD，须写明具体价格级别的多空右侧触发条件，且触发价距下一 [强] 阻击位须留足 >= 0.8%% 空间"
             }
-            """, tfDesc, threshold, threshold, threshold, threshold, threshold);
+            """, tfDesc, threshold, threshold, threshold, threshold, threshold, cappedMaxLev, cappedMaxLev);
     }
 
     public String buildMultiTimeframeUserPrompt(MultiTimeframeMarketContext context, String activeSymbol) {

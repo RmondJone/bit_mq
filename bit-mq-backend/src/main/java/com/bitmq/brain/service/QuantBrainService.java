@@ -153,8 +153,9 @@ public class QuantBrainService {
             snapshot.setTimeframeSnapshots(mtfContext.getTimeframeSnapshots());
         }
 
+        int panelMaxLeverage = resolvePanelMaxLeverage(config);
         String systemPrompt = (mtfContext != null && mtfContext.getTimeframeSnapshots() != null && !mtfContext.getTimeframeSnapshots().isEmpty())
-                ? promptBuilder.buildMultiTimeframeSystemPrompt(timeframes)
+                ? promptBuilder.buildMultiTimeframeSystemPrompt(timeframes, panelMaxLeverage)
                 : promptBuilder.buildSystemPrompt();
         String userPrompt = (mtfContext != null && mtfContext.getTimeframeSnapshots() != null && !mtfContext.getTimeframeSnapshots().isEmpty())
                 ? promptBuilder.buildMultiTimeframeUserPrompt(mtfContext, symbol)
@@ -170,10 +171,10 @@ public class QuantBrainService {
         LlmDecisionDto finalDecision;
         if (providers.size() >= 2) {
             finalDecision = executeDualLlmCrossValidation(
-                    providers.get(0), providers.get(1), symbol, snapshot, mtfContext, systemPrompt, userPrompt, startTime);
+                    providers.get(0), providers.get(1), symbol, snapshot, mtfContext, config, systemPrompt, userPrompt, startTime);
         } else {
             finalDecision = executeSingleLlmEvaluation(
-                    providers.get(0), symbol, snapshot, mtfContext, systemPrompt, userPrompt, startTime);
+                    providers.get(0), symbol, snapshot, mtfContext, config, systemPrompt, userPrompt, startTime);
         }
 
         // 若外部大模型 API 耗时期间用户已停止策略，拒绝更新缓存与落库，避免停机后仍出现新推演结果
@@ -214,13 +215,14 @@ public class QuantBrainService {
      */
     private LlmDecisionDto executeSingleLlmEvaluation(String provider, String symbol, MarketSnapshot snapshot,
                                                       MultiTimeframeMarketContext mtfContext,
+                                                      StrategyConfig config,
                                                       String systemPrompt, String userPrompt, long startTime) {
         LlmClient client = getClient(provider);
 
         LlmDecisionDto decision = client.generateDecision(systemPrompt, userPrompt, snapshot, symbol);
         long latency = System.currentTimeMillis() - startTime;
 
-        int guardedLeverage = applyAtrLeverageGuard(decision.getSuggestedLeverage(), mtfContext);
+        int guardedLeverage = applyAtrLeverageGuard(decision.getSuggestedLeverage(), mtfContext, config);
         decision.setSuggestedLeverage(guardedLeverage);
 
         boolean passed = true;
@@ -274,6 +276,7 @@ public class QuantBrainService {
      */
     private LlmDecisionDto executeDualLlmCrossValidation(String providerA, String providerB, String symbol,
                                                          MarketSnapshot snapshot, MultiTimeframeMarketContext mtfContext,
+                                                         StrategyConfig config,
                                                          String systemPrompt, String userPrompt, long startTime) {
         LlmClient clientA = getClient(providerA);
         LlmClient clientB = getClient(providerB);
@@ -291,7 +294,7 @@ public class QuantBrainService {
         int avgConfidence = (decisionA.getConfidence() + decisionB.getConfidence()) / 2;
         int minConfidence = Math.min(decisionA.getConfidence(), decisionB.getConfidence());
         int rawLeverage = Math.min(decisionA.getSuggestedLeverage(), decisionB.getSuggestedLeverage());
-        int suggestedLeverage = applyAtrLeverageGuard(rawLeverage, mtfContext);
+        int suggestedLeverage = applyAtrLeverageGuard(rawLeverage, mtfContext, config);
 
         boolean passed = true;
         String interceptReason = null;
@@ -586,8 +589,16 @@ public class QuantBrainService {
         return regimeA != null ? regimeA : regimeB;
     }
 
-    private int applyAtrLeverageGuard(int rawLeverage, MultiTimeframeMarketContext mtfContext) {
-        int lev = rawLeverage > 0 ? Math.max(2, Math.min(10, rawLeverage)) : 5;
+    private int resolvePanelMaxLeverage(StrategyConfig config) {
+        if (config != null && config.getLeverage() != null && config.getLeverage() > 0) {
+            return Math.max(1, Math.min(10, config.getLeverage()));
+        }
+        return 5;
+    }
+
+    private int applyAtrLeverageGuard(int rawLeverage, MultiTimeframeMarketContext mtfContext, StrategyConfig config) {
+        int panelMaxLev = resolvePanelMaxLeverage(config);
+        int lev = rawLeverage > 0 ? Math.max(1, Math.min(panelMaxLev, rawLeverage)) : panelMaxLev;
         if (mtfContext == null || mtfContext.getTimeframeSnapshots() == null) {
             return lev;
         }
@@ -602,9 +613,9 @@ public class QuantBrainService {
         } else if (maxAtrPct >= 0.018) {
             lev = Math.min(lev, 4);
         }
-        StrategyConfig config = strategyConfigMapper.selectById(1L);
         BigDecimal hardSlCap = hardStopLossRule.resolveHardStopLossPct(config);
-        return hardStopLossRule.resolveMaxSafeLeverageForAtr(mtfContext, hardSlCap, lev);
+        int safeLev = hardStopLossRule.resolveMaxSafeLeverageForAtr(mtfContext, hardSlCap, lev);
+        return Math.min(panelMaxLev, safeLev);
     }
 
     private String truncateToMax(String val, int maxLen) {

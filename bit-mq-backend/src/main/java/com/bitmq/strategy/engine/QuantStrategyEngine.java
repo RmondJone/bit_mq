@@ -74,8 +74,7 @@ public class QuantStrategyEngine {
     private final MarketWebSocketClient marketWebSocketClient;
     private final LivePositionSyncService livePositionSyncService;
 
-    private static final long GLOBAL_OPEN_MIN_INTERVAL_MS = 30_000L; // 两次开仓最小间隔 30 秒，防止瞬时同向扎堆
-    private static final int MAX_SAME_SIDE_POSITIONS = 2; // 同一多/空方向最多同时持有 2 仓，控制相关性风险
+    private static final long GLOBAL_OPEN_MIN_INTERVAL_MS = 30_000L; // 两次开仓最小间隔 30 秒，防止瞬时并发冲突
     private static final long STOP_LOSS_COOLDOWN_MS = 60 * 60 * 1000L; // 止损后冷却 60 分钟
     private static final long TAKE_PROFIT_COOLDOWN_MS = 15 * 60 * 1000L; // 止盈/保本后冷却 15 分钟
     private static final long HOLD_OR_INTERCEPT_COOLDOWN_MS = 60 * 1000L; // 观望/门禁拦截冷却 60 秒，维持快速轮巡
@@ -255,7 +254,7 @@ public class QuantStrategyEngine {
             Set<String> holdingSymbols = (activePositions != null)
                     ? activePositions.stream().map(TradingPosition::getSymbol).collect(Collectors.toSet())
                     : Collections.emptySet();
-            scanAndExecuteNewTrade(gateway, config, holdingSymbols, activePositions);
+            scanAndExecuteNewTrade(gateway, config, holdingSymbols);
         }
     }
 
@@ -410,8 +409,7 @@ public class QuantStrategyEngine {
         return false;
     }
 
-    private void scanAndExecuteNewTrade(ExchangeGateway gateway, StrategyConfig config,
-                                        Set<String> holdingSymbols, List<TradingPosition> activePositions) {
+    private void scanAndExecuteNewTrade(ExchangeGateway gateway, StrategyConfig config, Set<String> holdingSymbols) {
         if (config.getTargetSymbols() == null || config.getTargetSymbols().trim().isEmpty()) {
             return;
         }
@@ -496,18 +494,6 @@ public class QuantStrategyEngine {
         }
 
         if ("BUY_LONG".equalsIgnoreCase(decision.getDecision()) || "SELL_SHORT".equalsIgnoreCase(decision.getDecision())) {
-            // 同方向相关性仓位上限检查：防止短时间内把高度相关主流币全部压在同一侧
-            String targetPosSide = "BUY_LONG".equalsIgnoreCase(decision.getDecision()) ? "LONG" : "SHORT";
-            long sameSideCount = activePositions != null
-                    ? activePositions.stream().filter(p -> targetPosSide.equalsIgnoreCase(p.getSide())).count()
-                    : 0L;
-            if (sameSideCount >= MAX_SAME_SIDE_POSITIONS) {
-                log.info("【相关性风控拦截】币种: {}, 方向: {} 已有 {} 个同向持仓(上限 {}), 暂不开新仓",
-                        selectedSymbol, targetPosSide, sameSideCount, MAX_SAME_SIDE_POSITIONS);
-                coinScanner.putCooldown(selectedSymbol, HOLD_OR_INTERCEPT_COOLDOWN_MS,
-                        "同方向(" + targetPosSide + ")持仓已达上限" + MAX_SAME_SIDE_POSITIONS + "仓");
-                return;
-            }
             // 策略使用的LLM无论1个还是2个交叉验证，置信度达到 80% 以上才去进行仓位操作
             if (QuantBrainService.isConfidenceQualified(decision.getConfidence())) {
                 log.info("【大模型量化决策触发开仓】币种: {}, 动作: {}, 置信度: {}%, 理由: {}",
@@ -591,12 +577,20 @@ public class QuantStrategyEngine {
             return;
         }
 
-        int rawLeverage = decision.getSuggestedLeverage() > 0 ? decision.getSuggestedLeverage() : config.getLeverage();
+        int panelMaxLeverage = (config.getLeverage() != null && config.getLeverage() > 0)
+                ? Math.max(1, Math.min(10, config.getLeverage()))
+                : 5;
+        int rawLeverage = decision.getSuggestedLeverage() > 0
+                ? Math.min(decision.getSuggestedLeverage(), panelMaxLeverage)
+                : panelMaxLeverage;
         List<KlineTimeframe> configuredTimeframes = KlineTimeframe.parseListOrDefault(config.getKlineTimeframes());
         MultiTimeframeMarketContext mtfContext = marketDataService.getMultiTimeframeContext(symbol, configuredTimeframes);
         BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
-        int leverage = hardStopLossRule.resolveMaxSafeLeverageForAtr(
-                mtfContext, hardStopLossPct, Math.max(1, Math.min(10, rawLeverage)));
+        int leverage = Math.min(
+                panelMaxLeverage,
+                hardStopLossRule.resolveMaxSafeLeverageForAtr(
+                        mtfContext, hardStopLossPct, Math.max(1, Math.min(panelMaxLeverage, rawLeverage)))
+        );
         BigDecimal totalQuote = marginToUse.multiply(BigDecimal.valueOf(leverage));
         BigDecimal quantity = totalQuote.divide(price, 4, RoundingMode.HALF_UP);
 
