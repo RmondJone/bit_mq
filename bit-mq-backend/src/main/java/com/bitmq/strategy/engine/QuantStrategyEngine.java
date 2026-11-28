@@ -20,6 +20,8 @@ import com.bitmq.mapper.TradeOrderMapper;
 import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.model.KlineTimeframe;
 import com.bitmq.market.model.MarketSnapshot;
+import com.bitmq.market.model.MultiTimeframeMarketContext;
+import com.bitmq.market.model.TimeframeSnapshot;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.calculator.PositionPnLCalculator;
 import com.bitmq.strategy.risk.BlackSwanRiskGuard;
@@ -38,6 +40,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -46,6 +49,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
@@ -69,8 +73,19 @@ public class QuantStrategyEngine {
     private final MarketWebSocketClient marketWebSocketClient;
     private final LivePositionSyncService livePositionSyncService;
 
+    private static final long GLOBAL_OPEN_MIN_INTERVAL_MS = 120_000L; // 两次开仓最小间隔 2 分钟，防止同向扎堆
+    private static final int MAX_SAME_SIDE_POSITIONS = 2; // 同一多/空方向最多同时持有 2 仓，控制相关性风险
+    private static final long STOP_LOSS_COOLDOWN_MS = 60 * 60 * 1000L; // 止损后冷却 60 分钟
+    private static final long TAKE_PROFIT_COOLDOWN_MS = 15 * 60 * 1000L; // 止盈/保本后冷却 15 分钟
+    private static final long HOLD_OR_INTERCEPT_COOLDOWN_MS = 3 * 60 * 1000L; // 观望/门禁拦截冷却 3 分钟
+    private static final long DYNAMIC_EXIT_COOLDOWN_MS = 30 * 60 * 1000L; // AI 趋势反转主动平仓冷却 30 分钟
+    private static final long EXIT_REVIEW_INTERVAL_MS = 15 * 60 * 1000L; // 持仓期动态退出检查间隔 15 分钟
+
     private final AtomicReference<StrategyState> currentState = new AtomicReference<>(StrategyState.IDLE);
     private volatile long lastTradeScanTime = 0L;
+    private volatile long lastSuccessfulOpenTimeMs = 0L;
+    private volatile LocalDate circuitBreakerTrippedDate = null;
+    private final ConcurrentHashMap<Long, Long> lastPositionExitReviewMs = new ConcurrentHashMap<>();
 
     @Getter
     @AllArgsConstructor
@@ -100,8 +115,9 @@ public class QuantStrategyEngine {
 
         BigDecimal todayPnl = BigDecimal.ZERO;
         for (TradeOrder order : todayOrders) {
-            if (order.getRealizedPnl() != null) {
-                todayPnl = todayPnl.add(order.getRealizedPnl());
+            BigDecimal effectivePnl = order.getNetRealizedPnl() != null ? order.getNetRealizedPnl() : order.getRealizedPnl();
+            if (effectivePnl != null) {
+                todayPnl = todayPnl.add(effectivePnl);
             }
         }
 
@@ -123,9 +139,11 @@ public class QuantStrategyEngine {
         getOrCreateConfig();
         strategyConfigMapper.update(null, new LambdaUpdateWrapper<StrategyConfig>()
                 .eq(StrategyConfig::getId, 1L)
-                .set(StrategyConfig::getStatus, "RUNNING"));
+                .set(StrategyConfig::getStatus, "RUNNING")
+                .set(StrategyConfig::getCircuitBreakerActive, 0));
         StrategyConfig config = getOrCreateConfig();
         lastTradeScanTime = 0L;
+        circuitBreakerTrippedDate = null;
         currentState.set(StrategyState.SCANNING);
         if (config.getTargetSymbols() != null && !config.getTargetSymbols().trim().isEmpty()) {
             marketWebSocketClient.registerSymbols(Arrays.asList(config.getTargetSymbols().split(",")));
@@ -209,8 +227,15 @@ public class QuantStrategyEngine {
             currentState.set(StrategyState.SCANNING);
         } else {
             boolean anyLocked = activePositions.stream()
-                    .anyMatch(p -> p.getHighestLadderTier() != null && p.getHighestLadderTier().compareTo(BigDecimal.ZERO) > 0);
+                    .anyMatch(p -> (p.getHighestLadderTier() != null && p.getHighestLadderTier().compareTo(BigDecimal.ZERO) > 0)
+                            || (p.getPeakPnlPct() != null && p.getPeakPnlPct().compareTo(new BigDecimal("0.04")) >= 0));
             currentState.set(anyLocked ? StrategyState.PROFIT_LADDER_LOCKED : StrategyState.MONITORING_NORMAL);
+        }
+
+        // 3.5 单日净回撤与连续亏损熔断检查（次日零点自动解除，或由用户手动重启解除）
+        if (checkAndHandleCircuitBreaker(latestStateCheck, gateway)) {
+            currentState.set(StrategyState.CIRCUIT_BREAKER_DEFENSE);
+            return;
         }
 
         // 4. 并发多持仓与新机会扫描：检查持仓数量是否未达上限 (默认 2)
@@ -222,8 +247,48 @@ public class QuantStrategyEngine {
             Set<String> holdingSymbols = (activePositions != null)
                     ? activePositions.stream().map(TradingPosition::getSymbol).collect(Collectors.toSet())
                     : Collections.emptySet();
-            scanAndExecuteNewTrade(gateway, config, holdingSymbols);
+            scanAndExecuteNewTrade(gateway, config, holdingSymbols, activePositions);
         }
+    }
+
+    private boolean checkAndHandleCircuitBreaker(StrategyConfig config, ExchangeGateway gateway) {
+        LocalDate today = LocalDate.now();
+        if (Integer.valueOf(1).equals(config.getCircuitBreakerActive())) {
+            if (circuitBreakerTrippedDate != null && circuitBreakerTrippedDate.isBefore(today)) {
+                strategyConfigMapper.update(null, new LambdaUpdateWrapper<StrategyConfig>()
+                        .eq(StrategyConfig::getId, 1L)
+                        .set(StrategyConfig::getCircuitBreakerActive, 0));
+                config.setCircuitBreakerActive(0);
+                circuitBreakerTrippedDate = null;
+                log.info("【风控熔断解除】进入新交易日 {}，单日熔断状态已自动重置", today);
+                return false;
+            }
+            return true;
+        }
+
+        BigDecimal totalBalance = gateway.getAccountBalanceUsdt();
+        TodayPnlStats todayStats = calculateTodayPnl(totalBalance);
+        boolean drawdownBreached = riskGuard.isDailyDrawdownBreached(todayStats.getTodayPnl(), totalBalance);
+
+        LocalDateTime startOfDay = LocalDateTime.of(today, LocalTime.MIN);
+        List<TradeOrder> todayCloseDesc = tradeOrderMapper.selectList(
+                new LambdaQueryWrapper<TradeOrder>()
+                        .eq(TradeOrder::getAction, "CLOSE")
+                        .ge(TradeOrder::getCreateTime, startOfDay)
+                        .orderByDesc(TradeOrder::getCreateTime)
+                        .last("LIMIT 10")
+        );
+        boolean consecutiveLossBreached = riskGuard.isConsecutiveLossesBreached(todayCloseDesc);
+
+        if (drawdownBreached || consecutiveLossBreached) {
+            strategyConfigMapper.update(null, new LambdaUpdateWrapper<StrategyConfig>()
+                    .eq(StrategyConfig::getId, 1L)
+                    .set(StrategyConfig::getCircuitBreakerActive, 1));
+            config.setCircuitBreakerActive(1);
+            circuitBreakerTrippedDate = today;
+            return true;
+        }
+        return false;
     }
 
     private void monitorActivePosition(TradingPosition position, ExchangeGateway gateway, StrategyConfig config) {
@@ -272,31 +337,39 @@ public class QuantStrategyEngine {
             position.setPeakPnlPct(currentNetRoi);
         }
 
-        // 2. 检查硬止损：若开仓已同步止损至交易所，常规-10%由交易所直接触发，代码仅做极端兜底；若未同步，则回退代码-10%硬止损
+        // 2. 检查硬止损与 ATR 动态价格止损（统一由 shouldFallbackStopLoss 处理已同步与未同步两种情况）
         BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
-        boolean triggerCodeStopLoss = Integer.valueOf(1).equals(position.getExchangeSlSynced())
-                ? hardStopLossRule.shouldFallbackStopLoss(position, currentNetRoi, hardStopLossPct)
-                : hardStopLossRule.shouldStopLoss(position, currentNetRoi);
+        boolean triggerCodeStopLoss = hardStopLossRule.shouldFallbackStopLoss(position, currentNetRoi, hardStopLossPct);
         if (triggerCodeStopLoss) {
-            closePosition(position, "STOP_LOSS_10PCT");
-            coinScanner.putCooldown(symbol, 15 * 60 * 1000L); // 冷却15分钟
+            closePosition(position, "STOP_LOSS_ATR_OR_10PCT");
+            coinScanner.putCooldown(symbol, STOP_LOSS_COOLDOWN_MS, "触发止损平仓(冷却60分钟)");
             currentState.set(StrategyState.SCANNING);
             return;
         }
 
-        // 3. 检查阶梯移动止盈 (基于净收益率 10%/20%/30%... 连续2次回落即刻止盈)
+        // 3. 检查移动保本 (+4%峰值->+0.5%保本) 与阶梯移动止盈 (+6%起步按5%阶梯锁盈)
         LadderRetraceProfitRule.EvaluationResult ladderResult = ladderRule.evaluate(position, currentNetRoi);
         position.setHighestLadderTier(ladderResult.newTier);
         position.setRetraceCount(ladderResult.newRetraceCount);
 
         if (ladderResult.shouldClose) {
             closePosition(position, ladderResult.triggerReason);
-            coinScanner.putCooldown(symbol, 10 * 60 * 1000L); // 止盈后冷却10分钟
+            coinScanner.putCooldown(symbol, TAKE_PROFIT_COOLDOWN_MS, "触发移动止盈/保本平仓(冷却15分钟)");
             currentState.set(StrategyState.SCANNING);
             return;
         }
 
-        if (position.getHighestLadderTier().compareTo(BigDecimal.ZERO) > 0) {
+        // 4. 持仓期动态离场巡检：结构周期反转或持仓久滞亏损时调用大模型复核是否提前离场
+        if (evaluateDynamicExitIfNeeded(position, currentPrice, currentNetRoi, config)) {
+            closePosition(position, "AI_DYNAMIC_EXIT");
+            coinScanner.putCooldown(symbol, DYNAMIC_EXIT_COOLDOWN_MS, "AI持仓复核趋势反转提前平仓(冷却30分钟)");
+            currentState.set(StrategyState.SCANNING);
+            return;
+        }
+
+        boolean profitProtected = (position.getHighestLadderTier() != null && position.getHighestLadderTier().compareTo(BigDecimal.ZERO) > 0)
+                || (position.getPeakPnlPct() != null && position.getPeakPnlPct().compareTo(new BigDecimal("0.04")) >= 0);
+        if (profitProtected) {
             currentState.set(StrategyState.PROFIT_LADDER_LOCKED);
         } else {
             currentState.set(StrategyState.MONITORING_NORMAL);
@@ -305,8 +378,77 @@ public class QuantStrategyEngine {
         tradingPositionMapper.updateById(position);
     }
 
-    private void scanAndExecuteNewTrade(ExchangeGateway gateway, StrategyConfig config, Set<String> holdingSymbols) {
+    private boolean evaluateDynamicExitIfNeeded(TradingPosition position, BigDecimal currentPrice,
+                                                BigDecimal currentNetRoi, StrategyConfig config) {
+        if (position.getId() == null || position.getOpenTime() == null) {
+            return false;
+        }
+        long heldMinutes = Duration.between(position.getOpenTime(), LocalDateTime.now()).toMinutes();
+        if (heldMinutes < 15) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        long lastReview = lastPositionExitReviewMs.getOrDefault(position.getId(), 0L);
+        if (now - lastReview < EXIT_REVIEW_INTERVAL_MS) {
+            return false;
+        }
+
+        List<KlineTimeframe> tfs = KlineTimeframe.parseListOrDefault(config.getKlineTimeframes());
+        MultiTimeframeMarketContext mtf = marketDataService.getMultiTimeframeContext(position.getSymbol(), tfs);
+        if (mtf == null || mtf.getTimeframeSnapshots() == null || mtf.getTimeframeSnapshots().isEmpty()) {
+            return false;
+        }
+
+        TimeframeSnapshot structureTf = mtf.getTimeframeSnapshots().size() >= 2
+                ? mtf.getTimeframeSnapshots().get(1)
+                : mtf.getTimeframeSnapshots().get(0);
+
+        boolean isLong = "LONG".equalsIgnoreCase(position.getSide());
+        boolean structureReversed = false;
+        if (structureTf != null && structureTf.getEma20() != null && structureTf.getMacdHist() != null) {
+            if (isLong) {
+                structureReversed = currentPrice.compareTo(structureTf.getEma20()) < 0
+                        && structureTf.getMacdHist().compareTo(BigDecimal.ZERO) < 0
+                        && currentNetRoi.compareTo(new BigDecimal("0.02")) < 0;
+            } else {
+                structureReversed = currentPrice.compareTo(structureTf.getEma20()) > 0
+                        && structureTf.getMacdHist().compareTo(BigDecimal.ZERO) > 0
+                        && currentNetRoi.compareTo(new BigDecimal("0.02")) < 0;
+            }
+        }
+        BigDecimal peakPct = position.getPeakPnlPct() != null ? position.getPeakPnlPct() : BigDecimal.ZERO;
+        boolean staleLosing = heldMinutes >= 240
+                && peakPct.compareTo(new BigDecimal("0.02")) < 0
+                && currentNetRoi.compareTo(new BigDecimal("-0.015")) < 0;
+
+        if (!structureReversed && !staleLosing) {
+            return false;
+        }
+
+        lastPositionExitReviewMs.put(position.getId(), now);
+        log.info("【持仓动态退出巡检】触发 {}({}) 复核: held={}m, netRoi={}%, structureReversed={}, staleLosing={}",
+                position.getSymbol(), position.getSide(), heldMinutes,
+                currentNetRoi.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP),
+                structureReversed, staleLosing);
+
+        LlmDecisionDto exitDecision = quantBrainService.evaluatePositionExit(position);
+        if (exitDecision != null && "CLOSE".equalsIgnoreCase(exitDecision.getDecision())
+                && exitDecision.getConfidence() >= QuantBrainService.EXIT_CONFIDENCE_THRESHOLD) {
+            log.warn("【AI 持仓复核确认离场】{}({}) 置信度 {}% >= {}%，原因: {}",
+                    position.getSymbol(), position.getSide(), exitDecision.getConfidence(),
+                    QuantBrainService.EXIT_CONFIDENCE_THRESHOLD, exitDecision.getReasoning());
+            return true;
+        }
+        return false;
+    }
+
+    private void scanAndExecuteNewTrade(ExchangeGateway gateway, StrategyConfig config,
+                                        Set<String> holdingSymbols, List<TradingPosition> activePositions) {
         if (config.getTargetSymbols() == null || config.getTargetSymbols().trim().isEmpty()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (lastSuccessfulOpenTimeMs > 0 && (now - lastSuccessfulOpenTimeMs) < GLOBAL_OPEN_MIN_INTERVAL_MS) {
             return;
         }
         List<String> rawCandidates = Arrays.asList(config.getTargetSymbols().split(","));
@@ -334,7 +476,6 @@ public class QuantStrategyEngine {
 
         // 开仓大模型研判节流控制：在扫描全部候选币行情前先校验节流窗口，避免每1秒重复拉取多周期上下文
         long throttleMs = KlineTimeframe.resolveMinThrottleMs(configuredTimeframes);
-        long now = System.currentTimeMillis();
         if (now - lastTradeScanTime < throttleMs) {
             return;
         }
@@ -387,6 +528,18 @@ public class QuantStrategyEngine {
         }
 
         if ("BUY_LONG".equalsIgnoreCase(decision.getDecision()) || "SELL_SHORT".equalsIgnoreCase(decision.getDecision())) {
+            // 同方向相关性仓位上限检查：防止短时间内把高度相关主流币全部压在同一侧
+            String targetPosSide = "BUY_LONG".equalsIgnoreCase(decision.getDecision()) ? "LONG" : "SHORT";
+            long sameSideCount = activePositions != null
+                    ? activePositions.stream().filter(p -> targetPosSide.equalsIgnoreCase(p.getSide())).count()
+                    : 0L;
+            if (sameSideCount >= MAX_SAME_SIDE_POSITIONS) {
+                log.info("【相关性风控拦截】币种: {}, 方向: {} 已有 {} 个同向持仓(上限 {}), 暂不开新仓",
+                        selectedSymbol, targetPosSide, sameSideCount, MAX_SAME_SIDE_POSITIONS);
+                coinScanner.putCooldown(selectedSymbol, HOLD_OR_INTERCEPT_COOLDOWN_MS,
+                        "同方向(" + targetPosSide + ")持仓已达上限" + MAX_SAME_SIDE_POSITIONS + "仓");
+                return;
+            }
             // 策略使用的LLM无论1个还是2个交叉验证，置信度达到 80% 以上才去进行仓位操作
             if (QuantBrainService.isConfidenceQualified(decision.getConfidence())) {
                 log.info("【大模型量化决策触发开仓】币种: {}, 动作: {}, 置信度: {}%, 理由: {}",
@@ -397,12 +550,12 @@ public class QuantStrategyEngine {
             } else {
                 log.info("【大模型量化决策拦截】币种: {}, 动作: {}, 置信度: {}% 低于 {}% 门槛，暂不开仓",
                         selectedSymbol, decision.getDecision(), decision.getConfidence(), QuantBrainService.CONFIDENCE_THRESHOLD);
-                coinScanner.putCooldown(selectedSymbol, 60 * 1000L, "置信度低于" + QuantBrainService.CONFIDENCE_THRESHOLD + "%");
+                coinScanner.putCooldown(selectedSymbol, HOLD_OR_INTERCEPT_COOLDOWN_MS, "置信度低于" + QuantBrainService.CONFIDENCE_THRESHOLD + "%");
             }
         } else {
-            // 研判结果为 HOLD 观望防守，加入 60 秒轮巡观察冷却
-            log.info("【候选币轮巡调度】币种: {} 决策为 HOLD 观望，加入 60 秒冷却，下一轮调度其他候选币", selectedSymbol);
-            coinScanner.putCooldown(selectedSymbol, 60 * 1000L, "研判为观望HOLD");
+            // 研判结果为 HOLD 观望防守或风控拦截，加入 3 分钟轮巡观察冷却
+            log.info("【候选币轮巡调度】币种: {} 决策为 HOLD 观望，加入 3 分钟冷却，下一轮调度其他候选币", selectedSymbol);
+            coinScanner.putCooldown(selectedSymbol, HOLD_OR_INTERCEPT_COOLDOWN_MS, "研判为观望HOLD");
         }
     }
 
@@ -471,7 +624,11 @@ public class QuantStrategyEngine {
         }
 
         int rawLeverage = decision.getSuggestedLeverage() > 0 ? decision.getSuggestedLeverage() : config.getLeverage();
-        int leverage = Math.max(1, Math.min(10, rawLeverage));
+        List<KlineTimeframe> configuredTimeframes = KlineTimeframe.parseListOrDefault(config.getKlineTimeframes());
+        MultiTimeframeMarketContext mtfContext = marketDataService.getMultiTimeframeContext(symbol, configuredTimeframes);
+        BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
+        int leverage = hardStopLossRule.resolveMaxSafeLeverageForAtr(
+                mtfContext, hardStopLossPct, Math.max(1, Math.min(10, rawLeverage)));
         BigDecimal totalQuote = marginToUse.multiply(BigDecimal.valueOf(leverage));
         BigDecimal quantity = totalQuote.divide(price, 4, RoundingMode.HALF_UP);
 
@@ -479,8 +636,8 @@ public class QuantStrategyEngine {
 
         String side = "BUY_LONG".equalsIgnoreCase(decision.getDecision()) ? "BUY" : "SELL";
         String posSide = "BUY".equals(side) ? "LONG" : "SHORT";
-        BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
-        BigDecimal estStopLossPrice = hardStopLossRule.calculateStopLossPrice(posSide, price, leverage, hardStopLossPct);
+        BigDecimal atrStopLossPct = hardStopLossRule.resolveAtrStopLossPct(mtfContext, leverage, hardStopLossPct);
+        BigDecimal estStopLossPrice = hardStopLossRule.calculateStopLossPrice(posSide, price, leverage, atrStopLossPct);
 
         ExchangeOrderParam param = ExchangeOrderParam.builder()
                 .symbol(symbol)
@@ -493,7 +650,7 @@ public class QuantStrategyEngine {
                 .marginMode(config.getMarginMode())
                 .price(price)
                 .stopLossPrice(estStopLossPrice)
-                .stopLossPct(hardStopLossPct)
+                .stopLossPct(atrStopLossPct)
                 .clientOrderId("OPEN_" + System.currentTimeMillis())
                 .triggerReason("AI_DECISION_" + decision.getConfidence())
                 .build();
@@ -641,9 +798,12 @@ public class QuantStrategyEngine {
             tradeOrderMapper.insert(orderRecord);
 
             currentState.set(StrategyState.MONITORING_NORMAL);
-            log.info("【开仓成功】交易对: {}, 方向: {}, 开仓均价: {}, 数量: {}, 保证金: {} USDT, 杠杆: {}x, 开仓手续费: {} USDT, 交易所止损同步: {}, 止损触发价: {}",
+            lastSuccessfulOpenTimeMs = System.currentTimeMillis();
+            log.info("【开仓成功】交易对: {}, 方向: {}, 开仓均价: {}, 数量: {}, 保证金: {} USDT, 杠杆: {}x, 开仓手续费: {} USDT, 交易所止损同步: {}, ATR止损比例: {}%, 止损触发价: {}",
                     symbol, posSide, newPos.getEntryPrice(), actualQty, actualMargin, actualLeverage, openFee,
-                    slSynced ? "已同步" : "未同步(代码兜底)", syncedSlPrice);
+                    slSynced ? "已同步" : "未同步(代码兜底)",
+                    atrStopLossPct.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP),
+                    syncedSlPrice);
         } else {
             String errMsg = (result != null && result.getErrorMessage() != null && !result.getErrorMessage().isBlank())
                     ? result.getErrorMessage()
@@ -705,6 +865,9 @@ public class QuantStrategyEngine {
         position.setStatus("CLOSED");
         position.setCloseTime(LocalDateTime.now());
         tradingPositionMapper.updateById(position);
+        if (position.getId() != null) {
+            lastPositionExitReviewMs.remove(position.getId());
+        }
 
         BigDecimal closePrice = result.getAvgPrice() != null ? result.getAvgPrice() : position.getMarkPrice();
         BigDecimal actualCloseFee = (result.getFee() != null && result.getFee().compareTo(BigDecimal.ZERO) > 0)

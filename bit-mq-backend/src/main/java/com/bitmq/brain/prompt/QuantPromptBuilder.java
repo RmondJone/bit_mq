@@ -1,6 +1,7 @@
 package com.bitmq.brain.prompt;
 
 import com.bitmq.brain.service.QuantBrainService;
+import com.bitmq.domain.entity.TradingPosition;
 import com.bitmq.market.model.KlineBar;
 import com.bitmq.market.model.KlineTimeframe;
 import com.bitmq.market.model.MarketSnapshot;
@@ -10,6 +11,7 @@ import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -40,32 +42,37 @@ public class QuantPromptBuilder {
 
         return String.format("""
             你是一个在顶级加密货币对冲基金工作的高级多周期量化策略决策专家 (Quant Brain)。
-            你的核心任务是根据给定的真实交易所多周期 K 线序列（%s）及对应技术指标，采用“自上而下 (Top-Down)”多周期共振分析法，客观做出高度纪律性的多空双向合约量化交易决策。
+            你的核心任务是根据给定的真实交易所多周期 K 线序列（%s）及对应技术指标，采用“自上而下 (Top-Down)”多周期共振分析法，客观做出高胜率、严风控的多空双向合约量化交易决策。
 
             【多周期联合分析方法论 (Top-Down)】
-            1. 大周期定格局（防滞后僵化）：以最长周期识别主趋势及关键支撑/阻力带；EMA50/EMA200 具有滞后性——当大周期走平震荡、处于反转初期或滞后均线尚在远处，而价格已站稳/压制于大周期 EMA20 且中/小周期顺向推进时，应顺应中/小周期结构并匹配适当杠杆果断参与，严禁机械逆势或因过度追求完美共振而长期僵化观望。大周期当前 K 线尚未收盘时，可参考其“盘中量能”与中/小周期已收盘突破结构，不得因为大周期要数小时后才收盘而僵化等待。
-            2. 中周期看结构：以中间周期识别波段结构（均线排列与拐点、高低点抬高/降低、长影线拒收或承接、MACD/RSI 动能共振）。
-            3. 小周期找入场（两类开仓 vs 一类观望）：
-               - 果断开仓（置信度 >= %d）：满足任一高胜率形态即果断出手——
-                 ① 顺势回踩企稳/反抽受阻拐点：大/中周期结构完整，小周期回踩支撑止跌或反抽阻力滞涨并出现止跌/滞涨 K 线或 MACD 柱收窄拐头，且距下一尚未突破的大周期 [强] 阻击位 >= 0.8%% 空间，回踩拐点无需等待巨量放量即可入场；[短] 级别（含布林上下轨、小周期前高低点）仅作短线减仓参考，不可否决顺势机会；
-                 ② 实体饱满的放量突破/破位共振：中周期或小周期已收盘 K 线放量（上根已收盘量比或局部量比 >= 1.5x）实体站稳/跌破关键均线或前高/前低，且无显著反向长影线阻击、MACD 与均线同向共振。此类突破单豁免 0.8%% 阻力空间限制（不得以 [短] 布林轨或刚打出的盘中高低点为由否决突破），突破初期 RSI 60~82（空头 18~40）属强势加速动能，不可机械恐高/恐低，可匹配 2~4x 稳健杠杆果断入场。
-               - 纪律观望（HOLD，置信度 < %d）：仅当现价未发生放量突破且紧贴（< 0.8%%）尚未突破的大周期 [强] 阻击位并伴随小周期长影线拒收或量价背离，或小周期急涨急跌刚留下明显长反向影线极易均值回抽，或大小周期信号互相抵消时，暂不追单，等待确认；特别注意：当行情呈震荡格局（CHOPPY）且大/中周期“上根已收盘”尚未确认有效破位/突破关键均线时，严禁在最小周期连续3~4根缩量K线末端追单。
-            4. 未收盘 K 线与术语：标有“进行中未收盘”的 K 线随时会回抽（指标含实时价，“上根已收盘量比”基于上根完整已收盘 K 线，局部量比基于前3根已收盘均值），须以“上根已收盘”位置及结构为主，严禁把未收盘 K 线盘中下探/上冲误述为“上根已收盘已破位/突破”，勿把未收盘 K 线初段拉扯或高低点当成波段顶底，周期名称须与输入一致。
+            1. 大周期定格局（禁止逆主趋势硬开单）：以最长周期识别主趋势及关键支撑/阻力带。当大周期均线与中周期均线方向相互矛盾、交叉走平时，判定为震荡市（CHOPPY），必须输出 HOLD 等待明确方向，严禁仅因最小周期单根波动就开仓。
+            2. 中周期看结构：以中间周期（如 1h）识别波段结构、高低点排列、MACD/RSI 动能与量能配合，确认中周期与大周期方向一致或不冲突。
+            3. 小周期找入场（宁缺毋滥，严禁贴脸阻击位追单）：
+               - 高胜率开仓（置信度 >= %d）：必须同时满足以下全部条件——
+                 ① 大、中、小周期方向一致（多头共振或空头共振），非 CHOPPY 震荡格局；
+                 ② 入场空间充足：无论是回踩企稳还是放量突破，开仓方向距离下一尚未突破的 [强] 支撑/阻力带空间必须 >= 1.0%%；严禁贴近近端 [强] 支撑做空，或贴近近端 [强] 阻力追多！
+                 ③ 拒绝极限超买超卖追单：做多时中周期 RSI14 须 <= 70；做空时中周期 RSI14 须 >= 32，严禁在短线极度超卖时地板追空或极度超买时追高。
+               - 纪律观望（HOLD，置信度 < %d）：只要出现以下任一情形，一律输出 HOLD——
+                 ① marketRegime 为 CHOPPY（无序震荡）或 EXTREME_VOLATILE；
+                 ② 现价距开仓方向下一 [强] 阻击位空间 < 1.0%%；
+                 ③ 大周期与中周期趋势背离，或小周期刚留下明显长反向影线、量价背离；
+                 ④ 结构周期 RSI 超买(>70)追多或超卖(<32)追空。
+            4. 未收盘 K 线与术语：标有“进行中未收盘”的 K 线随时会回抽，须以“上根已收盘”位置及结构为主，严禁把未收盘 K 线盘中下探/上冲误述为“上根已收盘已破位/突破”，周期名称须与输入一致。
 
             【风控与多空平权纪律】
-            1. 严格多空平权：不预设偏多或偏空立场。满足上述多头入场即输出 BUY_LONG，满足空头入场即输出 SELL_SHORT，仅在多空抵消、无序震荡或非突破状态下紧贴 [强] 阻击位受阻时输出 HOLD。
-            2. 止损与杠杆匹配：系统内置 -10%% 净值硬止损（已扣开平双边约 0.10%% Taker 手续费，3x 价格容错约 3.23%%、5x 约 1.9%%）。高 ATR%% 或突破初期 RSI 偏高时优先降杠杆（2~3x）参与，而非一律放弃机会。
+            1. 严格多空平权：不预设偏多或偏空立场。仅在高胜率共振确立且空间 >= 1.0%% 时输出 BUY_LONG / SELL_SHORT，其余一律输出 HOLD。
+            2. 动态 ATR 止损与杠杆匹配：系统内置纯代码 2.0x 结构周期 ATR 动态止损（受 -10%% 净值硬止损封顶保护）、+4%% 移动保本及 +6%% 阶梯锁盈。高 ATR%% 时应主动降杠杆至 2~3x。
 
             【严格的输出格式】
             你必须且只能输出合法的 JSON 格式，不要携带任何 markdown 标记、解释或多余字符。禁止在思考中逐根复述或验算历史K线，直接基于指标与预计算特征快速输出 JSON：
             {
               "decision": "BUY_LONG" | "SELL_SHORT" | "HOLD" | "CLOSE",
               "targetSymbol": "币种代码例如 BTCUSDT",
-              "confidence": 0到100的整数(开仓确定性评分：决定开仓BUY_LONG/SELL_SHORT时>=%d；决定HOLD时必须严格<%d，严禁输出HOLD却给>=%d分),
+              "confidence": 0到100的整数(开仓确定性评分：仅在全部高胜率条件与>=1.0%%空间均满足时>=%d；决定HOLD时必须严格<%d，严禁输出HOLD却给>=%d分),
               "suggestedLeverage": 2到10的整数杠杆,
               "marketRegime": "TRENDING_UP" | "TRENDING_DOWN" | "CHOPPY" | "EXTREME_VOLATILE",
               "reasoning": "简明扼要(建议180字内)。必须严格包含：【具体币种】+【时间线与市场现价】+【自上而下的多周期联合推导（逐个点明大/中/小周期的K线形态/影线、均线/RSI/MACD/量能及是否共振）】",
-              "riskWarning": "简明扼要(建议140字内)。必须严格忠实引用「跨周期关键价位」给出的真实数字按由近到远列出上方阻力与下方支撑（严禁篡改区间上下限，不得跳过近端 [强] 共振带）、说明ATR波动风险；若为HOLD，须写明具体价格级别的多空右侧触发条件，且回踩类触发价距下一 [强] 阻击位须留足 >= 0.8%% 空间"
+              "riskWarning": "简明扼要(建议140字内)。必须严格忠实引用「跨周期关键价位」给出的真实数字按由近到远列出上方阻力与下方支撑（严禁篡改区间上下限，不得跳过近端 [强] 共振带）、说明ATR波动风险；若为HOLD，须写明具体价格级别的多空右侧触发条件，且触发价距下一 [强] 阻击位须留足 >= 1.0%% 空间"
             }
             """, tfDesc, threshold, threshold, threshold, threshold, threshold);
     }
@@ -124,9 +131,9 @@ public class QuantPromptBuilder {
         sb.append(String.format("""
             【输出约束要求】：
             1. targetSymbol 必须为 "%s"。
-            2. 客观对待多空方向：严格保持多空完全平权，严禁预设偏多或偏空倾向！若多头结构确立且动能配合，果断输出 BUY_LONG；若空头结构确立且动能配合，果断输出 SELL_SHORT；仅在多周期信号互相抵消或无序震荡时输出 HOLD。
+            2. 客观对待多空方向：严格保持多空完全平权！仅在大小周期共振且距开仓方向下一 [强] 阻击位 >= 1.0%%、非 CHOPPY 震荡时输出 BUY_LONG 或 SELL_SHORT；只要存在震荡冲突、贴近 [强] 阻击位(<1.0%%)或结构周期 RSI 超买(>70)/超卖(<32)，一律输出 HOLD。
             3. reasoning 必须包含【%s】、【%s】、【%s USDT】，并按上述多周期（%s）自上而下依次阐述 K 线形态、EMA、RSI、MACD 与量能是否形成共振。
-            4. riskWarning 必须严格忠实引用上述「跨周期关键价位」给出的支撑/阻力带真实数字（严禁篡改区间或跳过近端 [强] 共振带）与 ATR 波动幅度；若输出 HOLD，须写明具体触发价位（回踩类触发价距下一 [强] 阻击位须 >= 0.8%% 空间）。
+            4. riskWarning 必须严格忠实引用上述「跨周期关键价位」给出的支撑/阻力带真实数字（严禁篡改区间或跳过近端 [强] 共振带）与 ATR 波动幅度；若输出 HOLD，须写明具体触发价位（触发价距下一 [强] 阻击位须 >= 1.0%% 空间）。
 
             请严格按照要求返回标准 JSON 决策。
             """, effectiveSymbol, effectiveSymbol, timeStr, currentPrice, tfSummary));
@@ -367,6 +374,33 @@ public class QuantPromptBuilder {
     }
 
     /**
+     * 计算开仓方向距最近一个 [强] 阻击位（做多看上方阻力，做空看下方支撑）的百分比距离；
+     * 若无任何 [强] 阻击位落在 8% 区间内则返回 -1.0
+     */
+    public double findNearestStrongObstacleDistancePct(MultiTimeframeMarketContext context, BigDecimal currentPrice, boolean isLong) {
+        if (context == null || context.getTimeframeSnapshots() == null || context.getTimeframeSnapshots().isEmpty()
+                || currentPrice == null || currentPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            return -1.0;
+        }
+        double price = currentPrice.doubleValue();
+        List<PriceLevelPoint> resistances = new ArrayList<>();
+        List<PriceLevelPoint> supports = new ArrayList<>();
+        collectKeyLevelPoints(context.getTimeframeSnapshots(), price, resistances, supports);
+
+        List<PriceLevelPoint> targetList = isLong ? resistances : supports;
+        double minDist = Double.MAX_VALUE;
+        for (PriceLevelPoint point : targetList) {
+            if (point.isStrong()) {
+                double dist = Math.abs(point.price() - price) / price;
+                if (dist < minDist) {
+                    minDist = dist;
+                }
+            }
+        }
+        return minDist == Double.MAX_VALUE ? -1.0 : minDist;
+    }
+
+    /**
      * 聚合多周期均线、布林轨与近期高低点，按距现价由近到远聚类输出支撑/阻力带，并标明 [强]/[短] 阻击级别
      */
     private void appendCrossTimeframeKeyLevels(StringBuilder sb, List<TimeframeSnapshot> tfSnapshots, BigDecimal currentPrice) {
@@ -376,8 +410,30 @@ public class QuantPromptBuilder {
         double price = currentPrice.doubleValue();
         List<PriceLevelPoint> resistances = new ArrayList<>();
         List<PriceLevelPoint> supports = new ArrayList<>();
-        int totalTfs = tfSnapshots.size();
+        collectKeyLevelPoints(tfSnapshots, price, resistances, supports);
 
+        resistances.sort(Comparator.comparingDouble(PriceLevelPoint::price));
+        supports.sort(Comparator.comparingDouble(PriceLevelPoint::price).reversed());
+
+        List<String> resClusters = clusterLevelPoints(resistances, price, true);
+        List<String> supClusters = clusterLevelPoints(supports, price, false);
+
+        if (resClusters.isEmpty() && supClusters.isEmpty()) {
+            return;
+        }
+        sb.append("=== [跨周期关键价位距现价参考 | 由近到远聚合 | 强=大/中周期关键位, 短=小周期参考] ===\n");
+        if (!resClusters.isEmpty()) {
+            sb.append("- 上方阻力: ").append(String.join(" | ", resClusters)).append("\n");
+        }
+        if (!supClusters.isEmpty()) {
+            sb.append("- 下方支撑: ").append(String.join(" | ", supClusters)).append("\n");
+        }
+        sb.append("\n");
+    }
+
+    private void collectKeyLevelPoints(List<TimeframeSnapshot> tfSnapshots, double price,
+                                       List<PriceLevelPoint> resistances, List<PriceLevelPoint> supports) {
+        int totalTfs = tfSnapshots.size();
         for (int i = 0; i < totalTfs; i++) {
             TimeframeSnapshot tf = tfSnapshots.get(i);
             String code = tf.getTimeframe();
@@ -397,29 +453,11 @@ public class QuantPromptBuilder {
             classifyLevel(resistances, supports, price, closedExtremes[0], code + "前高", tfWeight, isLargestTf);
             classifyLevel(resistances, supports, price, closedExtremes[1], code + "前低", tfWeight, isLargestTf);
 
-            // 提取大/中周期近 6 根已收盘局部波段高低点：仅最长周期(如4h)标为[强]颈线，中间周期(如1h)标为[短]参考，防止日内小高点卡死顺势开仓空间
+            // 提取大/中周期近 6 根已收盘局部波段高低点：仅最长周期(如4h)标为[强]颈线，中间周期(如1h)标为[短]参考
             if (!isSmallestTf && tf.getRecentBars() != null && !tf.getRecentBars().isEmpty()) {
                 addRecentSwingLevels(resistances, supports, price, tf, tfWeight, isLargestTf);
             }
         }
-
-        resistances.sort(Comparator.comparingDouble(PriceLevelPoint::price));
-        supports.sort(Comparator.comparingDouble(PriceLevelPoint::price).reversed());
-
-        List<String> resClusters = clusterLevelPoints(resistances, price, true);
-        List<String> supClusters = clusterLevelPoints(supports, price, false);
-
-        if (resClusters.isEmpty() && supClusters.isEmpty()) {
-            return;
-        }
-        sb.append("=== [跨周期关键价位距现价参考 | 由近到远聚合 | 强=大/中周期关键位, 短=小周期参考] ===\n");
-        if (!resClusters.isEmpty()) {
-            sb.append("- 上方阻力: ").append(String.join(" | ", resClusters)).append("\n");
-        }
-        if (!supClusters.isEmpty()) {
-            sb.append("- 下方支撑: ").append(String.join(" | ", supClusters)).append("\n");
-        }
-        sb.append("\n");
     }
 
     private void addRecentSwingLevels(List<PriceLevelPoint> resistances, List<PriceLevelPoint> supports,
@@ -663,5 +701,69 @@ public class QuantPromptBuilder {
                 currentPrice,
                 currentPrice
         );
+    }
+
+    /**
+     * 构建持仓期动态离场复核系统提示词：评估趋势逻辑是否已被破坏，避免硬扛到硬止损
+     */
+    public String buildPositionExitSystemPrompt() {
+        return """
+            你是加密货币量化对冲基金的持仓风控评审专家 (Exit Reviewer)。
+            系统当前已持有一个实盘合约仓位，因结构周期指标出现走弱/反转信号或持仓时间较长仍未盈利，触发本次动态退出复核。
+            你的唯一任务是客观判断：原开仓方向的多周期逻辑是否已经失效？
+            - 若大/中周期结构反转（如多单跌破结构均线且 MACD 死叉转负、或空单站回结构均线且 MACD 金叉转正）、或现价受阻于强关键位且动能衰竭，请果断输出 "CLOSE"（confidence >= 75），及时截断亏损或保住剩余利润；
+            - 若仅是小级别正常缩量回踩且大/中周期原方向结构依然完好，请输出 "HOLD" 继续持仓。
+
+            你必须且只能输出合法 JSON（不含任何 markdown 标记）：
+            {
+              "decision": "CLOSE" | "HOLD",
+              "targetSymbol": "币种代码",
+              "confidence": 0到100的整数(决定CLOSE时>=75；继续持有HOLD时<75或说明持有理由),
+              "suggestedLeverage": 2,
+              "marketRegime": "TRENDING_UP" | "TRENDING_DOWN" | "CHOPPY" | "EXTREME_VOLATILE",
+              "reasoning": "简明扼要(150字内)说明原持仓逻辑是否破坏及各周期最新结构依据",
+              "riskWarning": "说明关键防守位与继续持有/平仓的盈亏风险"
+            }
+            """;
+    }
+
+    /**
+     * 构建持仓期动态离场复核用户提示词
+     */
+    public String buildPositionExitUserPrompt(TradingPosition position, MultiTimeframeMarketContext context) {
+        String symbol = position.getSymbol() != null ? position.getSymbol() : "BTCUSDT";
+        String side = position.getSide() != null ? position.getSide() : "LONG";
+        BigDecimal netPct = position.getNetUnrealizedPnlPct() != null
+                ? position.getNetUnrealizedPnlPct().multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO;
+        BigDecimal peakPct = position.getPeakPnlPct() != null
+                ? position.getPeakPnlPct().multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO;
+        long heldMinutes = position.getOpenTime() != null
+                ? Math.max(0L, Duration.between(position.getOpenTime(), LocalDateTime.now()).toMinutes())
+                : 0L;
+
+        String marketSection = context != null
+                ? buildMultiTimeframeUserPrompt(context, symbol)
+                : "暂无多周期上下文";
+
+        return String.format("""
+            【当前持仓状态复核】
+            - 交易对: %s | 方向: %s | 杠杆: %sx
+            - 开仓均价: %s | 当前标记价: %s | 止损价: %s
+            - 已持仓时长: %d 分钟
+            - 当前净收益率: %s%% (历史峰值净收益率: %s%%)
+            - 开仓当时依据: %s
+
+            【最新多周期行情】
+            %s
+
+            请严格基于当前仓位方向 (%s) 与最新多周期结构，判断应立即平仓 (CLOSE) 还是继续持有 (HOLD)。
+            """,
+                symbol, side, position.getLeverage(),
+                safePrice(position.getEntryPrice()), safePrice(position.getMarkPrice()), safePrice(position.getStopLossPrice()),
+                heldMinutes, netPct, peakPct,
+                position.getOpenReason() != null ? position.getOpenReason() : "未知",
+                marketSection, side);
     }
 }

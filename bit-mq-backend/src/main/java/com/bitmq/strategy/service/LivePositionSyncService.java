@@ -398,8 +398,8 @@ public class LivePositionSyncService {
         }
 
         if (coinScanner != null && pos.getSymbol() != null) {
-            long cooldownMs = triggeredExchangeStopLoss ? 15 * 60 * 1000L : 5 * 60 * 1000L;
-            String cooldownReason = triggeredExchangeStopLoss ? "触发交易所止损平仓" : "交易所外部平仓";
+            long cooldownMs = triggeredExchangeStopLoss ? 60 * 60 * 1000L : 15 * 60 * 1000L;
+            String cooldownReason = triggeredExchangeStopLoss ? "触发交易所止损平仓(冷却60分钟)" : "交易所外部平仓";
             coinScanner.putCooldown(pos.getSymbol(), cooldownMs, cooldownReason);
         }
 

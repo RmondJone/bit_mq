@@ -23,13 +23,16 @@ import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.model.MultiTimeframeMarketContext;
 import com.bitmq.market.model.TimeframeSnapshot;
 import com.bitmq.market.service.MarketDataService;
+import com.bitmq.domain.entity.TradingPosition;
 import com.bitmq.strategy.risk.BlackSwanRiskGuard;
+import com.bitmq.strategy.rule.HardStopLossRule;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -45,6 +48,10 @@ import java.util.concurrent.atomic.AtomicReference;
 public class QuantBrainService {
 
     public static final int CONFIDENCE_THRESHOLD = 80;
+    public static final int EXIT_CONFIDENCE_THRESHOLD = 75;
+    private static final double MIN_STRONG_SPACE_PCT = 0.010; // 开仓方向距最近[强]阻击位至少 1.0% 空间
+    private static final BigDecimal LONG_RSI_OVERBOUGHT_LIMIT = new BigDecimal("70.0");
+    private static final BigDecimal SHORT_RSI_OVERSOLD_LIMIT = new BigDecimal("32.0");
 
     /**
      * 判断大模型置信度是否达到开仓门槛（>= 80%）
@@ -70,6 +77,7 @@ public class QuantBrainService {
     private final QuantPromptBuilder promptBuilder;
     private final MarketDataService marketDataService;
     private final BlackSwanRiskGuard riskGuard;
+    private final HardStopLossRule hardStopLossRule;
     private final LlmDecisionLogMapper decisionLogMapper;
     private final StrategyConfigMapper strategyConfigMapper;
     private final ObjectMapper objectMapper;
@@ -216,15 +224,11 @@ public class QuantBrainService {
         decision.setSuggestedLeverage(guardedLeverage);
 
         boolean passed = true;
-        String interceptReason = null;
-
-        // 80% 置信度红线门禁
-        if (!isConfidenceQualified(decision.getConfidence())) {
+        String interceptReason = validateHardEntryRiskGates(
+                decision.getDecision(), decision.getConfidence(), decision.getConfidence(),
+                decision.getMarketRegime(), snapshot, mtfContext, guardedLeverage, null);
+        if (interceptReason != null) {
             passed = false;
-            interceptReason = String.format("模型置信度 %d%% 低于 %d%% 决策红线，拦截开仓操作", decision.getConfidence(), CONFIDENCE_THRESHOLD);
-        } else if (!riskGuard.isSafeToOpen(snapshot, guardedLeverage)) {
-            passed = false;
-            interceptReason = "黑天鹅风控守卫(点差或波动率)检测异常，拦截开仓操作";
         }
 
         String originalDecision = decision.getDecision();
@@ -297,15 +301,18 @@ public class QuantBrainService {
             passed = false;
             interceptReason = String.format("双模型交叉验证分歧: %s判定为[%s], %s判定为[%s]，观点未达成共识",
                     providerA, decisionA.getDecision(), providerB, decisionB.getDecision());
-        } else if (!isConfidenceQualified(avgConfidence) || !isConfidenceQualified(minConfidence)) {
-            passed = false;
-            interceptReason = String.format("双模型置信度未达 %d%% 门槛 (综合均值: %d%%, %s: %d%%, %s: %d%%)",
-                    CONFIDENCE_THRESHOLD, avgConfidence, providerA, decisionA.getConfidence(), providerB, decisionB.getConfidence());
-        } else if (!riskGuard.isSafeToOpen(snapshot, suggestedLeverage)) {
-            passed = false;
-            interceptReason = "黑天鹅风控守卫(点差或波动率)检测异常，拦截开仓操作";
         } else {
-            finalDecision = decisionA.getDecision();
+            String dualRegime = resolveCombinedRegime(decisionA.getMarketRegime(), decisionB.getMarketRegime());
+            String confDetail = String.format("(综合均值: %d%%, %s: %d%%, %s: %d%%)",
+                    avgConfidence, providerA, decisionA.getConfidence(), providerB, decisionB.getConfidence());
+            interceptReason = validateHardEntryRiskGates(
+                    decisionA.getDecision(), avgConfidence, minConfidence,
+                    dualRegime, snapshot, mtfContext, suggestedLeverage, confDetail);
+            if (interceptReason != null) {
+                passed = false;
+            } else {
+                finalDecision = decisionA.getDecision();
+            }
         }
 
         String timeStr = LocalDateTime.now().format(TIME_FORMATTER);
@@ -392,6 +399,193 @@ public class QuantBrainService {
         }
     }
 
+    /**
+     * 持仓期动态离场复核：当结构指标走弱或持仓久滞未盈利时，由大脑评估是否应提前 CLOSE 止损/落袋
+     */
+    public LlmDecisionDto evaluatePositionExit(TradingPosition position) {
+        if (position == null || position.getSymbol() == null || !isStrategyRunning()) {
+            return null;
+        }
+        StrategyConfig config = strategyConfigMapper.selectById(1L);
+        if (config == null || !"RUNNING".equalsIgnoreCase(config.getStatus())) {
+            return null;
+        }
+        String symbol = position.getSymbol().trim().toUpperCase();
+        long startTime = System.currentTimeMillis();
+        List<KlineTimeframe> timeframes = KlineTimeframe.parseListOrDefault(config.getKlineTimeframes());
+        MultiTimeframeMarketContext mtfContext = marketDataService.getMultiTimeframeContext(symbol, timeframes);
+        MarketSnapshot snapshot = (mtfContext != null && mtfContext.getBaseSnapshot() != null)
+                ? mtfContext.getBaseSnapshot()
+                : marketDataService.getSnapshot(symbol);
+
+        String systemPrompt = promptBuilder.buildPositionExitSystemPrompt();
+        String userPrompt = promptBuilder.buildPositionExitUserPrompt(position, mtfContext);
+        List<String> providers = parseProviders(config.getLlmProvider());
+
+        LlmDecisionDto result;
+        if (providers.size() >= 2) {
+            LlmClient clientA = getClient(providers.get(0));
+            LlmClient clientB = getClient(providers.get(1));
+            CompletableFuture<LlmDecisionDto> fA = CompletableFuture.supplyAsync(
+                    () -> clientA.generateDecision(systemPrompt, userPrompt, snapshot, symbol), DUAL_LLM_EXECUTOR);
+            CompletableFuture<LlmDecisionDto> fB = CompletableFuture.supplyAsync(
+                    () -> clientB.generateDecision(systemPrompt, userPrompt, snapshot, symbol), DUAL_LLM_EXECUTOR);
+            LlmDecisionDto dA = fA.join();
+            LlmDecisionDto dB = fB.join();
+            boolean bothClose = "CLOSE".equalsIgnoreCase(dA.getDecision()) && "CLOSE".equalsIgnoreCase(dB.getDecision());
+            int avgConf = (dA.getConfidence() + dB.getConfidence()) / 2;
+            int minConf = Math.min(dA.getConfidence(), dB.getConfidence());
+            boolean closeApproved = bothClose && avgConf >= EXIT_CONFIDENCE_THRESHOLD && minConf >= EXIT_CONFIDENCE_THRESHOLD;
+            result = LlmDecisionDto.builder()
+                    .decision(closeApproved ? "CLOSE" : "HOLD")
+                    .targetSymbol(symbol)
+                    .confidence(avgConf)
+                    .suggestedLeverage(position.getLeverage() != null ? position.getLeverage() : 2)
+                    .marketRegime(dA.getMarketRegime())
+                    .reasoning(String.format("【持仓退出复核 %s】%s:%s(%d%%) | %s:%s(%d%%)\n• %s\n• %s",
+                            closeApproved ? "确认离场" : "继续持有",
+                            providers.get(0), dA.getDecision(), dA.getConfidence(),
+                            providers.get(1), dB.getDecision(), dB.getConfidence(),
+                            dA.getReasoning(), dB.getReasoning()))
+                    .riskWarning(dA.getRiskWarning())
+                    .primaryProvider(providers.get(0))
+                    .secondaryProvider(providers.get(1))
+                    .isCrossValidated(1)
+                    .systemPrompt(systemPrompt)
+                    .userPrompt(userPrompt)
+                    .build();
+        } else {
+            String provider = providers.get(0);
+            LlmDecisionDto d = getClient(provider).generateDecision(systemPrompt, userPrompt, snapshot, symbol);
+            boolean closeApproved = "CLOSE".equalsIgnoreCase(d.getDecision()) && d.getConfidence() >= EXIT_CONFIDENCE_THRESHOLD;
+            if (!closeApproved && "CLOSE".equalsIgnoreCase(d.getDecision())) {
+                d.setDecision("HOLD");
+            }
+            result = LlmDecisionDto.builder()
+                    .decision("CLOSE".equalsIgnoreCase(d.getDecision()) ? "CLOSE" : "HOLD")
+                    .targetSymbol(symbol)
+                    .confidence(d.getConfidence())
+                    .suggestedLeverage(position.getLeverage() != null ? position.getLeverage() : 2)
+                    .marketRegime(d.getMarketRegime())
+                    .reasoning("【持仓退出复核】" + d.getReasoning())
+                    .riskWarning(d.getRiskWarning())
+                    .primaryProvider(provider)
+                    .isCrossValidated(0)
+                    .systemPrompt(systemPrompt)
+                    .userPrompt(userPrompt)
+                    .rawResponse(d.getRawResponse())
+                    .build();
+        }
+
+        long latency = System.currentTimeMillis() - startTime;
+        if (isStrategyRunning()) {
+            boolean isClose = "CLOSE".equalsIgnoreCase(result.getDecision());
+            String providerLabel = result.getSecondaryProvider() != null
+                    ? truncateToMax(result.getPrimaryProvider() + "+" + result.getSecondaryProvider(), 32)
+                    : result.getPrimaryProvider();
+            Object logContext = mtfContext != null ? mtfContext : snapshot;
+            saveDecisionLog(providerLabel, "ExitReviewer", symbol, logContext, result,
+                    isClose, isClose ? null : "持仓复核维持持有", latency);
+        }
+        return result;
+    }
+
+    /**
+     * 代码层硬风控门禁：独立于大模型主观打分，强制拦截震荡市追单、大周期逆势、超买超卖极值追单以及贴脸 [强] 阻击位开仓
+     */
+    private String validateHardEntryRiskGates(String rawDecision, int avgConfidence, int minConfidence,
+                                              String marketRegime, MarketSnapshot snapshot,
+                                              MultiTimeframeMarketContext mtfContext, int leverage,
+                                              String dualConfDetail) {
+        if (!isConfidenceQualified(avgConfidence) || !isConfidenceQualified(minConfidence)) {
+            if (dualConfDetail != null) {
+                return String.format("双模型置信度未达 %d%% 门槛 %s", CONFIDENCE_THRESHOLD, dualConfDetail);
+            }
+            return String.format("模型置信度 %d%% 低于 %d%% 决策红线，拦截开仓操作", avgConfidence, CONFIDENCE_THRESHOLD);
+        }
+
+        boolean isLong = "BUY_LONG".equalsIgnoreCase(rawDecision);
+        boolean isShort = "SELL_SHORT".equalsIgnoreCase(rawDecision);
+        if (!isLong && !isShort) {
+            return null;
+        }
+
+        if (!riskGuard.isSafeToOpen(snapshot, leverage)) {
+            return "黑天鹅风控守卫(点差或波动率)检测异常，拦截开仓操作";
+        }
+
+        if (marketRegime != null) {
+            String regimeUpper = marketRegime.trim().toUpperCase();
+            if ("CHOPPY".equals(regimeUpper) || "EXTREME_VOLATILE".equals(regimeUpper)) {
+                return "市场体制为 " + regimeUpper + " (震荡/极端波动)，硬风控拦截追单开仓";
+            }
+        }
+
+        BigDecimal currentPrice = (snapshot != null && snapshot.getCurrentPrice() != null) ? snapshot.getCurrentPrice() : BigDecimal.ZERO;
+        if (mtfContext != null && mtfContext.getTimeframeSnapshots() != null && !mtfContext.getTimeframeSnapshots().isEmpty()) {
+            List<TimeframeSnapshot> tfs = mtfContext.getTimeframeSnapshots();
+            TimeframeSnapshot macroTf = tfs.get(0);
+            TimeframeSnapshot structureTf = tfs.size() >= 3 ? tfs.get(1) : macroTf;
+
+            // 1. 大周期明确主趋势逆势拦截
+            if (macroTf != null && currentPrice.compareTo(BigDecimal.ZERO) > 0
+                    && macroTf.getEma20() != null && macroTf.getEma50() != null
+                    && macroTf.getMacdHist() != null && macroTf.getRsi14() != null) {
+                boolean macroBear = currentPrice.compareTo(macroTf.getEma20()) < 0
+                        && macroTf.getEma20().compareTo(macroTf.getEma50()) < 0
+                        && macroTf.getMacdHist().compareTo(BigDecimal.ZERO) < 0
+                        && macroTf.getRsi14().compareTo(new BigDecimal("45.0")) < 0;
+                boolean macroBull = currentPrice.compareTo(macroTf.getEma20()) > 0
+                        && macroTf.getEma20().compareTo(macroTf.getEma50()) > 0
+                        && macroTf.getMacdHist().compareTo(BigDecimal.ZERO) > 0
+                        && macroTf.getRsi14().compareTo(new BigDecimal("55.0")) > 0;
+                if (isLong && macroBear) {
+                    return String.format("大周期(%s)处于明确空头排列(RSI=%s, MACD<0)，硬风控拦截逆势做多",
+                            macroTf.getTimeframe(), macroTf.getRsi14());
+                }
+                if (isShort && macroBull) {
+                    return String.format("大周期(%s)处于明确多头排列(RSI=%s, MACD>0)，硬风控拦截逆势做空",
+                            macroTf.getTimeframe(), macroTf.getRsi14());
+                }
+            }
+
+            // 2. 结构周期 RSI 超买/超卖极值防追单拦截
+            if (structureTf != null && structureTf.getRsi14() != null) {
+                if (isLong && structureTf.getRsi14().compareTo(LONG_RSI_OVERBOUGHT_LIMIT) > 0) {
+                    return String.format("结构周期(%s) RSI=%s > 70 已处超买区间，硬风控拦截高位追多",
+                            structureTf.getTimeframe(), structureTf.getRsi14());
+                }
+                if (isShort && structureTf.getRsi14().compareTo(SHORT_RSI_OVERSOLD_LIMIT) < 0) {
+                    return String.format("结构周期(%s) RSI=%s < 32 已处超卖区间，硬风控拦截地板追空",
+                            structureTf.getTimeframe(), structureTf.getRsi14());
+                }
+            }
+
+            // 3. 近端 [强] 支撑/阻力空间硬校验 (< 1.0% 拒绝贴脸开单)
+            if (currentPrice.compareTo(BigDecimal.ZERO) > 0) {
+                double nearestStrongDist = promptBuilder.findNearestStrongObstacleDistancePct(mtfContext, currentPrice, isLong);
+                if (nearestStrongDist >= 0.0 && nearestStrongDist < MIN_STRONG_SPACE_PCT) {
+                    String distPctStr = BigDecimal.valueOf(nearestStrongDist * 100.0)
+                            .setScale(2, RoundingMode.HALF_UP).toPlainString();
+                    return String.format("%s 方向距最近[强]%s仅 %s%% (< 1.00%%)，贴脸阻击位盈亏比不足，硬风控拦截",
+                            isLong ? "做多" : "做空", isLong ? "阻力" : "支撑", distPctStr);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private String resolveCombinedRegime(String regimeA, String regimeB) {
+        if ("CHOPPY".equalsIgnoreCase(regimeA) || "CHOPPY".equalsIgnoreCase(regimeB)) {
+            return "CHOPPY";
+        }
+        if ("EXTREME_VOLATILE".equalsIgnoreCase(regimeA) || "EXTREME_VOLATILE".equalsIgnoreCase(regimeB)) {
+            return "EXTREME_VOLATILE";
+        }
+        return regimeA != null ? regimeA : regimeB;
+    }
+
     private int applyAtrLeverageGuard(int rawLeverage, MultiTimeframeMarketContext mtfContext) {
         int lev = rawLeverage > 0 ? Math.max(2, Math.min(10, rawLeverage)) : 5;
         if (mtfContext == null || mtfContext.getTimeframeSnapshots() == null) {
@@ -404,12 +598,13 @@ public class QuantBrainService {
             }
         }
         if (maxAtrPct >= 0.025) {
-            return Math.min(lev, 3);
+            lev = Math.min(lev, 3);
+        } else if (maxAtrPct >= 0.018) {
+            lev = Math.min(lev, 4);
         }
-        if (maxAtrPct >= 0.018) {
-            return Math.min(lev, 4);
-        }
-        return lev;
+        StrategyConfig config = strategyConfigMapper.selectById(1L);
+        BigDecimal hardSlCap = hardStopLossRule.resolveHardStopLossPct(config);
+        return hardStopLossRule.resolveMaxSafeLeverageForAtr(mtfContext, hardSlCap, lev);
     }
 
     private String truncateToMax(String val, int maxLen) {

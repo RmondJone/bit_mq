@@ -11,7 +11,15 @@ import java.math.RoundingMode;
 @Component
 public class LadderRetraceProfitRule {
 
-    private static final BigDecimal STEP = new BigDecimal("0.10"); // 10% 阶梯
+    private static final BigDecimal STEP = new BigDecimal("0.05"); // 5% 阶梯步长
+    private static final BigDecimal FIRST_LADDER_TRIGGER = new BigDecimal("0.06"); // +6% 净收益率激活阶梯锁盈
+    private static final BigDecimal BREAKEVEN_TRIGGER_PEAK = new BigDecimal("0.04"); // +4% 峰值净收益率激活移动保本
+    private static final BigDecimal BREAKEVEN_FLOOR = new BigDecimal("0.005"); // +0.5% 保本底线(覆盖双边手续费)
+    private static final BigDecimal TRAILING_DRAWBACK_BUFFER = new BigDecimal("0.01"); // 档位容错缓冲 1%
+    private static final BigDecimal GAP_DOWN_DROP = new BigDecimal("0.05"); // 瞬时跳空 5% 强平缓冲
+    private static final BigDecimal PEAK_KEEP_RATIO = new BigDecimal("0.60"); // 峰值利润至少保留 60%
+    private static final int BREAKEVEN_CONFIRM_TICKS = 3; // 保本跌破连续 3 次确认
+    private static final int LADDER_CONFIRM_TICKS = 5; // 阶梯回撤连续 5 次确认 (防 2 秒毛刺洗出)
 
     public static class EvaluationResult {
         public final boolean shouldClose;
@@ -30,12 +38,16 @@ public class LadderRetraceProfitRule {
     public EvaluationResult evaluate(TradingPosition position, BigDecimal currentRoi) {
         BigDecimal highestTier = position.getHighestLadderTier() != null ? position.getHighestLadderTier() : BigDecimal.ZERO;
         int retraceCount = position.getRetraceCount() != null ? position.getRetraceCount() : 0;
+        BigDecimal peakRoi = position.getPeakPnlPct() != null ? position.getPeakPnlPct() : currentRoi;
+        if (currentRoi.compareTo(peakRoi) > 0) {
+            peakRoi = currentRoi;
+        }
 
-        // 1. 检查阶梯晋级 (例如突破 10%, 20%, 30%...)
-        if (currentRoi.compareTo(STEP) >= 0) {
+        // 1. 检查阶梯晋级 (+6% 起步锁定 5% 档，随后每 5% 晋级: 10%, 15%, 20%...)
+        if (currentRoi.compareTo(FIRST_LADDER_TRIGGER) >= 0) {
             BigDecimal currentTier = currentRoi.divide(STEP, 0, RoundingMode.FLOOR).multiply(STEP);
             if (currentTier.compareTo(highestTier) > 0) {
-                log.info("【阶梯保盈晋级】交易对: {}, 收益率从 {}% 晋升至阶梯: {}%, 回落计数重置为 0",
+                log.info("【阶梯保盈晋级】交易对: {}, 净收益率从 {}% 晋升至阶梯: {}%, 回落计数重置为 0",
                         position.getSymbol(),
                         currentRoi.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP),
                         currentTier.multiply(BigDecimal.valueOf(100)).setScale(0, RoundingMode.HALF_UP));
@@ -44,29 +56,53 @@ public class LadderRetraceProfitRule {
             }
         }
 
-        // 2. 检查是否跌破已锁定的最高阶梯
+        // 2. 已进入阶梯锁盈区 (highestTier >= 5%)
         if (highestTier.compareTo(STEP) >= 0) {
-            // 极端下杀保护：如果单次闪崩直接跌破上一档(例如 25% 瞬跌至 9%)，无需等第 2 次，立即止盈
-            if (currentRoi.compareTo(highestTier.subtract(STEP)) < 0) {
-                log.warn("【阶梯止盈-极端跳空强平】交易对: {}, 收益率瞬跌至 {}%, 远低于阶梯 {}%, 立即止盈!",
-                        position.getSymbol(), currentRoi, highestTier);
+            BigDecimal tierFloor = highestTier.subtract(TRAILING_DRAWBACK_BUFFER);
+            BigDecimal peakKeepFloor = peakRoi.multiply(PEAK_KEEP_RATIO).setScale(4, RoundingMode.HALF_UP);
+            BigDecimal trailingFloor = tierFloor.max(peakKeepFloor);
+
+            // 极端下杀保护：单次闪崩跌破动态保护线 5% 以上，无需等确认立即止盈
+            if (currentRoi.compareTo(trailingFloor.subtract(GAP_DOWN_DROP)) < 0) {
+                log.warn("【阶梯止盈-极端跳空强平】交易对: {}, 净收益率瞬跌至 {}%, 远低于动态锁盈线 {}%, 立即止盈!",
+                        position.getSymbol(), formatPct(currentRoi), formatPct(trailingFloor));
                 return new EvaluationResult(true, "LADDER_GAP_DOWN_FORCE_TP_" + formatTier(highestTier), highestTier, retraceCount);
             }
 
-            // 跌破当前档位
-            if (currentRoi.compareTo(highestTier) < 0) {
+            if (currentRoi.compareTo(trailingFloor) < 0) {
                 retraceCount++;
-                log.warn("【阶梯回落预警】交易对: {}, 收益率跌破 {}% 档位 (当前收益: {}%), 第 {}/2 次回落",
+                log.warn("【阶梯回落预警】交易对: {}, 净收益率跌破动态锁盈线 {}% (当前收益: {}%, 峰值: {}%), 第 {}/{} 次回落",
                         position.getSymbol(),
-                        formatTier(highestTier),
-                        currentRoi.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP),
-                        retraceCount);
+                        formatPct(trailingFloor),
+                        formatPct(currentRoi),
+                        formatPct(peakRoi),
+                        retraceCount,
+                        LADDER_CONFIRM_TICKS);
 
-                if (retraceCount >= 2) {
-                    log.info("【触发阶梯止盈】交易对: {}, 连续 2 次回落跌破 {}% 档位，执行市价止盈平仓!",
-                            position.getSymbol(), formatTier(highestTier));
+                if (retraceCount >= LADDER_CONFIRM_TICKS) {
+                    log.info("【触发阶梯止盈】交易对: {}, 连续 {} 次跌破锁盈线 {}%, 执行市价止盈平仓!",
+                            position.getSymbol(), LADDER_CONFIRM_TICKS, formatPct(trailingFloor));
                     return new EvaluationResult(true, "LADDER_TAKE_PROFIT_" + formatTier(highestTier), highestTier, retraceCount);
                 }
+            } else {
+                // 净收益率回到锁盈线之上，重置回落计数防止累积毛刺误平
+                retraceCount = 0;
+            }
+            return new EvaluationResult(false, null, highestTier, retraceCount);
+        }
+
+        // 3. 尚未突破 +6% 阶梯但峰值已达 +4.0% 以上：激活移动保本底线 (+0.5% 净收益)，杜绝“赚钱单变大亏单”
+        if (peakRoi.compareTo(BREAKEVEN_TRIGGER_PEAK) >= 0) {
+            if (currentRoi.compareTo(BREAKEVEN_FLOOR) < 0) {
+                retraceCount++;
+                log.warn("【移动保本预警】交易对: {}, 峰值曾达 {}%，现净收益回落至 {}% (< +0.5% 保本线), 第 {}/{} 次确认",
+                        position.getSymbol(), formatPct(peakRoi), formatPct(currentRoi), retraceCount, BREAKEVEN_CONFIRM_TICKS);
+                if (retraceCount >= BREAKEVEN_CONFIRM_TICKS) {
+                    log.info("【触发移动保本平仓】交易对: {}, 保护已得利润与本金，执行市价保本平仓!", position.getSymbol());
+                    return new EvaluationResult(true, "BREAKEVEN_PROTECT_CLOSE", highestTier, retraceCount);
+                }
+            } else {
+                retraceCount = 0;
             }
         }
 
@@ -75,5 +111,9 @@ public class LadderRetraceProfitRule {
 
     private String formatTier(BigDecimal tier) {
         return tier.multiply(BigDecimal.valueOf(100)).setScale(0, RoundingMode.HALF_UP).toPlainString() + "PCT";
+    }
+
+    private String formatPct(BigDecimal ratio) {
+        return ratio.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP).toPlainString();
     }
 }
