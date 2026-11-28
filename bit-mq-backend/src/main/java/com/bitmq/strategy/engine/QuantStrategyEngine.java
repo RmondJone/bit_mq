@@ -31,6 +31,7 @@ import com.bitmq.strategy.scanner.CandidateCoinScanner;
 import com.bitmq.strategy.service.LivePositionSyncService;
 import com.bitmq.strategy.statemachine.StrategyState;
 import com.bitmq.market.client.MarketWebSocketClient;
+import jakarta.annotation.PostConstruct;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -73,19 +74,33 @@ public class QuantStrategyEngine {
     private final MarketWebSocketClient marketWebSocketClient;
     private final LivePositionSyncService livePositionSyncService;
 
-    private static final long GLOBAL_OPEN_MIN_INTERVAL_MS = 120_000L; // 两次开仓最小间隔 2 分钟，防止同向扎堆
+    private static final long GLOBAL_OPEN_MIN_INTERVAL_MS = 30_000L; // 两次开仓最小间隔 30 秒，防止瞬时同向扎堆
     private static final int MAX_SAME_SIDE_POSITIONS = 2; // 同一多/空方向最多同时持有 2 仓，控制相关性风险
     private static final long STOP_LOSS_COOLDOWN_MS = 60 * 60 * 1000L; // 止损后冷却 60 分钟
     private static final long TAKE_PROFIT_COOLDOWN_MS = 15 * 60 * 1000L; // 止盈/保本后冷却 15 分钟
-    private static final long HOLD_OR_INTERCEPT_COOLDOWN_MS = 3 * 60 * 1000L; // 观望/门禁拦截冷却 3 分钟
+    private static final long HOLD_OR_INTERCEPT_COOLDOWN_MS = 60 * 1000L; // 观望/门禁拦截冷却 60 秒，维持快速轮巡
     private static final long DYNAMIC_EXIT_COOLDOWN_MS = 30 * 60 * 1000L; // AI 趋势反转主动平仓冷却 30 分钟
     private static final long EXIT_REVIEW_INTERVAL_MS = 15 * 60 * 1000L; // 持仓期动态退出检查间隔 15 分钟
 
     private final AtomicReference<StrategyState> currentState = new AtomicReference<>(StrategyState.IDLE);
     private volatile long lastTradeScanTime = 0L;
     private volatile long lastSuccessfulOpenTimeMs = 0L;
-    private volatile LocalDate circuitBreakerTrippedDate = null;
     private final ConcurrentHashMap<Long, Long> lastPositionExitReviewMs = new ConcurrentHashMap<>();
+
+    @PostConstruct
+    public void clearLegacyCircuitBreakerOnBoot() {
+        try {
+            StrategyConfig config = strategyConfigMapper.selectById(1L);
+            if (config != null && Integer.valueOf(1).equals(config.getCircuitBreakerActive())) {
+                strategyConfigMapper.update(null, new LambdaUpdateWrapper<StrategyConfig>()
+                        .eq(StrategyConfig::getId, 1L)
+                        .set(StrategyConfig::getCircuitBreakerActive, 0));
+                log.info("【策略引擎】启动清理历史熔断标记完成，策略保持 24 小时持续扫描运行");
+            }
+        } catch (Exception e) {
+            log.warn("【策略引擎】启动清理历史熔断标记异常: {}", e.getMessage());
+        }
+    }
 
     @Getter
     @AllArgsConstructor
@@ -143,7 +158,6 @@ public class QuantStrategyEngine {
                 .set(StrategyConfig::getCircuitBreakerActive, 0));
         StrategyConfig config = getOrCreateConfig();
         lastTradeScanTime = 0L;
-        circuitBreakerTrippedDate = null;
         currentState.set(StrategyState.SCANNING);
         if (config.getTargetSymbols() != null && !config.getTargetSymbols().trim().isEmpty()) {
             marketWebSocketClient.registerSymbols(Arrays.asList(config.getTargetSymbols().split(",")));
@@ -232,12 +246,6 @@ public class QuantStrategyEngine {
             currentState.set(anyLocked ? StrategyState.PROFIT_LADDER_LOCKED : StrategyState.MONITORING_NORMAL);
         }
 
-        // 3.5 单日净回撤与连续亏损熔断检查（次日零点自动解除，或由用户手动重启解除）
-        if (checkAndHandleCircuitBreaker(latestStateCheck, gateway)) {
-            currentState.set(StrategyState.CIRCUIT_BREAKER_DEFENSE);
-            return;
-        }
-
         // 4. 并发多持仓与新机会扫描：检查持仓数量是否未达上限 (默认 2)
         int maxPositions = (config.getMaxActivePositions() != null && config.getMaxActivePositions() > 0)
                 ? config.getMaxActivePositions() : 2;
@@ -249,46 +257,6 @@ public class QuantStrategyEngine {
                     : Collections.emptySet();
             scanAndExecuteNewTrade(gateway, config, holdingSymbols, activePositions);
         }
-    }
-
-    private boolean checkAndHandleCircuitBreaker(StrategyConfig config, ExchangeGateway gateway) {
-        LocalDate today = LocalDate.now();
-        if (Integer.valueOf(1).equals(config.getCircuitBreakerActive())) {
-            if (circuitBreakerTrippedDate != null && circuitBreakerTrippedDate.isBefore(today)) {
-                strategyConfigMapper.update(null, new LambdaUpdateWrapper<StrategyConfig>()
-                        .eq(StrategyConfig::getId, 1L)
-                        .set(StrategyConfig::getCircuitBreakerActive, 0));
-                config.setCircuitBreakerActive(0);
-                circuitBreakerTrippedDate = null;
-                log.info("【风控熔断解除】进入新交易日 {}，单日熔断状态已自动重置", today);
-                return false;
-            }
-            return true;
-        }
-
-        BigDecimal totalBalance = gateway.getAccountBalanceUsdt();
-        TodayPnlStats todayStats = calculateTodayPnl(totalBalance);
-        boolean drawdownBreached = riskGuard.isDailyDrawdownBreached(todayStats.getTodayPnl(), totalBalance);
-
-        LocalDateTime startOfDay = LocalDateTime.of(today, LocalTime.MIN);
-        List<TradeOrder> todayCloseDesc = tradeOrderMapper.selectList(
-                new LambdaQueryWrapper<TradeOrder>()
-                        .eq(TradeOrder::getAction, "CLOSE")
-                        .ge(TradeOrder::getCreateTime, startOfDay)
-                        .orderByDesc(TradeOrder::getCreateTime)
-                        .last("LIMIT 10")
-        );
-        boolean consecutiveLossBreached = riskGuard.isConsecutiveLossesBreached(todayCloseDesc);
-
-        if (drawdownBreached || consecutiveLossBreached) {
-            strategyConfigMapper.update(null, new LambdaUpdateWrapper<StrategyConfig>()
-                    .eq(StrategyConfig::getId, 1L)
-                    .set(StrategyConfig::getCircuitBreakerActive, 1));
-            config.setCircuitBreakerActive(1);
-            circuitBreakerTrippedDate = today;
-            return true;
-        }
-        return false;
     }
 
     private void monitorActivePosition(TradingPosition position, ExchangeGateway gateway, StrategyConfig config) {
@@ -553,8 +521,8 @@ public class QuantStrategyEngine {
                 coinScanner.putCooldown(selectedSymbol, HOLD_OR_INTERCEPT_COOLDOWN_MS, "置信度低于" + QuantBrainService.CONFIDENCE_THRESHOLD + "%");
             }
         } else {
-            // 研判结果为 HOLD 观望防守或风控拦截，加入 3 分钟轮巡观察冷却
-            log.info("【候选币轮巡调度】币种: {} 决策为 HOLD 观望，加入 3 分钟冷却，下一轮调度其他候选币", selectedSymbol);
+            // 研判结果为 HOLD 观望防守或风控拦截，加入 60 秒轮巡观察冷却
+            log.info("【候选币轮巡调度】币种: {} 决策为 HOLD 观望，加入 60 秒冷却，下一轮调度其他候选币", selectedSymbol);
             coinScanner.putCooldown(selectedSymbol, HOLD_OR_INTERCEPT_COOLDOWN_MS, "研判为观望HOLD");
         }
     }

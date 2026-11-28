@@ -49,7 +49,7 @@ public class QuantBrainService {
 
     public static final int CONFIDENCE_THRESHOLD = 80;
     public static final int EXIT_CONFIDENCE_THRESHOLD = 75;
-    private static final double MIN_STRONG_SPACE_PCT = 0.010; // 开仓方向距最近[强]阻击位至少 1.0% 空间
+    private static final double MIN_STRONG_SPACE_PCT = 0.008; // 开仓方向距最近[强]阻击位至少 0.8% 空间
     private static final BigDecimal LONG_RSI_OVERBOUGHT_LIMIT = new BigDecimal("70.0");
     private static final BigDecimal SHORT_RSI_OVERSOLD_LIMIT = new BigDecimal("32.0");
 
@@ -567,7 +567,7 @@ public class QuantBrainService {
                 if (nearestStrongDist >= 0.0 && nearestStrongDist < MIN_STRONG_SPACE_PCT) {
                     String distPctStr = BigDecimal.valueOf(nearestStrongDist * 100.0)
                             .setScale(2, RoundingMode.HALF_UP).toPlainString();
-                    return String.format("%s 方向距最近[强]%s仅 %s%% (< 1.00%%)，贴脸阻击位盈亏比不足，硬风控拦截",
+                    return String.format("%s 方向距最近[强]%s仅 %s%% (< 0.80%%)，贴脸阻击位盈亏比不足，硬风控拦截",
                             isLong ? "做多" : "做空", isLong ? "阻力" : "支撑", distPctStr);
                 }
             }

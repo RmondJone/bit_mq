@@ -14,17 +14,14 @@ flowchart TD
 
     CheckRunning -- 否 --> EndLoop(["结束本轮轮询"])
     CheckRunning -- 是 --> MonitorOpen["同步交易所真实持仓并全量监控现有持仓<br/>(ATR止损 / 移动保本 / 阶梯止盈 / 动态离场巡检)"]
-    MonitorOpen --> CheckBreaker{"触发单日熔断?<br/>(单日净亏损 <= -5% 或当日连续亏损 >= 3笔)"}
-    CheckBreaker -- 是 --> BreakerDefense["进入 CIRCUIT_BREAKER_DEFENSE 熔断防守<br/>暂停开新仓(次日零点或手动重启解除)"] --> EndLoop
-
-    CheckBreaker -- 否 --> CheckHoldingCount{"活动持仓数量 < 最大允许持仓数 maxActivePositions (默认2)?"}
+    MonitorOpen --> CheckHoldingCount{"活动持仓数量 < 最大允许持仓数 maxActivePositions (默认2)?"}
     CheckHoldingCount -- 否 (仓位已满) --> EndLoop
-    CheckHoldingCount -- 是 (存在空闲槽位) --> CheckGlobalInterval{"距上次成功开仓 >= 全局间隔 120秒?"}
+    CheckHoldingCount -- 是 (存在空闲槽位) --> CheckGlobalInterval{"距上次成功开仓 >= 全局间隔 30秒?"}
     CheckGlobalInterval -- 否 --> EndLoop
 
     CheckGlobalInterval -- 是 --> ReadTf["读取策略配置 K 线周期组合 klineTimeframes<br/>(支持 1m/5m/15m/1h/4h/1d 多选，默认 15m,1h,4h)"]
     ReadTf --> ScanCandidate["扫描候选币种列表 (targetSymbols)"]
-    ScanCandidate --> FilterExcluded["过滤不支持交易对、已持仓币种 (holdingSymbols)<br/>与冷却期币种 (止损60m / AI离场30m / 止盈保本15m / 观望拦截3m)"]
+    ScanCandidate --> FilterExcluded["过滤不支持交易对、已持仓币种 (holdingSymbols)<br/>与冷却期币种 (止损60m / AI离场30m / 止盈保本15m / 观望拦截60s)"]
     FilterExcluded --> CheckAvailableCoins{"是否有可开仓的目标候选币?"}
     CheckAvailableCoins -- 否 --> EndLoop
 
@@ -32,7 +29,7 @@ flowchart TD
     CheckThrottle -- 否 --> EndLoop
 
     CheckThrottle -- 是 --> CalcMtfScore["拉取多周期真实 K 线 (300根/周期) 并联合动量打分<br/>选出最优候选币种 (activeSymbol)"]
-    CalcMtfScore --> BuildTopDownPrompt["构建自上而下 (Top-Down) 多周期 Prompt:<br/>严禁 CHOPPY 震荡追单与贴脸阻击位(<1.0%)开仓<br/>注入精确指标 + 近期紧凑 OHLCV + 跨周期关键价位"]
+    CalcMtfScore --> BuildTopDownPrompt["构建自上而下 (Top-Down) 多周期 Prompt:<br/>严禁 CHOPPY 震荡追单与贴脸阻击位(<0.8%)开仓<br/>注入精确指标 + 近期紧凑 OHLCV + 跨周期关键价位"]
     BuildTopDownPrompt --> EvalBrain["调用大模型大脑 QuantBrainService.evaluateSymbol"]
     EvalBrain --> ModelCount{"配置的大模型数量?"}
 
@@ -43,15 +40,15 @@ flowchart TD
     %% 双模型交叉验证
     ModelCount -- 双模型 --> DualLLM["Model A 与 Model B 双模型独立推演"]
     DualLLM --> CheckDirection{"两模型方向是否完全一致? (同为 BUY_LONG 或同为 SELL_SHORT)"}
-    CheckDirection -- 否 (分歧) --> HoldDualDiff["降级为 HOLD (双模型分歧拦截，冷却 3m)"] --> EndLoop
+    CheckDirection -- 否 (分歧) --> HoldDualDiff["降级为 HOLD (双模型分歧拦截，冷却 60s)"] --> EndLoop
     CheckDirection -- 是 (共识) --> HardGate
 
     %% 代码层硬风控门禁
-    HardGate{"代码层硬风控门禁 validateHardEntryRiskGates:<br/>1. 置信度 >= 80% (单模型及双模型均满足)<br/>2. BlackSwanRiskGuard 点差 <= 0.3% 且杠杆 1x~10x<br/>3. 非 CHOPPY / EXTREME_VOLATILE 震荡极端体制<br/>4. 非大周期明确主趋势逆势 & 非结构周期 RSI>70/<32 极值<br/>5. 开仓方向距最近 [强] 阻击位空间 >= 1.0%"}
+    HardGate{"代码层硬风控门禁 validateHardEntryRiskGates:<br/>1. 置信度 >= 80% (单模型及双模型均满足)<br/>2. BlackSwanRiskGuard 点差 <= 0.3% 且杠杆 1x~10x<br/>3. 非 CHOPPY / EXTREME_VOLATILE 震荡极端体制<br/>4. 非大周期明确主趋势逆势 & 非结构周期 RSI>70/<32 极值<br/>5. 开仓方向距最近 [强] 阻击位空间 >= 0.8%"}
 
-    HardGate -- 不通过 --> InterceptHard["代码硬风控拦截 (强制降级 HOLD，冷却 3m)"] --> EndLoop
+    HardGate -- 不通过 --> InterceptHard["代码硬风控拦截 (强制降级 HOLD，冷却 60s)"] --> EndLoop
     HardGate -- 通过 --> CheckSameSide{"同方向(LONG/SHORT)持仓数 < 2仓上限?"}
-    CheckSameSide -- 否 --> InterceptCorr["相关性风控拦截 (防同向扎堆，冷却 3m)"] --> EndLoop
+    CheckSameSide -- 否 --> InterceptCorr["相关性风控拦截 (防同向扎堆，冷却 60s)"] --> EndLoop
 
     %% 资金预算与槽位均分仓控 (保持不变)
     CheckSameSide -- 是 --> CalcSafetyBuffer["核算风控安全垫与可投预算:<br/>safetyBuffer = max(可用余额 * 15%, 5 USDT)<br/>investableBudget = 可用余额 - safetyBuffer"]
@@ -71,13 +68,13 @@ flowchart TD
 ### 2. 开仓节点核心说明
 1. **并发槽位管理与相关性防扎堆**：
    * 支持多币种并发持仓（默认最大 `2` 仓，可配置 `1~5` 仓），已持仓币种（`holdingSymbols`）严格排他不重复加仓；
-   * **全局开仓冷却 & 同向并发上限**：任意两笔开仓之间至少间隔 **`120 秒`**，且同一方向（`LONG` 或 `SHORT`）同时最多持有 **`2` 仓**，防止主流加密资产在 3~5 分钟内全仓押向同一侧，见 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java#L445-L558)。
+   * **全局开仓冷却 & 同向并发上限**：任意两笔开仓之间至少间隔 **`30 秒`**，且同一方向（`LONG` 或 `SHORT`）同时最多持有 **`2` 仓**，防止主流加密资产在瞬时内全仓押向同一侧，见 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java#L492-L606)。
 2. **多周期真实 K 线与防追单 Top-Down 研判**：
    * 按配置周期（默认 `15m, 1h, 4h`）从交易所拉取最近 **300 根真实历史 K 线** 计算 `EMA(20/50/200)`、`RSI(14)`、`MACD`、`ATR(14)`、布林带、局部量比与跨周期 `[强]/[短]` 阻击位，见 [MarketDataService.java](bit-mq-backend/src/main/java/com/bitmq/market/service/MarketDataService.java#L366-L699) 与 [QuantPromptBuilder.java](bit-mq-backend/src/main/java/com/bitmq/brain/prompt/QuantPromptBuilder.java#L36-L86)；
-   * 提示词严禁 `CHOPPY` 震荡市追单，取消旧版“放量突破豁免空间限制”漏洞，明确要求开仓方向距下一 `[强]` 阻击位空间 **`>= 1.0%`**，且拒绝中周期 `RSI > 70` 追高 / `RSI < 32` 地板追空。
+   * 提示词严禁 `CHOPPY` 震荡市追单，取消旧版“放量突破豁免空间限制”漏洞，明确要求开仓方向距下一 `[强]` 阻击位空间 **`>= 0.8%`**，且拒绝中周期 `RSI > 70` 追高 / `RSI < 32` 地板追空。
 3. **多周期选币、节流与分级冷却**：
    * 依据最小选中周期动态节流（`1m→15s`、`5m→20s`、`15m→30s`、`1h→45s`、`4h/1d→60s`）；
-   * 分级冷却保护：**止损冷却 `60 分钟`**、**AI 动态反转平仓冷却 `30 分钟`**、**止盈/保本冷却 `15 分钟`**、**观望 `HOLD`/风控拦截冷却 `3 分钟`**，见 [CandidateCoinScanner.java](bit-mq-backend/src/main/java/com/bitmq/strategy/scanner/CandidateCoinScanner.java#L27-L115)。
+   * 分级冷却保护：**止损冷却 `60 分钟`**、**AI 动态反转平仓冷却 `30 分钟`**、**止盈/保本冷却 `15 分钟`**、**观望 `HOLD`/风控拦截冷却 `60 秒`**，见 [CandidateCoinScanner.java](bit-mq-backend/src/main/java/com/bitmq/strategy/scanner/CandidateCoinScanner.java#L27-L115)。
 4. **代码层硬风控门禁（不轻信 LLM 主观打分）**：
    * 即使大模型给出 `>= 80%` 置信度，仍由 [QuantBrainService.java](bit-mq-backend/src/main/java/com/bitmq/brain/service/QuantBrainService.java#L496-L580) 的 `validateHardEntryRiskGates` 执行代码级硬校验：
      * 双模型模式需方向 100% 一致且各自与均值均 `>= 80%`；
@@ -85,10 +82,10 @@ flowchart TD
      * `marketRegime` 为 `CHOPPY` 或 `EXTREME_VOLATILE` 直接拦截；
      * 大周期明确多/空排列时直接拦截逆势反向开单；
      * 结构周期 `RSI > 70` 拦截追多、`RSI < 32` 拦截追空；
-     * 通过 `findNearestStrongObstacleDistancePct` 实算距最近 `[强]` 支撑/阻力距离 `< 1.0%` 直接拦截。
-5. **纯代码 ATR 动态止损与单日熔断防守**：
+     * 通过 `findNearestStrongObstacleDistancePct` 实算距最近 `[强]` 支撑/阻力距离 `< 0.8%` 直接拦截。
+5. **纯代码 ATR 动态止损（24 小时持续运行无日熔断阻断）**：
    * 开仓杠杆与止损由 [HardStopLossRule.java](bit-mq-backend/src/main/java/com/bitmq/strategy/rule/HardStopLossRule.java#L35-L84) 纯代码确定性计算：按结构周期（优先 `1h`）`2.0x ATR`（价格止损距限制在 `1.2%~4.5%`）与硬止损上限（`-10%`）取严，同步下发交易所止损条件单；
-   * 接入 [BlackSwanRiskGuard.java](bit-mq-backend/src/main/java/com/bitmq/strategy/risk/BlackSwanRiskGuard.java#L41-L76) 单日净回撤 **`-5.0%`** 及当日**连续亏损 `3` 笔**双熔断，触发后进入 `CIRCUIT_BREAKER_DEFENSE` 停止新开仓，见 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java#L254-L292)。
+   * 策略引擎不设单日净回撤或连亏停机熔断，保持 24 小时全天候扫描捕捉市场机会（仅在黑天鹅点差/杠杆异常与单币种分级冷却期间跳过）。
 6. **动态槽位资金分配与 15% 安全垫**：
    * 自动扣除 **$15\%$ 或最低 $5\text{ USDT}$** 作为安全缓冲垫，剩余预算由可用槽位均分，单仓最低保证不低于 `minMarginAmount`（默认 `10 USDT`），见 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java#L562-L615)。
 
