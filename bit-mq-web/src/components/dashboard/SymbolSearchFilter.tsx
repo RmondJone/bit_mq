@@ -269,7 +269,9 @@ export function SymbolSearchFilter({
     return (
       <div
         className={`absolute ${
-          fullWidth ? 'left-0 sm:left-auto right-0 w-full sm:w-80' : 'right-0 w-72 sm:w-80'
+          fullWidth
+            ? 'left-0 sm:left-auto right-0 w-[min(20rem,calc(100vw-2rem))] sm:w-80'
+            : 'left-0 sm:left-auto sm:right-0 w-[min(19rem,calc(100vw-2.5rem))] sm:w-80'
         } top-full mt-1.5 bg-crypto-card border border-crypto-border rounded-lg shadow-2xl z-50 overflow-hidden`}
       >
         <div className="p-2 border-b border-gray-800">

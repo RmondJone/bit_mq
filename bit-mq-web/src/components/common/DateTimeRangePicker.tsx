@@ -361,7 +361,7 @@ export function DateTimeRangePicker({
 
       {/* 下拉面板浮层 */}
       {isOpen && (
-        <div className="absolute right-0 sm:left-0 top-full mt-1.5 w-80 sm:w-[360px] bg-crypto-card border border-crypto-border rounded-xl shadow-2xl z-50 overflow-hidden">
+        <div className="absolute left-0 right-0 sm:right-auto top-full mt-1.5 w-full sm:w-[360px] bg-crypto-card border border-crypto-border rounded-xl shadow-2xl z-50 overflow-hidden">
           {renderPresetButtons()}
           {renderCustomInputs()}
           {renderFooterBar()}

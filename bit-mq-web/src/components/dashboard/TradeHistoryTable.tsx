@@ -7,6 +7,7 @@ import { TradeOrderItem } from '@/lib/modules/quant/models/response/orderHistory
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 import { formatAdaptivePrice } from '@/lib/utils/format';
 import { SymbolSearchFilter } from './SymbolSearchFilter';
+import { OrderMobileCard } from '@/components/order/OrderMobileCard';
 
 // 注释：历史开仓与平仓成交订单表格
 // 时间：2026/11/25
@@ -79,17 +80,20 @@ export function TradeHistoryTable() {
           )}
         </div>
 
-        <div className="flex items-center gap-3 flex-wrap">
-          <SymbolSearchFilter
-            value={filterSymbol}
-            onChange={handleFilterSymbolChange}
-          />
+        <div className="flex items-center gap-2 sm:gap-3 w-full sm:w-auto">
+          <div className="flex-1 sm:flex-initial min-w-0">
+            <SymbolSearchFilter
+              value={filterSymbol}
+              onChange={handleFilterSymbolChange}
+              fullWidth
+            />
+          </div>
 
           <button
             type="button"
             onClick={fetchOrders}
             disabled={loading}
-            className="p-1 text-gray-400 hover:text-white transition-all"
+            className="p-1.5 sm:p-1 rounded-lg sm:rounded bg-gray-800/70 sm:bg-transparent text-gray-400 hover:text-white transition-all shrink-0 border border-gray-700 sm:border-0"
             title="刷新数据"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -97,7 +101,7 @@ export function TradeHistoryTable() {
 
           <Link
             href="/order-history"
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-blue-950/60 hover:bg-blue-900/60 text-blue-300 hover:text-blue-200 border border-blue-800/70 text-xs font-semibold transition-colors group"
+            className="flex items-center gap-1 px-2.5 py-1.5 sm:py-1 rounded-lg sm:rounded bg-blue-950/60 hover:bg-blue-900/60 text-blue-300 hover:text-blue-200 border border-blue-800/70 text-xs font-semibold transition-colors group shrink-0 whitespace-nowrap"
           >
             <span>查看更多</span>
             <ExternalLink className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
@@ -155,7 +159,7 @@ export function TradeHistoryTable() {
     );
   }
 
-  // 注释：渲染订单数据表格
+  // 注释：渲染订单数据表格（移动端 App 卡片列表 + 桌面端完整表格）
   function renderOrderList() {
     if (orders.length === 0) {
       return (
@@ -166,31 +170,41 @@ export function TradeHistoryTable() {
     }
 
     return (
-      <div className="overflow-x-auto mt-3">
-        <table className="w-full text-left text-xs font-mono">
-          <thead className="text-[11px] text-gray-400 border-b border-gray-800">
-            <tr>
-              <th className="pb-2 pr-3">时间</th>
-              <th className="pb-2 pr-3">交易对</th>
-              <th className="pb-2 pr-3">交易所</th>
-              <th className="pb-2 pr-3">动作/方向</th>
-              <th className="pb-2 pr-3">开仓均价</th>
-              <th className="pb-2 pr-3">成交均价</th>
-              <th className="pb-2 pr-3">成交数量</th>
-              <th className="pb-2 pr-3">实现盈亏</th>
-              <th className="pb-2">触发原因</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-800/60 text-gray-300">
-            {orders.map(renderOrderRow)}
-          </tbody>
-        </table>
-      </div>
+      <>
+        {/* 移动端 App 卡片列表 */}
+        <div className="md:hidden space-y-2.5 mt-3">
+          {orders.map((item) => (
+            <OrderMobileCard key={item.id} item={item} />
+          ))}
+        </div>
+
+        {/* 桌面端数据表格 */}
+        <div className="hidden md:block overflow-x-auto mt-3">
+          <table className="w-full text-left text-xs font-mono">
+            <thead className="text-[11px] text-gray-400 border-b border-gray-800">
+              <tr>
+                <th className="pb-2 pr-3">时间</th>
+                <th className="pb-2 pr-3">交易对</th>
+                <th className="pb-2 pr-3">交易所</th>
+                <th className="pb-2 pr-3">动作/方向</th>
+                <th className="pb-2 pr-3">开仓均价</th>
+                <th className="pb-2 pr-3">成交均价</th>
+                <th className="pb-2 pr-3">成交数量</th>
+                <th className="pb-2 pr-3">实现盈亏</th>
+                <th className="pb-2">触发原因</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-800/60 text-gray-300">
+              {orders.map(renderOrderRow)}
+            </tbody>
+          </table>
+        </div>
+      </>
     );
   }
 
   return (
-    <div className="bg-crypto-card border border-crypto-border rounded-xl p-5 shadow-lg">
+    <div className="bg-crypto-card border border-crypto-border rounded-2xl md:rounded-xl p-4 md:p-5 shadow-lg">
       {renderHeaderBar()}
       {renderOrderList()}
     </div>

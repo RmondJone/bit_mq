@@ -803,14 +803,14 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-2xl bg-crypto-card border border-crypto-border rounded-xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-crypto-border flex-shrink-0">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-crypto-green" />
-            <h2 className="text-base font-bold text-white">系统运行时参数与模型密钥配置中心</h2>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-2 sm:p-4">
+      <div className="w-full max-w-2xl bg-crypto-card border border-crypto-border rounded-2xl sm:rounded-xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 max-h-[92vh] sm:max-h-[90vh] flex flex-col">
+        <div className="flex items-center justify-between px-4 py-3.5 sm:px-6 sm:py-4 border-b border-crypto-border flex-shrink-0 gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldCheck className="w-5 h-5 text-crypto-green shrink-0" />
+            <h2 className="text-sm sm:text-base font-bold text-white truncate">系统运行时参数与密钥配置中心</h2>
           </div>
-          <button onClick={onClose} className="text-gray-400 hover:text-white transition-all">
+          <button onClick={onClose} className="text-gray-400 hover:text-white transition-all p-1 rounded-lg hover:bg-gray-800 shrink-0">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -819,40 +819,43 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
         <div className="flex border-b border-crypto-border bg-gray-900/60 text-xs flex-shrink-0">
           <button
             onClick={() => setActiveTab('EXCHANGE')}
-            className={`flex-1 py-3 font-semibold flex items-center justify-center gap-2 border-b-2 transition-all ${
+            className={`flex-1 py-3 px-2 font-semibold flex items-center justify-center gap-1.5 sm:gap-2 border-b-2 transition-all ${
               activeTab === 'EXCHANGE'
                 ? 'border-yellow-500 text-yellow-400 bg-crypto-card'
                 : 'border-transparent text-gray-400 hover:text-gray-200'
             }`}
           >
-            <Key className="w-4 h-4" />
-            交易所 API Key 与测试网配置
+            <Key className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+            <span className="sm:hidden">交易所</span>
+            <span className="hidden sm:inline">交易所 API Key 与测试网配置</span>
           </button>
           <button
             onClick={() => setActiveTab('LLM')}
-            className={`flex-1 py-3 font-semibold flex items-center justify-center gap-2 border-b-2 transition-all ${
+            className={`flex-1 py-3 px-2 font-semibold flex items-center justify-center gap-1.5 sm:gap-2 border-b-2 transition-all ${
               activeTab === 'LLM'
                 ? 'border-purple-500 text-purple-400 bg-crypto-card'
                 : 'border-transparent text-gray-400 hover:text-gray-200'
             }`}
           >
-            <Cpu className="w-4 h-4" />
-            大模型 Key / 选型 / 双LLM交叉验证
+            <Cpu className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+            <span className="sm:hidden">大模型</span>
+            <span className="hidden sm:inline">大模型 Key / 选型 / 双LLM交叉验证</span>
           </button>
           <button
             onClick={() => setActiveTab('SECURITY')}
-            className={`flex-1 py-3 font-semibold flex items-center justify-center gap-2 border-b-2 transition-all ${
+            className={`flex-1 py-3 px-2 font-semibold flex items-center justify-center gap-1.5 sm:gap-2 border-b-2 transition-all ${
               activeTab === 'SECURITY'
                 ? 'border-cyan-500 text-cyan-400 bg-crypto-card'
                 : 'border-transparent text-gray-400 hover:text-gray-200'
             }`}
           >
-            <ShieldCheck className="w-4 h-4" />
-            账户安全与 2FA
+            <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+            <span className="sm:hidden">安全 2FA</span>
+            <span className="hidden sm:inline">账户安全与 2FA</span>
           </button>
         </div>
 
-        <div className="p-6 overflow-y-auto flex-1">
+        <div className="p-4 sm:p-6 overflow-y-auto flex-1">
           {activeTab === 'EXCHANGE' ? (
             <ExchangeSettingsTab isOpen={isOpen} onRefresh={onRefresh} />
           ) : activeTab === 'LLM' ? (

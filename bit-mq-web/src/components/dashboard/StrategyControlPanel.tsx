@@ -391,7 +391,7 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
   // 注释：渲染主开关
   function renderMainToggle() {
     return (
-      <div className="flex items-center justify-between pb-4 border-b border-crypto-border">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-crypto-border">
         <div>
           <div className="text-sm font-bold text-gray-200">策略运行状态</div>
           <div className="text-xs text-gray-400 mt-0.5">
@@ -402,7 +402,7 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
         <button
           onClick={handleToggleStatus}
           disabled={loading}
-          className={`flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-bold text-white shadow-md transition-all ${
+          className={`w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 sm:py-2 rounded-xl sm:rounded-lg text-sm font-bold text-white shadow-md transition-all active:scale-[0.99] ${
             isRunning ? 'bg-crypto-red hover:bg-red-600' : 'bg-crypto-green hover:bg-emerald-600'
           }`}
         >
@@ -426,22 +426,24 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
     const quickPresets = [1, 3, 5, 10, 15, 20];
 
     return (
-      <div className="py-3.5 border-b border-crypto-border text-xs">
-        <div className="flex items-center justify-between mb-2">
-          <div className="flex items-center gap-2">
-            <span className="font-medium text-gray-300">最大逐仓杠杆上限</span>
-            <span className="text-[11px] text-gray-500 font-mono">(LLM 建议杠杆不超过此值，系统风控封顶 10x)</span>
+      <div className="py-4 border-b border-crypto-border text-xs">
+        <div className="flex items-start sm:items-center justify-between gap-2 mb-2">
+          <div className="min-w-0">
+            <span className="font-medium text-gray-300 block sm:inline">最大逐仓杠杆上限</span>
+            <span className="text-[11px] text-gray-500 font-mono block sm:inline sm:ml-2">
+              (LLM 建议不超过此值，封顶 10x)
+            </span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             {isHighRisk ? (
               <span className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-red-950/60 border border-red-700/60 text-red-400 font-semibold">
                 <AlertTriangle className="w-3 h-3" />
-                {isUltraRisk ? '高波动风险' : '中高杠杆'}
+                {isUltraRisk ? '高波动' : '中高杠杆'}
               </span>
             ) : (
               <span className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-700/60 text-emerald-400 font-semibold">
                 <ShieldCheck className="w-3 h-3" />
-                稳健防穿仓
+                稳健
               </span>
             )}
             <span className="text-base font-mono font-extrabold text-yellow-400 px-2 py-0.5 rounded bg-yellow-500/10 border border-yellow-500/30">
@@ -451,7 +453,7 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
         </div>
 
         {/* 范围滑动条 */}
-        <div className="space-y-2 mt-3">
+        <div className="space-y-2.5 mt-3">
           <div className="relative flex items-center">
             <input
               type="range"
@@ -477,28 +479,71 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
           </div>
 
           {/* 快捷档位预设点 */}
-          <div className="flex items-center gap-1.5 pt-1">
-            <span className="text-[11px] text-gray-400 mr-1">快捷档位:</span>
-            {quickPresets.map((lev) => (
-              <button
-                key={lev}
-                onClick={() => {
-                  setLocalLeverage(lev);
-                  handleCommitLeverage(lev);
-                }}
-                disabled={loading}
-                className={`px-2 py-0.5 rounded border text-[11px] font-mono font-bold transition-all ${
-                  localLeverage === lev
-                    ? 'bg-yellow-500/20 border-yellow-500 text-yellow-400'
-                    : 'bg-gray-800/80 border-gray-700 text-gray-400 hover:text-white hover:border-gray-600'
-                }`}
-              >
-                {lev}x
-              </button>
-            ))}
+          <div className="space-y-1.5 sm:space-y-0 sm:flex sm:items-center sm:gap-1.5 pt-1">
+            <span className="text-[11px] text-gray-400 block sm:inline sm:mr-1">快捷档位:</span>
+            <div className="grid grid-cols-6 sm:flex sm:items-center gap-1.5">
+              {quickPresets.map((lev) => (
+                <button
+                  key={lev}
+                  onClick={() => {
+                    setLocalLeverage(lev);
+                    handleCommitLeverage(lev);
+                  }}
+                  disabled={loading}
+                  className={`py-1.5 sm:py-0.5 sm:px-2 rounded-lg sm:rounded border text-[11px] font-mono font-bold transition-all text-center ${
+                    localLeverage === lev
+                      ? 'bg-yellow-500/20 border-yellow-500 text-yellow-400'
+                      : 'bg-gray-800/80 border-gray-700 text-gray-400 hover:text-white hover:border-gray-600'
+                  }`}
+                >
+                  {lev}x
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>
+    );
+  }
+
+  // 注释：渲染动态资金测算条与阻断警告
+  function renderBudgetSummaryBar() {
+    return (
+      <>
+        <div className="mt-3 p-3 sm:p-2.5 rounded-xl sm:rounded-lg bg-gray-950/60 border border-gray-800 grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+          <div className="contents sm:flex sm:items-center sm:gap-3 text-gray-400">
+            <span>
+              可用余额: <strong className="text-gray-200">{availableBalance.toFixed(2)}U</strong>
+            </span>
+            <span className="hidden sm:inline text-gray-600">|</span>
+            <span>
+              安全垫(15%): <strong className="text-gray-400">{safetyBuffer.toFixed(2)}U</strong>
+            </span>
+            <span className="hidden sm:inline text-gray-600">|</span>
+            <span>
+              可投预算: <strong className="text-emerald-400">{investableBudget.toFixed(2)}U</strong>
+            </span>
+          </div>
+
+          <div className="text-gray-400">
+            单仓预计: <strong className="text-yellow-400">~{estimatedPerSlot.toFixed(2)}U</strong>
+          </div>
+        </div>
+
+        {isBudgetExceeded && (
+          <div className="mt-2.5 p-3 rounded-xl sm:rounded-lg bg-red-950/40 border border-red-700/60 flex items-start gap-2.5 text-xs text-red-300 animate-in fade-in duration-200">
+            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="font-bold text-red-200">仓位过多阻断警告</div>
+              <div className="text-[11px] text-red-300/90 leading-relaxed">
+                按当前可用余额 <strong>{availableBalance.toFixed(2)} USDT</strong>（扣除安全垫后预算 <strong>{investableBudget.toFixed(2)} USDT</strong>），
+                同时开 <strong>{localMaxPositions}</strong> 个仓位（单仓最低 <strong>{localMinMargin} USDT</strong>）共需预算 <strong>{totalRequiredBudget.toFixed(2)} USDT</strong>，已超出当前预算！
+                当前资金最多仅能支持 <strong>{maxSupportedPositions}</strong> 个仓位。请减少最大持仓数或调低单仓最低金额，否则策略无法按该标准开仓。
+              </div>
+            </div>
+          </div>
+        )}
+      </>
     );
   }
 
@@ -510,55 +555,55 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
     const marginPresets = [10, 20, 30, 50, 100];
 
     return (
-      <div className="py-3.5 border-b border-crypto-border text-xs">
-        <div className="flex items-center justify-between mb-2">
-          <div className="flex items-center gap-2">
-            <span className="font-medium text-gray-300">并发持仓与单仓资金风控</span>
-            <span className="text-[11px] text-gray-500 font-mono">(1~5 仓可配，单仓最低保底)</span>
+      <div className="py-4 border-b border-crypto-border text-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
+          <div>
+            <span className="font-medium text-gray-300 block sm:inline">并发持仓与单仓资金风控</span>
+            <span className="text-[11px] text-gray-500 font-mono block sm:inline sm:ml-2">
+              (1~5 仓可配，单仓最低保底)
+            </span>
           </div>
 
-          <div className="flex items-center gap-2">
-            {isPositionConfigDirty && (
-              <button
-                onClick={handleSavePositionConfig}
-                disabled={loading || isBudgetExceeded}
-                className={`px-3 py-1 rounded-md text-[11px] font-bold shadow-sm transition-all flex items-center gap-1 ${
-                  isBudgetExceeded
-                    ? 'bg-red-950/40 border border-red-700/60 text-red-400 cursor-not-allowed'
-                    : 'bg-yellow-500 hover:bg-yellow-400 text-gray-950 cursor-pointer'
-                }`}
-              >
-                {loading ? (
-                  <RefreshCw className="w-3 h-3 animate-spin" />
-                ) : isBudgetExceeded ? (
-                  <AlertTriangle className="w-3 h-3" />
-                ) : (
-                  <Check className="w-3 h-3" />
-                )}
-                {isBudgetExceeded ? '资金不足无法保存' : '保存持仓配置'}
-              </button>
-            )}
-          </div>
+          {isPositionConfigDirty && (
+            <button
+              onClick={handleSavePositionConfig}
+              disabled={loading || isBudgetExceeded}
+              className={`w-full sm:w-auto px-3 py-2 sm:py-1 rounded-xl sm:rounded-md text-[11px] font-bold shadow-sm transition-all flex items-center justify-center gap-1 ${
+                isBudgetExceeded
+                  ? 'bg-red-950/40 border border-red-700/60 text-red-400 cursor-not-allowed'
+                  : 'bg-yellow-500 hover:bg-yellow-400 text-gray-950 cursor-pointer'
+              }`}
+            >
+              {loading ? (
+                <RefreshCw className="w-3 h-3 animate-spin" />
+              ) : isBudgetExceeded ? (
+                <AlertTriangle className="w-3 h-3" />
+              ) : (
+                <Check className="w-3 h-3" />
+              )}
+              {isBudgetExceeded ? '资金不足无法保存' : '保存持仓配置'}
+            </button>
+          )}
         </div>
 
         {/* 持仓数与单仓金额两列网格 */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
           {/* 左侧：最大并发持仓数量 */}
-          <div className="bg-gray-900/60 border border-crypto-border rounded-lg p-3">
-            <div className="flex items-center justify-between mb-2">
+          <div className="bg-gray-900/60 border border-crypto-border rounded-xl sm:rounded-lg p-3">
+            <div className="flex items-center justify-between mb-2.5">
               <span className="text-gray-400 font-medium">最大允许持仓数量</span>
               <span className="text-sm font-mono font-bold text-yellow-400 px-2 py-0.5 rounded bg-yellow-500/10 border border-yellow-500/30">
                 {localMaxPositions} 仓
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5 pt-1">
+            <div className="grid grid-cols-5 gap-1.5 pt-0.5">
               {positionPresets.map((count) => (
                 <button
                   key={count}
                   onClick={() => setLocalMaxPositions(count)}
                   disabled={loading}
-                  className={`px-3 py-1 rounded border text-[11px] font-mono font-bold transition-all ${
+                  className={`py-1.5 sm:py-1 rounded-lg sm:rounded border text-[11px] font-mono font-bold transition-all text-center ${
                     localMaxPositions === count
                       ? 'bg-yellow-500/20 border-yellow-500 text-yellow-400 shadow-sm'
                       : 'bg-gray-800/80 border-gray-700 text-gray-400 hover:text-white hover:border-gray-600'
@@ -571,8 +616,8 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
           </div>
 
           {/* 右侧：单仓最低开仓金额 (USDT) */}
-          <div className="bg-gray-900/60 border border-crypto-border rounded-lg p-3">
-            <div className="flex items-center justify-between mb-2">
+          <div className="bg-gray-900/60 border border-crypto-border rounded-xl sm:rounded-lg p-3">
+            <div className="flex items-center justify-between mb-2.5">
               <span className="text-gray-400 font-medium">单仓最低保证金</span>
               <div className="flex items-center gap-1">
                 <input
@@ -589,13 +634,13 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 pt-1">
+            <div className="grid grid-cols-5 gap-1.5 pt-0.5">
               {marginPresets.map((margin) => (
                 <button
                   key={margin}
                   onClick={() => setLocalMinMargin(margin)}
                   disabled={loading}
-                  className={`px-2.5 py-1 rounded border text-[11px] font-mono font-bold transition-all ${
+                  className={`py-1.5 sm:py-1 rounded-lg sm:rounded border text-[11px] font-mono font-bold transition-all text-center ${
                     localMinMargin === margin
                       ? 'bg-yellow-500/20 border-yellow-500 text-yellow-400 shadow-sm'
                       : 'bg-gray-800/80 border-gray-700 text-gray-400 hover:text-white hover:border-gray-600'
@@ -608,41 +653,7 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
           </div>
         </div>
 
-        {/* 动态资金测算条 */}
-        <div className="mt-3 p-2.5 rounded-lg bg-gray-950/60 border border-gray-800 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-          <div className="flex items-center gap-3 text-gray-400">
-            <span>
-              可用余额: <strong className="text-gray-200">{availableBalance.toFixed(2)}U</strong>
-            </span>
-            <span className="text-gray-600">|</span>
-            <span>
-              风控安全垫(15%): <strong className="text-gray-400">{safetyBuffer.toFixed(2)}U</strong>
-            </span>
-            <span className="text-gray-600">|</span>
-            <span>
-              可投总预算: <strong className="text-emerald-400">{investableBudget.toFixed(2)}U</strong>
-            </span>
-          </div>
-
-          <div className="text-gray-400">
-            预计单仓分配: <strong className="text-yellow-400">~{estimatedPerSlot.toFixed(2)} USDT</strong>
-          </div>
-        </div>
-
-        {/* 阻断警告提示 */}
-        {isBudgetExceeded && (
-          <div className="mt-2.5 p-3 rounded-lg bg-red-950/40 border border-red-700/60 flex items-start gap-2.5 text-xs text-red-300 animate-in fade-in duration-200">
-            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <div className="font-bold text-red-200">仓位过多阻断警告</div>
-              <div className="text-[11px] text-red-300/90 leading-relaxed">
-                按当前可用余额 <strong>{availableBalance.toFixed(2)} USDT</strong>（扣除安全垫后预算 <strong>{investableBudget.toFixed(2)} USDT</strong>），
-                同时开 <strong>{localMaxPositions}</strong> 个仓位（单仓最低 <strong>{localMinMargin} USDT</strong>）共需预算 <strong>{totalRequiredBudget.toFixed(2)} USDT</strong>，已超出当前预算！
-                当前资金最多仅能支持 <strong>{maxSupportedPositions}</strong> 个仓位。请减少最大持仓数或调低单仓最低金额，否则策略无法按该标准开仓。
-              </div>
-            </div>
-          </div>
-        )}
+        {renderBudgetSummaryBar()}
       </div>
     );
   }
@@ -650,17 +661,19 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
   // 注释：渲染 LLM 多周期 K 线组合选择器
   function renderKlineTimeframeSettings() {
     return (
-      <div className="py-3.5 border-b border-crypto-border text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-          <div className="flex items-center gap-2">
-            <span className="font-medium text-gray-300">LLM 多周期 K 线决策组合</span>
-            <span className="text-[11px] text-gray-500 font-mono">(可选 1~4 个，建议大+中+小组合)</span>
+      <div className="py-4 border-b border-crypto-border text-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
+          <div>
+            <span className="font-medium text-gray-300 block sm:inline">LLM 多周期 K 线决策组合</span>
+            <span className="text-[11px] text-gray-500 font-mono block sm:inline sm:ml-2">
+              (可选 1~4 个，建议大+中+小组合)
+            </span>
           </div>
           {isTimeframesDirty && (
             <button
               onClick={() => handleSaveTimeframes()}
               disabled={loading}
-              className="px-3 py-1 rounded-md text-[11px] font-bold bg-yellow-500 hover:bg-yellow-400 text-gray-950 shadow-sm transition-all flex items-center gap-1"
+              className="w-full sm:w-auto px-3 py-2 sm:py-1 rounded-xl sm:rounded-md text-[11px] font-bold bg-yellow-500 hover:bg-yellow-400 text-gray-950 shadow-sm transition-all flex items-center justify-center gap-1"
             >
               {loading ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
               保存K线周期
@@ -668,7 +681,7 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
           )}
         </div>
 
-        <div className="flex flex-wrap gap-2 mt-2">
+        <div className="grid grid-cols-3 sm:flex sm:flex-wrap gap-2 mt-2.5">
           {KLINE_TIMEFRAME_OPTIONS.map((opt) => {
             const active = localTimeframes.includes(opt.code);
             return (
@@ -677,7 +690,7 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
                 type="button"
                 onClick={() => handleToggleTimeframe(opt.code)}
                 disabled={loading}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-mono transition-all ${
+                className={`flex flex-col sm:flex-row items-center justify-center sm:justify-start gap-0.5 sm:gap-1.5 px-2.5 py-2 sm:py-1.5 rounded-xl sm:rounded-lg border text-xs font-mono transition-all ${
                   active
                     ? 'bg-purple-500/20 border-purple-400 text-purple-200 font-bold shadow-sm'
                     : 'bg-gray-800/80 border-gray-700 text-gray-400 hover:text-gray-200 hover:border-gray-600'
@@ -692,28 +705,31 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
           })}
         </div>
 
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-          <div className="flex items-center gap-1.5">
-            <span className="text-gray-400">快捷组合:</span>
-            {KLINE_PRESETS.map((preset) => {
-              const presetCsv = preset.frames.join(',');
-              const isCurrent = normalizeTimeframesCsv(localTimeframes.join(',')) === presetCsv;
-              return (
-                <button
-                  key={preset.label}
-                  type="button"
-                  onClick={() => handleSaveTimeframes(preset.frames)}
-                  disabled={loading}
-                  className={`px-2 py-0.5 rounded border font-mono transition-all ${
-                    isCurrent
-                      ? 'bg-purple-500/20 border-purple-400 text-purple-300'
-                      : 'bg-gray-800/80 border-gray-700 text-gray-400 hover:text-white hover:border-gray-600'
-                  }`}
-                >
-                  {preset.label} ({preset.frames.join('+')})
-                </button>
-              );
-            })}
+        <div className="mt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+          <div className="space-y-1.5 sm:space-y-0 sm:flex sm:items-center sm:gap-1.5">
+            <span className="text-gray-400 block sm:inline">快捷组合:</span>
+            <div className="grid grid-cols-3 sm:flex sm:items-center gap-1.5">
+              {KLINE_PRESETS.map((preset) => {
+                const presetCsv = preset.frames.join(',');
+                const isCurrent = normalizeTimeframesCsv(localTimeframes.join(',')) === presetCsv;
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => handleSaveTimeframes(preset.frames)}
+                    disabled={loading}
+                    className={`px-2 py-1.5 sm:py-0.5 rounded-lg sm:rounded border font-mono transition-all text-center truncate ${
+                      isCurrent
+                        ? 'bg-purple-500/20 border-purple-400 text-purple-300'
+                        : 'bg-gray-800/80 border-gray-700 text-gray-400 hover:text-white hover:border-gray-600'
+                    }`}
+                  >
+                    <span className="sm:hidden">{preset.label}</span>
+                    <span className="hidden sm:inline">{preset.label} ({preset.frames.join('+')})</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
           <span className="text-gray-500">大周期定方向 · 中周期看结构 · 小周期找入场</span>
         </div>
@@ -724,24 +740,24 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
   // 注释：渲染候选币种池与添加按钮
   function renderCandidateCoinPool() {
     return (
-      <div className="py-3 text-xs">
-        <div className="flex items-center justify-between mb-2">
+      <div className="pt-4 pb-1 text-xs">
+        <div className="flex items-center justify-between gap-2 mb-2.5">
           <div>
             <span className="font-medium text-gray-300">监控候选币种池</span>
-            <span className="text-gray-500 ml-1.5 text-[11px]">
-              (已监控 <span className="text-crypto-green font-bold font-mono">{selectedCoins.length}</span> / 候选池共 {candidateCoins.length} 币种)
+            <span className="text-gray-500 ml-1.5 text-[11px] block sm:inline">
+              (已监控 <span className="text-crypto-green font-bold font-mono">{selectedCoins.length}</span> / 共 {candidateCoins.length} 币种)
             </span>
           </div>
           <button
             onClick={() => setIsAddModalOpen(true)}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-yellow-500/10 hover:bg-yellow-500/20 text-yellow-400 border border-yellow-500/40 text-[11px] font-semibold transition-all shadow-sm"
+            className="flex items-center gap-1 px-3 py-1.5 sm:py-1 rounded-xl sm:rounded-md bg-yellow-500/10 hover:bg-yellow-500/20 text-yellow-400 border border-yellow-500/40 text-[11px] font-semibold transition-all shadow-sm shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
             添加币种
           </button>
         </div>
 
-        <div className="flex flex-wrap gap-2 items-center">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 items-center">
           {candidateCoins.map((coin) => {
             const isSelected = selectedCoins.includes(coin);
             const isDefault = DEFAULT_COINS.includes(coin);
@@ -749,21 +765,23 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
               <div
                 key={coin}
                 onClick={() => handleToggleCoin(coin)}
-                className={`group relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-mono text-xs font-semibold cursor-pointer transition-all ${
+                className={`group relative flex items-center justify-between sm:justify-start gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg border font-mono text-xs font-semibold cursor-pointer transition-all ${
                   isSelected
                     ? 'bg-crypto-green/20 border-crypto-green text-crypto-green shadow-sm'
                     : 'bg-gray-800/90 border-gray-700 text-gray-400 hover:text-gray-200 hover:border-gray-600'
                 }`}
                 title={isSelected ? '已在实时监控轮动池中，点击取消监控' : '未开启监控，点击加入实时轮动池'}
               >
-                <span className={`w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-crypto-green' : 'bg-gray-500'}`} />
-                <span>{coin}</span>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isSelected ? 'bg-crypto-green' : 'bg-gray-500'}`} />
+                  <span className="truncate">{coin}</span>
+                </div>
 
                 {/* 非默认币种支持移除 */}
                 {!isDefault && (
                   <button
                     onClick={(e) => handleRemoveCandidateCoin(e, coin)}
-                    className="ml-0.5 p-0.5 rounded text-gray-500 hover:text-red-400 hover:bg-gray-700/60 transition-colors"
+                    className="ml-0.5 p-0.5 rounded text-gray-500 hover:text-red-400 hover:bg-gray-700/60 transition-colors shrink-0"
                     title="从候选池中移除此代币"
                   >
                     <X className="w-3 h-3" />
@@ -774,7 +792,7 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
           })}
         </div>
 
-        <div className="mt-2 text-[11px] text-gray-500">
+        <div className="mt-2.5 text-[11px] text-gray-500 leading-relaxed">
           💡 提示：绿色表示正在实时轮动监控，灰色为待选候选。点击标签可切换是否纳入监控；自定义币种可点击小叉移除。
         </div>
       </div>
@@ -782,7 +800,7 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
   }
 
   return (
-    <div className="bg-crypto-card border border-crypto-border rounded-xl p-5 shadow-lg">
+    <div className="bg-crypto-card border border-crypto-border rounded-2xl md:rounded-xl p-4 md:p-5 shadow-lg">
       <div className="flex items-center gap-2 mb-4 text-sm font-bold text-gray-200">
         <Sliders className="w-4 h-4 text-yellow-500" />
         量化运行与风控参数

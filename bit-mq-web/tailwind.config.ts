@@ -14,8 +14,10 @@ const config: Config = {
         crypto: {
           green: "#0ecb81",
           red: "#f6465d",
+          accent: "#f0b90b",
           dark: "#0b0e11",
           card: "#181a20",
+          "card-hover": "#1e2329",
           border: "#2b313a",
           muted: "#848e9c",
         },

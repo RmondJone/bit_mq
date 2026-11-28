@@ -91,17 +91,17 @@ export function LivePositionCard({
   // 作者：郭翰林
   function renderNoPosition() {
     return (
-      <div className="bg-crypto-card border border-crypto-border rounded-xl p-6 text-center shadow-lg">
-        <div className="w-12 h-12 rounded-full bg-gray-800 border border-gray-700 flex items-center justify-center mx-auto mb-3">
-          <ShieldCheck className="w-6 h-6 text-crypto-green" />
+      <div className="bg-crypto-card border border-crypto-border rounded-2xl md:rounded-xl p-5 md:p-6 text-center shadow-lg">
+        <div className="w-11 h-11 md:w-12 md:h-12 rounded-full bg-gray-800 border border-gray-700 flex items-center justify-center mx-auto mb-3">
+          <ShieldCheck className="w-5 h-5 md:w-6 md:h-6 text-crypto-green" />
         </div>
-        <div className="flex items-center justify-center gap-2">
+        <div className="flex items-center justify-center gap-2 flex-wrap">
           <span className="px-2 py-0.5 rounded text-[11px] font-bold border bg-blue-900/40 text-blue-300 border-blue-700/60">
             实盘
           </span>
           <h3 className="text-sm font-bold text-gray-200">当前无活动持仓 (空仓防守中)</h3>
         </div>
-        <p className="text-xs text-gray-400 mt-1 max-w-md mx-auto">
+        <p className="text-xs text-gray-400 mt-1.5 max-w-md mx-auto leading-relaxed">
           候选多币种扫描器与大模型量化大脑正在对技术面、资金费率与盘口深度巡检，支持最多 {maxPositions} 笔并发持仓，发现高胜率机会时将自动执行开仓。
         </p>
       </div>
@@ -117,10 +117,10 @@ export function LivePositionCard({
     }
 
     return (
-      <div className="flex items-center gap-2 mb-3 pb-3 border-b border-crypto-border/60 overflow-x-auto">
+      <div className="flex items-center gap-2 mb-3.5 pb-3 border-b border-crypto-border/60 overflow-x-auto no-scrollbar">
         <div className="flex items-center gap-1.5 text-xs text-gray-400 font-medium mr-1 flex-shrink-0">
           <Layers className="w-3.5 h-3.5 text-crypto-accent" />
-          <span>活动仓位:</span>
+          <span className="hidden sm:inline">活动仓位:</span>
         </div>
         {activeList.map((pos) => {
           const isSelected = pos.symbol === currentSymbol;
@@ -133,7 +133,7 @@ export function LivePositionCard({
             <button
               key={pos.id || pos.symbol}
               onClick={() => handleSelectSymbol(pos.symbol)}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-mono transition-all flex-shrink-0 ${
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-xl md:rounded-lg border text-xs font-mono transition-all flex-shrink-0 ${
                 isSelected
                   ? 'bg-crypto-card-hover border-crypto-accent text-white shadow-sm'
                   : 'bg-gray-900/60 border-crypto-border text-gray-400 hover:text-gray-200 hover:bg-gray-800'
@@ -182,8 +182,8 @@ export function LivePositionCard({
     ];
 
     return (
-      <div className="mt-4 p-3 rounded-lg bg-gray-900/60 border border-crypto-border">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-2">
+      <div className="mt-4 p-3 rounded-xl md:rounded-lg bg-gray-900/60 border border-crypto-border">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs mb-2.5">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-semibold text-gray-300">移动保本与阶梯止盈追踪 (4%保本 / 5%阶梯)</span>
             {isLadderActive ? (
@@ -195,13 +195,13 @@ export function LivePositionCard({
                 已激活 +0.5% 移动保本 (峰值 {peakPct.toFixed(1)}%)
               </span>
             ) : (
-              <span className="text-gray-400">尚未触及 +4% 保本线 / +6% 初始阶梯</span>
+              <span className="text-[11px] text-gray-400">尚未触及 +4% 保本线 / +6% 初始阶梯</span>
             )}
           </div>
-          <div className="flex items-center gap-1 font-mono text-xs">
+          <div className="flex items-center justify-between sm:justify-end gap-1.5 font-mono text-xs shrink-0">
             <span className="text-gray-400">连续跌破计数:</span>
             <span
-              className={`font-bold px-1.5 py-0.5 rounded ${
+              className={`font-bold px-2 py-0.5 rounded ${
                 retrace > 0 && (isLadderActive || isBreakevenActive)
                   ? 'bg-amber-900/40 text-amber-300 border border-amber-600'
                   : 'bg-gray-800 text-gray-300'
@@ -213,10 +213,10 @@ export function LivePositionCard({
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-[11px]">
-          {steps.map((step) => (
+          {steps.map((step, idx) => (
             <div
               key={step.label}
-              className={`py-1.5 px-2 rounded border font-medium transition-all ${
+              className={`${idx === 0 ? 'col-span-2 sm:col-span-1' : ''} py-1.5 px-2 rounded-lg md:rounded border font-medium transition-all ${
                 step.reached
                   ? 'bg-crypto-green/10 border-crypto-green text-crypto-green'
                   : 'bg-gray-800/40 border-gray-700 text-gray-400'
@@ -228,7 +228,7 @@ export function LivePositionCard({
         </div>
 
         {retrace > 0 && (isLadderActive || isBreakevenActive) && (
-          <div className="flex items-center gap-1.5 text-xs text-amber-400 mt-2 bg-amber-900/20 px-2.5 py-1 rounded">
+          <div className="flex items-center gap-1.5 text-xs text-amber-400 mt-2.5 bg-amber-900/20 px-2.5 py-1.5 rounded-lg">
             <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
             <span>
               {isBreakevenActive
@@ -251,19 +251,19 @@ export function LivePositionCard({
     const regime = pos.marketRegime;
 
     return (
-      <div className="mt-4 p-3.5 rounded-lg bg-gradient-to-br from-purple-950/20 via-gray-900/60 to-gray-900/40 border border-purple-900/40">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-gray-800/80">
-          <div className="flex items-center gap-2 flex-wrap">
+      <div className="mt-4 p-3.5 rounded-xl md:rounded-lg bg-gradient-to-br from-purple-950/20 via-gray-900/60 to-gray-900/40 border border-purple-900/40">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 mb-2 border-b border-gray-800/80">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <div className="flex items-center gap-1.5 text-xs font-bold text-purple-300">
               <BrainCircuit className="w-4 h-4 text-purple-400" />
-              <span>LLM 开单决策溯源:</span>
+              <span>LLM 开单决策溯源</span>
             </div>
             <span className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-purple-900/50 border border-purple-500/40 text-purple-200">
               {provider}
             </span>
             {confidence !== undefined && confidence !== null && confidence > 0 && (
               <span className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-green-950/60 border border-green-700/60 text-green-300">
-                置信度: {confidence}%
+                置信度 {confidence}%
               </span>
             )}
             {regime && (
@@ -278,12 +278,12 @@ export function LivePositionCard({
           </span>
         </div>
 
-        <div className="text-xs text-gray-200 font-mono leading-relaxed whitespace-pre-wrap bg-black/40 p-2.5 rounded border border-gray-800/80">
+        <div className="text-xs text-gray-200 font-mono leading-relaxed whitespace-pre-wrap bg-black/40 p-2.5 rounded-lg border border-gray-800/80 max-h-36 sm:max-h-48 overflow-y-auto">
           {hasReason ? pos.openReason : '系统根据量化指标与行情突破自主开仓'}
         </div>
 
         {pos.riskWarning && (
-          <div className="mt-2 text-[11px] text-amber-300/90 flex items-start gap-1.5 bg-amber-950/20 p-2 rounded border border-amber-900/40">
+          <div className="mt-2 text-[11px] text-amber-300/90 flex items-start gap-1.5 bg-amber-950/20 p-2 rounded-lg border border-amber-900/40">
             <AlertOctagon className="w-3.5 h-3.5 flex-shrink-0 mt-0.5 text-amber-400" />
             <span>开仓风险提示: {pos.riskWarning}</span>
           </div>
@@ -307,54 +307,66 @@ export function LivePositionCard({
     return `$${value.toFixed(8)}`;
   }
 
-  // 注释：渲染持仓关键指标网格
-  // 时间：2026/11/23
+  // 注释：渲染持仓关键指标网格（移动端 App 英雄盈亏卡 + 2x2 指标 / 桌面端 5 列）
+  // 时间：2026/11/28
   // 作者：郭翰林
   function renderMetricsGrid(pos: LivePositionResponse) {
     const isProfit = pos.unrealizedPnl >= 0;
     const pnlPct = (pos.unrealizedPnlPct ?? 0) * 100;
 
     return (
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mt-4 text-xs font-mono">
-        <div>
-          <div className="text-gray-400">开仓均价</div>
-          <div className="text-sm font-bold text-gray-200 mt-0.5">{formatPrice(pos.entryPrice)}</div>
+      <div className="mt-3.5 md:mt-4 space-y-2.5 md:space-y-0">
+        {/* 移动端专属未实现盈亏高亮条 */}
+        <div
+          className={`md:hidden rounded-xl p-3 border flex items-center justify-between gap-2 font-mono ${
+            isProfit
+              ? 'bg-crypto-green/10 border-crypto-green/30'
+              : 'bg-crypto-red/10 border-crypto-red/30'
+          }`}
+        >
+          <span className="text-xs text-gray-300 font-sans">未实现盈亏 (ROE)</span>
+          <div className={`text-base font-extrabold ${isProfit ? 'text-crypto-green' : 'text-crypto-red'}`}>
+            {isProfit ? '+' : ''}{pos.unrealizedPnl.toFixed(2)} U ({isProfit ? '+' : ''}{pnlPct.toFixed(2)}%)
+          </div>
         </div>
-        <div>
-          <div className="text-gray-400">最新标记价</div>
-          <div className="text-sm font-bold text-gray-200 mt-0.5">{formatPrice(pos.markPrice)}</div>
-        </div>
-        <div>
-          <div className="text-gray-400">占用保证金</div>
-          <div className="text-sm font-bold text-gray-200 mt-0.5">${pos.marginAmount.toFixed(2)} USDT</div>
-        </div>
-        <div>
-          <div className="text-gray-400">预估强平价</div>
-          <div className="text-sm font-bold text-amber-400 mt-0.5">{formatPrice(pos.liquidationPrice)}</div>
-        </div>
-        <div>
-          <div className="text-gray-400">未实现盈亏 (ROE)</div>
-          <div className={`text-base font-extrabold mt-0.5 ${isProfit ? 'text-crypto-green' : 'text-crypto-red'}`}>
-            {isProfit ? '+' : ''}{pos.unrealizedPnl.toFixed(2)} USDT ({isProfit ? '+' : ''}{pnlPct.toFixed(2)}%)
+
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5 md:gap-4 text-xs font-mono">
+          <div className="bg-gray-900/50 md:bg-transparent border border-gray-800/70 md:border-0 rounded-xl md:rounded-none p-2.5 md:p-0">
+            <div className="text-[11px] md:text-xs text-gray-400 font-sans">开仓均价</div>
+            <div className="text-sm font-bold text-gray-200 mt-0.5">{formatPrice(pos.entryPrice)}</div>
+          </div>
+          <div className="bg-gray-900/50 md:bg-transparent border border-gray-800/70 md:border-0 rounded-xl md:rounded-none p-2.5 md:p-0">
+            <div className="text-[11px] md:text-xs text-gray-400 font-sans">最新标记价</div>
+            <div className="text-sm font-bold text-gray-200 mt-0.5">{formatPrice(pos.markPrice)}</div>
+          </div>
+          <div className="bg-gray-900/50 md:bg-transparent border border-gray-800/70 md:border-0 rounded-xl md:rounded-none p-2.5 md:p-0">
+            <div className="text-[11px] md:text-xs text-gray-400 font-sans">占用保证金</div>
+            <div className="text-sm font-bold text-gray-200 mt-0.5">${pos.marginAmount.toFixed(2)} USDT</div>
+          </div>
+          <div className="bg-gray-900/50 md:bg-transparent border border-gray-800/70 md:border-0 rounded-xl md:rounded-none p-2.5 md:p-0">
+            <div className="text-[11px] md:text-xs text-gray-400 font-sans">预估强平价</div>
+            <div className="text-sm font-bold text-amber-400 mt-0.5">{formatPrice(pos.liquidationPrice)}</div>
+          </div>
+          <div className="hidden md:block">
+            <div className="text-gray-400 font-sans">未实现盈亏 (ROE)</div>
+            <div className={`text-base font-extrabold mt-0.5 ${isProfit ? 'text-crypto-green' : 'text-crypto-red'}`}>
+              {isProfit ? '+' : ''}{pos.unrealizedPnl.toFixed(2)} USDT ({isProfit ? '+' : ''}{pnlPct.toFixed(2)}%)
+            </div>
           </div>
         </div>
       </div>
     );
   }
 
-  if (activeList.length === 0) {
-    return renderNoPosition();
-  }
+  // 注释：渲染持仓头部标的标签与操作按钮组
+  // 时间：2026/11/28
+  // 作者：郭翰林
+  function renderPositionHeader(currentPos: LivePositionResponse) {
+    const isLong = currentPos.side === 'LONG';
 
-  const currentPos = activeList.find((p) => p.symbol === selectedSymbol) || activeList[0];
-  const isLong = currentPos.side === 'LONG';
-
-  return (
-    <div className="bg-crypto-card border border-crypto-border rounded-xl p-5 shadow-lg">
-      {renderPositionTabs(currentPos.symbol)}
-
-      <div className="flex items-center justify-between pb-3 border-b border-crypto-border">
-        <div className="flex items-center gap-3 flex-wrap">
+    return (
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-crypto-border">
+        <div className="flex items-center gap-2 flex-wrap">
           <div className="text-lg font-bold text-white font-mono">{currentPos.symbol}</div>
           <span
             className={`px-2 py-0.5 text-xs font-bold rounded flex items-center gap-1 ${
@@ -373,30 +385,42 @@ export function LivePositionCard({
             实盘持仓
           </span>
           <span className="px-2 py-0.5 text-[11px] font-mono text-purple-300 bg-purple-950/50 border border-purple-800/60 rounded">
-            并发持仓: {activeList.length} / {maxPositions}
+            并发: {activeList.length} / {maxPositions}
           </span>
         </div>
 
-        <div className="flex items-center gap-2 flex-shrink-0">
+        <div className="grid grid-cols-2 sm:flex items-center gap-2 flex-shrink-0">
           <button
             type="button"
             onClick={() => handleOpenLlmTrace(currentPos)}
-            className="flex items-center gap-1.5 px-3 py-1 bg-purple-900/40 hover:bg-purple-800/50 text-purple-200 hover:text-white text-xs rounded border border-purple-500/40 transition-all"
+            className="flex items-center justify-center gap-1.5 px-3 py-2 md:py-1 bg-purple-900/40 hover:bg-purple-800/50 text-purple-200 hover:text-white text-xs rounded-xl md:rounded border border-purple-500/40 transition-all font-medium"
           >
-            <FileText className="w-3.5 h-3.5 text-purple-300" />
-            <span>查看提示词/LLM返回</span>
+            <FileText className="w-3.5 h-3.5 text-purple-300 shrink-0" />
+            <span className="truncate">LLM 溯源详情</span>
           </button>
           <button
             type="button"
             onClick={() => handleManualClose(currentPos.symbol)}
-            className="flex items-center gap-1 px-3 py-1 bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white text-xs rounded border border-gray-700 transition-all"
+            className="flex items-center justify-center gap-1 px-3 py-2 md:py-1 bg-gray-800 hover:bg-gray-700 text-gray-200 hover:text-white text-xs rounded-xl md:rounded border border-gray-700 transition-all font-medium"
           >
-            <XCircle className="w-3.5 h-3.5" />
-            市价平仓
+            <XCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>市价平仓</span>
           </button>
         </div>
       </div>
+    );
+  }
 
+  if (activeList.length === 0) {
+    return renderNoPosition();
+  }
+
+  const currentPos = activeList.find((p) => p.symbol === selectedSymbol) || activeList[0];
+
+  return (
+    <div className="bg-crypto-card border border-crypto-border rounded-2xl md:rounded-xl p-4 md:p-5 shadow-lg">
+      {renderPositionTabs(currentPos.symbol)}
+      {renderPositionHeader(currentPos)}
       {renderMetricsGrid(currentPos)}
       {renderOpenReasonSection(currentPos)}
       {renderLadderIndicator(currentPos)}

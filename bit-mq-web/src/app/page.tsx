@@ -8,15 +8,20 @@ import { StrategyControlPanel } from '@/components/dashboard/StrategyControlPane
 import { LlmBrainTerminal } from '@/components/dashboard/LlmBrainTerminal';
 import { TradeHistoryTable } from '@/components/dashboard/TradeHistoryTable';
 import { SystemSettingsModal } from '@/components/dashboard/SystemSettingsModal';
+import { MobileBottomNav, DashboardMobileTab } from '@/components/dashboard/MobileBottomNav';
+import { MobileOverviewSummary } from '@/components/dashboard/MobileOverviewSummary';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
+import { useModal } from '@/components/common/ModalContext';
 
 // 注释：量化控制面板主控制台页面
 // 时间：2026/11/6
 // 作者：BitQuant
 export default function DashboardPage() {
   const telemetry = useQuantTelemetry();
+  const modal = useModal();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
+  const [mobileTab, setMobileTab] = useState<DashboardMobileTab>('overview');
 
   // 注释：手动刷新数据触发器（重新拉取最新遥测数据与历史订单）
   // 时间：2026/11/23
@@ -24,6 +29,49 @@ export default function DashboardPage() {
   async function handleManualRefresh() {
     setRefreshTrigger((prev) => prev + 1);
     await telemetry.refetch();
+  }
+
+  // 注释：处理一键紧急急停与全平（桌面顶部栏与移动端 App 总览共享）
+  // 时间：2026/11/28
+  // 作者：郭翰林
+  async function handleKillSwitch() {
+    const confirmed = await modal.confirm({
+      title: '⚠️ 紧急急停确认',
+      content: '确定要执行【紧急急停 (Kill Switch)】吗？这将以市价平掉全部活动仓位并立即终止量化策略！',
+      type: 'danger',
+      confirmText: '立即急停平仓',
+      cancelText: '取消',
+    });
+    if (!confirmed) {
+      return;
+    }
+    telemetry.updateStatus((prev) =>
+      prev
+        ? {
+            ...prev,
+            strategyStatus: 'STOPPED',
+            currentState: 'EMERGENCY_CLOSING',
+            stateDescription: '紧急急停一键平仓中',
+            activePositionsCount: 0,
+          }
+        : null
+    );
+    try {
+      await NetWorkController.killSwitch();
+      await modal.success('紧急急停指令已下发，持仓正在平仓清算！', '急停已执行');
+      await handleManualRefresh();
+    } catch (e: any) {
+      await modal.error('急停失败: ' + (e?.message || '未知错误'), '操作异常');
+      await handleManualRefresh();
+    }
+  }
+
+  // 注释：切换移动端 App 底部导航标签并回到页面顶部
+  function handleMobileTabChange(tab: DashboardMobileTab) {
+    setMobileTab(tab);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   }
 
   // 注释：打开配置弹窗
@@ -36,35 +84,79 @@ export default function DashboardPage() {
     setSettingsOpen(false);
   }
 
+  const activePositionsCount =
+    telemetry.positions.length > 0
+      ? telemetry.positions.length
+      : telemetry.position && telemetry.position.quantity > 0
+      ? 1
+      : 0;
+
   return (
     <div className="min-h-screen bg-[#0b0e11] text-[#eaecef] flex flex-col">
-      {/* 顶部总览 */}
+      {/* 顶部总览（移动端吸顶极简顶栏 + 桌面端完整顶栏） */}
       <OverviewHeader
         status={telemetry.status}
         isConnected={telemetry.isConnected}
         onUpdateStatus={telemetry.updateStatus}
         onOpenSettings={handleOpenSettings}
         onRefresh={handleManualRefresh}
+        onKillSwitch={handleKillSwitch}
       />
 
       {/* 主工作区 */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
-        {/* 实时持仓卡片 (重点展示阶梯保盈与跌破计数，支持多持仓切换) */}
-        <LivePositionCard
-          position={telemetry.position}
-          positions={telemetry.positions}
-          maxPositions={telemetry.status?.maxActivePositions}
-          onRefresh={handleManualRefresh}
-        />
-
-        {/* 策略运行面板与大模型大脑终端并排 */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <StrategyControlPanel
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3.5 py-4 md:p-6 space-y-4 md:space-y-6 pb-24 md:pb-6">
+        {/* 移动端总览顶部：资产卡片 + 快捷策略状态条 */}
+        {mobileTab === 'overview' && (
+          <MobileOverviewSummary
+            mode="header"
             status={telemetry.status}
             onUpdateStatus={telemetry.updateStatus}
             onRefresh={handleManualRefresh}
+            onKillSwitch={handleKillSwitch}
+            onSwitchTab={handleMobileTabChange}
           />
-          <div className="lg:relative min-h-0">
+        )}
+
+        {/* 实时持仓卡片 (重点展示阶梯保盈与跌破计数，支持多持仓切换) */}
+        <div className={mobileTab === 'overview' ? 'block' : 'hidden md:block'}>
+          <LivePositionCard
+            position={telemetry.position}
+            positions={telemetry.positions}
+            maxPositions={telemetry.status?.maxActivePositions}
+            onRefresh={handleManualRefresh}
+          />
+        </div>
+
+        {/* 移动端总览底部：最新 AI 决策快照卡片 */}
+        {mobileTab === 'overview' && (
+          <MobileOverviewSummary
+            mode="snapshot"
+            status={telemetry.status}
+            latestDecision={telemetry.latestLlmDecision}
+            latestConfidence={telemetry.llmConfidence}
+            latestReasoning={telemetry.latestLlmReasoning}
+            latestTime={telemetry.latestLlmTime}
+            onUpdateStatus={telemetry.updateStatus}
+            onRefresh={handleManualRefresh}
+            onKillSwitch={handleKillSwitch}
+            onSwitchTab={handleMobileTabChange}
+          />
+        )}
+
+        {/* 策略运行面板与大模型大脑终端并排 */}
+        <div
+          className={`${
+            mobileTab === 'strategy' || mobileTab === 'brain' ? 'grid' : 'hidden md:grid'
+          } grid-cols-1 lg:grid-cols-2 gap-4 md:gap-6`}
+        >
+          <div className={mobileTab === 'strategy' ? 'block' : 'hidden md:block'}>
+            <StrategyControlPanel
+              status={telemetry.status}
+              onUpdateStatus={telemetry.updateStatus}
+              onRefresh={handleManualRefresh}
+            />
+          </div>
+          <div className={`${mobileTab === 'brain' ? 'block' : 'hidden md:block'} lg:relative min-h-0`}>
             <div className="lg:absolute lg:inset-0 flex flex-col">
               <LlmBrainTerminal
                 strategyStatus={telemetry.status?.strategyStatus}
@@ -84,13 +176,23 @@ export default function DashboardPage() {
         </div>
 
         {/* 历史开仓交易记录表格 */}
-        <TradeHistoryTable key={refreshTrigger} />
+        <div className={mobileTab === 'orders' ? 'block' : 'hidden md:block'}>
+          <TradeHistoryTable key={refreshTrigger} />
+        </div>
       </main>
 
-      {/* 底部版权 */}
-      <footer className="text-center py-4 text-xs text-gray-500 border-t border-crypto-border">
+      {/* 底部版权（桌面端展示，移动端留出底部导航安全区） */}
+      <footer className="hidden md:block text-center py-4 text-xs text-gray-500 border-t border-crypto-border">
         BitQuant Brain © 2026 · 比特币合约智能量化交易系统 · 严格风控止盈止损 · 抗黑天鹅
       </footer>
+
+      {/* 移动端 App 底部导航栏 */}
+      <MobileBottomNav
+        activeTab={mobileTab}
+        onTabChange={handleMobileTabChange}
+        activePositionsCount={activePositionsCount}
+        isStrategyRunning={telemetry.status?.strategyStatus === 'RUNNING'}
+      />
 
       {/* 环境变量与密钥配置弹窗 */}
       <SystemSettingsModal

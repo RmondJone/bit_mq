@@ -18,6 +18,7 @@ import { formatAdaptivePrice, formatLocalDateTime } from '@/lib/utils/format';
 import { SymbolSearchFilter } from '@/components/dashboard/SymbolSearchFilter';
 import { DateTimeRangePicker } from '@/components/common/DateTimeRangePicker';
 import { Pagination } from '@/components/common/Pagination';
+import { OrderMobileCard } from '@/components/order/OrderMobileCard';
 
 type TimePresetKey = 'all' | 'today' | '3days' | '7days' | '30days';
 
@@ -421,7 +422,15 @@ export function OrderHistoryClient() {
           </div>
         )}
 
-        <div className="overflow-x-auto">
+        {/* 移动端 App 卡片列表 */}
+        <div className="md:hidden p-3 space-y-2.5">
+          {list.map((item) => (
+            <OrderMobileCard key={item.id} item={item} showFee />
+          ))}
+        </div>
+
+        {/* 桌面端分页数据表格 */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-xs font-mono">
             <thead className="text-[11px] text-gray-400 bg-gray-900/70 border-b border-gray-800">
               <tr>
