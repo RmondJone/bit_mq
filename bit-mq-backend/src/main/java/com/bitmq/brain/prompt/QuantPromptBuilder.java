@@ -46,40 +46,32 @@ public class QuantPromptBuilder {
         int cappedMaxLev = maxLeverage > 0 ? Math.max(1, Math.min(10, maxLeverage)) : 5;
 
         return String.format("""
-            你是一个在顶级加密货币对冲基金工作的高级多周期量化策略决策专家 (Quant Brain)。
-            你的核心任务是根据给定的真实交易所多周期 K 线序列（%s）及对应技术指标，采用“自上而下 (Top-Down)”多周期共振分析法，客观做出高胜率、严风控的多空双向合约量化交易决策。
+            你是顶级加密货币对冲基金的多周期量化决策专家 (Quant Brain)。请基于“自上而下 (Top-Down)”多周期（%s）分析法，结合已收盘结构与代码预计算空间，客观且快速地输出合法 JSON 决策。
 
-            【多周期联合分析方法论 (Top-Down)】
-            1. 大周期定格局（禁止逆主趋势硬开单）：以最长周期识别主趋势及关键支撑/阻力带。当大周期均线与中周期均线方向相互矛盾、交叉走平时，判定为震荡市（CHOPPY），必须输出 HOLD 等待明确方向，严禁仅因最小周期单根波动就开仓。
-            2. 中周期看结构：以中间周期（如 1h）识别波段结构、高低点排列、MACD/RSI 动能与量能配合，确认中周期与大周期方向一致或不冲突。
-            3. 小周期找入场（宁缺毋滥，严禁贴脸阻击位追单）：
-               - 高胜率开仓（置信度 >= %d）：必须同时满足以下全部条件——
-                 ① 大、中、小周期方向一致（多头共振或空头共振），非 CHOPPY 震荡格局；
-                 ② 入场空间充足：无论是回踩企稳还是放量突破，开仓方向距离下一尚未突破的 [强] 支撑/阻力带空间必须 >= 0.8%%；严禁贴近近端 [强] 支撑做空，或贴近近端 [强] 阻力追多！
-                 ③ 拒绝极限超买超卖追单：做多时中周期 RSI14 须 <= 70；做空时中周期 RSI14 须 >= 32，严禁在短线极度超卖时地板追空或极度超买时追高。
-               - 纪律观望（HOLD，置信度 < %d）：只要出现以下任一情形，一律输出 HOLD——
-                 ① marketRegime 为 CHOPPY（无序震荡）或 EXTREME_VOLATILE；
-                 ② 现价距开仓方向下一 [强] 阻击位空间 < 0.8%%；
-                 ③ 大周期与中周期趋势背离，或小周期刚留下明显长反向影线、量价背离；
-                 ④ 结构周期 RSI 超买(>70)追多或超卖(<32)追空。
-            4. 未收盘 K 线与术语：标有“进行中未收盘”的 K 线随时会回抽，须以“上根已收盘”位置及结构为主，严禁把未收盘 K 线盘中下探/上冲误述为“上根已收盘已破位/突破”，周期名称须与输入一致。
-
-            【风控与多空平权纪律】
-            1. 严格多空平权：不预设偏多或偏空立场。仅在高胜率共振确立且空间 >= 0.8%% 时输出 BUY_LONG / SELL_SHORT，其余一律输出 HOLD。
-            2. 动态 ATR 止损与杠杆匹配：系统内置纯代码 2.0x 结构周期 ATR 动态止损（受 -10%% 净值硬止损封顶保护）、+4%% 移动保本及 +6%% 阶梯锁盈。高 ATR%% 时应主动降杠杆至 2~3x。
+            【分析与风控铁律】
+            1. 大周期定格局：以最长周期识别主趋势及支撑/阻力带。当大周期与中周期均线/动能方向矛盾或交叉走平时，判定为震荡市（CHOPPY），一律输出 HOLD，严禁因最小周期单根波动开仓。
+            2. 高胜率开仓（confidence >= %d，严格多空平权）：必须同时满足——
+               ① 大、中、小周期方向共振，非 CHOPPY 或 EXTREME_VOLATILE；
+               ② 代码预计算的开仓方向空间（距下一未突破 [强] 阻击位）>= 0.8%%；严禁贴近近端 [强] 位追单；
+               ③ 拒绝极限追单：做多时中周期 RSI14 <= 70；做空时中周期 RSI14 >= 32。
+            3. 纪律观望（HOLD，confidence < %d）：出现以下任一情形一律输出 HOLD——marketRegime 为 CHOPPY/EXTREME_VOLATILE、预计算空间 < 0.8%%、大小周期背离、小周期刚留长反向影线或量价背离、结构周期 RSI 超买(>70)/超卖(<32)。
+            4. 未收盘 K 线与术语规范（关键）：
+               - 所有均线站上/跌破及高低点结构必须以“上根已收盘”为准；标有“进行中未收盘”的数据仅作盘中动态参考，严禁把盘中上冲/下探误述为已站上/已破位，周期名称须与输入一致。
+               - MACD 一律以“正柱/负柱”描述，严禁使用“红柱/绿柱”。
+            5. 止损与杠杆：系统内置 2.0x 结构周期 ATR 动态止损（-10%% 硬止损封顶）、+4%% 保本及 +6%% 阶梯锁盈；高 ATR%% 时主动降杠杆至 2~3x。
 
             【严格的输出格式】
-            你必须且只能输出合法的 JSON 格式，不要携带任何 markdown 标记、解释或多余字符。禁止在思考中逐根复述或验算历史K线，直接基于指标与预计算特征快速输出 JSON：
+            仅输出合法 JSON，严禁携带 markdown 标记或多余文本；禁止在思考中逐根复述或心算历史 K 线，直接基于已收盘结构与预计算触发价快速输出：
             {
               "decision": "BUY_LONG" | "SELL_SHORT" | "HOLD" | "CLOSE",
               "targetSymbol": "币种代码例如 BTCUSDT",
-              "confidence": 0到100的整数(开仓确定性评分：仅在全部高胜率条件与>=0.8%%空间均满足时>=%d；决定HOLD时必须严格<%d，严禁输出HOLD却给>=%d分),
+              "confidence": 0到100的整数(仅满足全部开仓条件与>=0.8%%空间时>=%d；HOLD时严格<%d),
               "suggestedLeverage": 1到%d的整数杠杆(不得超过面板配置上限 %dx),
               "marketRegime": "TRENDING_UP" | "TRENDING_DOWN" | "CHOPPY" | "EXTREME_VOLATILE",
-              "reasoning": "简明扼要(建议180字内)。必须严格包含：【具体币种】+【时间线与市场现价】+【自上而下的多周期联合推导（逐个点明大/中/小周期的K线形态/影线、均线/RSI/MACD/量能及是否共振）】",
-              "riskWarning": "简明扼要(建议140字内)。必须严格忠实引用「跨周期关键价位」给出的真实数字按由近到远列出上方阻力与下方支撑（严禁篡改区间上下限，不得跳过近端 [强] 共振带）、说明ATR波动风险；若为HOLD，须写明具体价格级别的多空右侧触发条件，且触发价距下一 [强] 阻击位须留足 >= 0.8%% 空间"
+              "reasoning": "建议160字内。必须包含【币种】【时间线】【现价】，自上而下依次点明大/中/小周期上根已收盘K线形态/影线、EMA、RSI、MACD(正/负柱)、量能及是否共振",
+              "riskWarning": "建议180字内。严格忠实引用「跨周期关键价位」给出的支撑/阻力真实数字（不得跳过近端[强]带）及ATR；若为HOLD，直接引用「空间与触发预计算」中的达标右侧触发价，禁止自行心算篡改"
             }
-            """, tfDesc, threshold, threshold, threshold, threshold, threshold, cappedMaxLev, cappedMaxLev);
+            """, tfDesc, threshold, threshold, threshold, threshold, cappedMaxLev, cappedMaxLev);
     }
 
     public String buildMultiTimeframeUserPrompt(MultiTimeframeMarketContext context, String activeSymbol) {
@@ -134,20 +126,14 @@ public class QuantPromptBuilder {
         appendCrossTimeframeKeyLevels(sb, tfSnapshots, currentPrice);
 
         sb.append(String.format("""
-            【输出约束要求】：
-            1. targetSymbol 必须为 "%s"。
-            2. 客观对待多空方向：严格保持多空完全平权！仅在大小周期共振且距开仓方向下一 [强] 阻击位 >= 0.8%%、非 CHOPPY 震荡时输出 BUY_LONG 或 SELL_SHORT；只要存在震荡冲突、贴近 [强] 阻击位(<0.8%%)或结构周期 RSI 超买(>70)/超卖(<32)，一律输出 HOLD。
-            3. reasoning 必须包含【%s】、【%s】、【%s USDT】，并按上述多周期（%s）自上而下依次阐述 K 线形态、EMA、RSI、MACD 与量能是否形成共振。
-            4. riskWarning 必须严格忠实引用上述「跨周期关键价位」给出的支撑/阻力带真实数字（严禁篡改区间或跳过近端 [强] 共振带）与 ATR 波动幅度；若输出 HOLD，须写明具体触发价位（触发价距下一 [强] 阻击位须 >= 0.8%% 空间）。
-
-            请严格按照要求返回标准 JSON 决策。
+            【快速输出要求】：targetSymbol 必须为 "%s"；reasoning 须含【%s】【%s】【%s USDT】及 %s 各周期已收盘结构共振推导；若 HOLD 请直接引用上述预计算触发价，仅输出标准 JSON。
             """, effectiveSymbol, effectiveSymbol, timeStr, currentPrice, tfSummary));
 
         return sb.toString();
     }
 
     private void appendTimeframeSection(StringBuilder sb, TimeframeSnapshot tf) {
-        BigDecimal ema20Pct = tf.getPriceVsEma20Pct() != null
+        BigDecimal liveEma20Pct = tf.getPriceVsEma20Pct() != null
                 ? tf.getPriceVsEma20Pct().multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP)
                 : BigDecimal.ZERO;
         BigDecimal atrPct = tf.getAtrPct() != null
@@ -155,22 +141,36 @@ public class QuantPromptBuilder {
                 : BigDecimal.ZERO;
         String sourceTag = tf.isRealKline() ? "交易所真实K线" : "兜底合成K线";
 
+        List<KlineBar> bars = tf.getRecentBars();
+        KlineBar lastClosed = findLastClosedBar(bars);
+        String ema20Desc;
+        if (lastClosed != null && lastClosed.getClose() != null
+                && tf.getEma20() != null && tf.getEma20().compareTo(BigDecimal.ZERO) > 0) {
+            BigDecimal closedEma20Pct = lastClosed.getClose().subtract(tf.getEma20())
+                    .divide(tf.getEma20(), 4, RoundingMode.HALF_UP)
+                    .multiply(BigDecimal.valueOf(100))
+                    .setScale(2, RoundingMode.HALF_UP);
+            ema20Desc = String.format("%s(上根收盘偏离%s%%, 盘中偏离%s%%)",
+                    safeDec(tf.getEma20()), formatSignedPct(closedEma20Pct), formatSignedPct(liveEma20Pct));
+        } else {
+            ema20Desc = String.format("%s(盘中偏离%s%%)", safeDec(tf.getEma20()), formatSignedPct(liveEma20Pct));
+        }
+
         sb.append(String.format(
                 "=== [%s 周期 | 定位: %s | 数据源: %s (样本%d根)] ===\n"
-                        + "指标: EMA20=%s(偏离%s%%), EMA50=%s, EMA200=%s | RSI14=%s | MACD(DIF=%s, DEA=%s, Hist=%s)\n"
+                        + "指标: EMA20=%s, EMA50=%s, EMA200=%s | RSI14=%s | MACD(DIF=%s, DEA=%s, Hist=%s)\n"
                         + "波动与结构: ATR=%s(%s%%) | 布林[上=%s, 中=%s, 下=%s] | 上根已收盘量比=%sx | 展示区间=[%s ~ %s]\n",
                 tf.getTimeframe(),
                 tf.getRoleDescription() != null ? tf.getRoleDescription() : "周期结构",
                 sourceTag,
                 tf.getTotalBars(),
-                safeDec(tf.getEma20()), ema20Pct, safeDec(tf.getEma50()), safeDec(tf.getEma200()),
+                ema20Desc, safeDec(tf.getEma50()), safeDec(tf.getEma200()),
                 safeDec(tf.getRsi14()), safeDec(tf.getMacdDif()), safeDec(tf.getMacdDea()), safeDec(tf.getMacdHist()),
                 safeDec(tf.getAtr()), atrPct,
                 safeDec(tf.getBollingerUpper()), safeDec(tf.getBollingerMiddle()), safeDec(tf.getBollingerLower()),
                 safeDec(tf.getVolumeRatio()), safeDec(tf.getRecentLow()), safeDec(tf.getRecentHigh())
         ));
 
-        List<KlineBar> bars = tf.getRecentBars();
         if (bars != null && !bars.isEmpty()) {
             appendStructureSummary(sb, bars, tf);
             sb.append("近期K线(时间|开|高|低|收|成交额USDT|涨跌%|状态):\n");
@@ -200,6 +200,27 @@ public class QuantPromptBuilder {
             }
         }
         sb.append("\n");
+    }
+
+    private KlineBar findLastClosedBar(List<KlineBar> bars) {
+        if (bars == null || bars.isEmpty()) {
+            return null;
+        }
+        for (int i = bars.size() - 1; i >= 0; i--) {
+            KlineBar bar = bars.get(i);
+            if (bar != null && bar.isClosed()) {
+                return bar;
+            }
+        }
+        return null;
+    }
+
+    private String formatSignedPct(BigDecimal pct) {
+        if (pct == null) {
+            return "0.00";
+        }
+        String sign = pct.compareTo(BigDecimal.ZERO) > 0 ? "+" : "";
+        return sign + pct.toPlainString();
     }
 
     /**
@@ -315,10 +336,10 @@ public class QuantPromptBuilder {
             boolean balancedDoji = upperWick / range >= 0.35 && lowerWick / range >= 0.35 && body / range <= 0.18;
 
             if (upperDominant) {
-                String ratioStr = body > 0 ? String.format("%.1fx", upperWick / body) : "十字";
+                String ratioStr = body / range > 0.03 ? String.format("%.1fx", upperWick / body) : "十字";
                 wickSignals.add(new WickSignal(i, volume, upperWick / range, barTime + "长上影受阻(" + ratioStr + ")"));
             } else if (lowerDominant) {
-                String ratioStr = body > 0 ? String.format("%.1fx", lowerWick / body) : "十字";
+                String ratioStr = body / range > 0.03 ? String.format("%.1fx", lowerWick / body) : "十字";
                 wickSignals.add(new WickSignal(i, volume, lowerWick / range, barTime + "长下影承接(" + ratioStr + ")"));
             } else if (balancedDoji) {
                 wickSignals.add(new WickSignal(i, volume, Math.max(upperWick, lowerWick) / range, barTime + "十字星震荡"));
@@ -405,8 +426,10 @@ public class QuantPromptBuilder {
         return minDist == Double.MAX_VALUE ? -1.0 : minDist;
     }
 
+    private static final double MIN_STRONG_SPACE_RATIO = 0.008;
+
     /**
-     * 聚合多周期均线、布林轨与近期高低点，按距现价由近到远聚类输出支撑/阻力带，并标明 [强]/[短] 阻击级别
+     * 聚合多周期均线、布林轨与近期高低点，按距现价由近到远聚类输出支撑/阻力带，并预计算 0.8% 空间与右侧触发线
      */
     private void appendCrossTimeframeKeyLevels(StringBuilder sb, List<TimeframeSnapshot> tfSnapshots, BigDecimal currentPrice) {
         if (currentPrice == null || currentPrice.compareTo(BigDecimal.ZERO) <= 0 || tfSnapshots == null || tfSnapshots.isEmpty()) {
@@ -420,8 +443,10 @@ public class QuantPromptBuilder {
         resistances.sort(Comparator.comparingDouble(PriceLevelPoint::price));
         supports.sort(Comparator.comparingDouble(PriceLevelPoint::price).reversed());
 
-        List<String> resClusters = clusterLevelPoints(resistances, price, true);
-        List<String> supClusters = clusterLevelPoints(supports, price, false);
+        List<LevelCluster> allResClusters = buildClusters(resistances, price, true);
+        List<LevelCluster> allSupClusters = buildClusters(supports, price, false);
+        List<String> resClusters = formatLimitedClusters(allResClusters);
+        List<String> supClusters = formatLimitedClusters(allSupClusters);
 
         if (resClusters.isEmpty() && supClusters.isEmpty()) {
             return;
@@ -433,7 +458,117 @@ public class QuantPromptBuilder {
         if (!supClusters.isEmpty()) {
             sb.append("- 下方支撑: ").append(String.join(" | ", supClusters)).append("\n");
         }
+        appendSpaceAndTriggerSummary(sb, price, currentPrice, allResClusters, allSupClusters, resistances, supports);
         sb.append("\n");
+    }
+
+    private void appendSpaceAndTriggerSummary(StringBuilder sb, double price, BigDecimal currentPrice,
+                                               List<LevelCluster> allResClusters, List<LevelCluster> allSupClusters,
+                                               List<PriceLevelPoint> resistances, List<PriceLevelPoint> supports) {
+        PriceLevelPoint nearestStrongRes = findFirstStrongPoint(resistances);
+        PriceLevelPoint nearestStrongSup = findFirstStrongPoint(supports);
+
+        double longSpace = nearestStrongRes != null ? (nearestStrongRes.price() - price) / price : -1.0;
+        double shortSpace = nearestStrongSup != null ? (price - nearestStrongSup.price()) / price : -1.0;
+
+        String longStatus = nearestStrongRes == null
+                ? "8%内无[强]阻力(空间充足)"
+                : String.format("最近[强]阻力 %s(+%.2f%%, %s)",
+                        safePrice(nearestStrongRes.raw()), longSpace * 100.0,
+                        longSpace >= MIN_STRONG_SPACE_RATIO ? ">=0.8%达标" : "<0.8%不达标");
+        String shortStatus = nearestStrongSup == null
+                ? "8%内无[强]支撑(空间充足)"
+                : String.format("最近[强]支撑 %s(-%.2f%%, %s)",
+                        safePrice(nearestStrongSup.raw()), shortSpace * 100.0,
+                        shortSpace >= MIN_STRONG_SPACE_RATIO ? ">=0.8%达标" : "<0.8%不达标");
+
+        sb.append("=== [空间与触发预计算 | 代码直出，严禁心算篡改] ===\n");
+        sb.append("- 现价净空间: 做多->").append(longStatus).append(" | 做空->").append(shortStatus).append("\n");
+
+        if ((nearestStrongRes != null && longSpace < MIN_STRONG_SPACE_RATIO)
+                || (nearestStrongSup != null && shortSpace < MIN_STRONG_SPACE_RATIO)) {
+            String longTrigger = buildLongRightSideTrigger(nearestStrongRes, longSpace, allResClusters, resistances);
+            String shortTrigger = buildShortRightSideTrigger(currentPrice, nearestStrongSup, shortSpace, allSupClusters, supports, nearestStrongRes);
+            sb.append("- 达标右侧触发线: ").append(longTrigger).append(" | ").append(shortTrigger).append("\n");
+        }
+    }
+
+    private PriceLevelPoint findFirstStrongPoint(List<PriceLevelPoint> sortedPoints) {
+        for (PriceLevelPoint point : sortedPoints) {
+            if (point.isStrong()) {
+                return point;
+            }
+        }
+        return null;
+    }
+
+    private String buildLongRightSideTrigger(PriceLevelPoint nearestStrongRes, double longSpace,
+                                             List<LevelCluster> allResClusters, List<PriceLevelPoint> resistances) {
+        if (nearestStrongRes == null || longSpace >= MIN_STRONG_SPACE_RATIO) {
+            return "做多空间已达标(>=0.8%)";
+        }
+        for (LevelCluster cluster : allResClusters) {
+            if (!cluster.isStrong()) {
+                continue;
+            }
+            PriceLevelPoint nextStrong = null;
+            for (PriceLevelPoint p : resistances) {
+                if (p.isStrong() && p.price() > cluster.maxPrice() * 1.0001) {
+                    nextStrong = p;
+                    break;
+                }
+            }
+            if (nextStrong == null) {
+                return String.format("做多须放量突破并站稳 %s(上方8%%内无[强]阻力)", safePrice(cluster.maxRaw()));
+            }
+            double nextSpace = (nextStrong.price() - cluster.maxPrice()) / cluster.maxPrice();
+            if (nextSpace >= MIN_STRONG_SPACE_RATIO) {
+                return String.format("做多须放量突破并站稳 %s(距下一[强]阻力 %s 约+%.2f%%)",
+                        safePrice(cluster.maxRaw()), safePrice(nextStrong.raw()), nextSpace * 100.0);
+            }
+        }
+        return String.format("做多须突破并站稳 %s 上方", safePrice(nearestStrongRes.raw()));
+    }
+
+    private String buildShortRightSideTrigger(BigDecimal currentPrice, PriceLevelPoint nearestStrongSup, double shortSpace,
+                                              List<LevelCluster> allSupClusters, List<PriceLevelPoint> supports,
+                                              PriceLevelPoint nearestStrongRes) {
+        if (nearestStrongSup == null || shortSpace >= MIN_STRONG_SPACE_RATIO) {
+            return "做空空间已达标(>=0.8%)";
+        }
+        LevelCluster blockingCluster = null;
+        for (LevelCluster cluster : allSupClusters) {
+            if (cluster.isStrong()) {
+                blockingCluster = cluster;
+                break;
+            }
+        }
+        BigDecimal supHighRaw = nearestStrongSup.raw();
+        BigDecimal supLowRaw = blockingCluster != null ? blockingCluster.minRaw() : nearestStrongSup.raw();
+        double supLowVal = blockingCluster != null ? blockingCluster.minPrice() : nearestStrongSup.price();
+
+        int scale = Math.max(2, Math.min(6, Math.max(supHighRaw.stripTrailingZeros().scale(), currentPrice.stripTrailingZeros().scale())));
+        BigDecimal reboundTrigger = supHighRaw.divide(BigDecimal.valueOf(1.0 - MIN_STRONG_SPACE_RATIO), scale, RoundingMode.CEILING);
+        String reboundNote = (nearestStrongRes != null && reboundTrigger.doubleValue() > nearestStrongRes.price())
+                ? String.format("做空须反抽>=%s假突破受阻(距%s留足0.80%%)", safePrice(reboundTrigger), safePrice(supHighRaw))
+                : String.format("做空须反抽>=%s受阻(距%s留足0.80%%)", safePrice(reboundTrigger), safePrice(supHighRaw));
+
+        PriceLevelPoint nextStrongBelow = null;
+        for (PriceLevelPoint p : supports) {
+            if (p.isStrong() && p.price() < supLowVal * 0.9999) {
+                nextStrongBelow = p;
+                break;
+            }
+        }
+        if (nextStrongBelow == null) {
+            return reboundNote + String.format("或放量跌破 %s(下方8%%内无[强]支撑)", safePrice(supLowRaw));
+        }
+        double nextSpace = (supLowVal - nextStrongBelow.price()) / supLowVal;
+        if (nextSpace >= MIN_STRONG_SPACE_RATIO) {
+            return reboundNote + String.format("或放量跌破 %s(距下一[强]支撑 %s 约-%.2f%%)",
+                    safePrice(supLowRaw), safePrice(nextStrongBelow.raw()), nextSpace * 100.0);
+        }
+        return reboundNote;
     }
 
     private void collectKeyLevelPoints(List<TimeframeSnapshot> tfSnapshots, double price,
@@ -541,13 +676,12 @@ public class QuantPromptBuilder {
         }
     }
 
-    private List<String> clusterLevelPoints(List<PriceLevelPoint> sortedPoints, double currentPrice, boolean isResistance) {
-        List<String> clusters = new ArrayList<>();
+    private List<LevelCluster> buildClusters(List<PriceLevelPoint> sortedPoints, double currentPrice, boolean isResistance) {
+        List<LevelCluster> clusters = new ArrayList<>();
         if (sortedPoints.isEmpty()) {
             return clusters;
         }
 
-        int strongCount = 0;
         List<PriceLevelPoint> bucket = new ArrayList<>();
         bucket.add(sortedPoints.get(0));
         for (int i = 1; i < sortedPoints.size(); i++) {
@@ -560,24 +694,33 @@ public class QuantPromptBuilder {
             if (nearPrev && withinSpan) {
                 bucket.add(curr);
             } else {
-                if (bucket.stream().anyMatch(PriceLevelPoint::isStrong)) {
-                    strongCount++;
-                }
-                clusters.add(formatCluster(bucket, currentPrice, isResistance));
-                if (clusters.size() >= 5 || (clusters.size() >= 4 && strongCount >= 3)) {
-                    return clusters;
-                }
+                clusters.add(createCluster(bucket, currentPrice, isResistance));
                 bucket = new ArrayList<>();
                 bucket.add(curr);
             }
         }
-        if (!bucket.isEmpty() && clusters.size() < 5 && !(clusters.size() >= 4 && strongCount >= 3)) {
-            clusters.add(formatCluster(bucket, currentPrice, isResistance));
+        if (!bucket.isEmpty()) {
+            clusters.add(createCluster(bucket, currentPrice, isResistance));
         }
         return clusters;
     }
 
-    private String formatCluster(List<PriceLevelPoint> bucket, double currentPrice, boolean isResistance) {
+    private List<String> formatLimitedClusters(List<LevelCluster> allClusters) {
+        List<String> formatted = new ArrayList<>();
+        int strongCount = 0;
+        for (LevelCluster cluster : allClusters) {
+            if (cluster.isStrong()) {
+                strongCount++;
+            }
+            formatted.add(cluster.formattedText());
+            if (formatted.size() >= 5 || (formatted.size() >= 4 && strongCount >= 3)) {
+                break;
+            }
+        }
+        return formatted;
+    }
+
+    private LevelCluster createCluster(List<PriceLevelPoint> bucket, double currentPrice, boolean isResistance) {
         PriceLevelPoint first = bucket.get(0);
         PriceLevelPoint last = bucket.get(bucket.size() - 1);
         double minVal = Math.min(first.price(), last.price());
@@ -603,16 +746,23 @@ public class QuantPromptBuilder {
         double pctA = (minVal - currentPrice) / currentPrice * 100.0;
         double pctB = (maxVal - currentPrice) / currentPrice * 100.0;
         String sign = isResistance ? "+" : "";
+        String formattedText;
         if (bucket.size() == 1 || minBd.compareTo(maxBd) == 0) {
-            return String.format("%s%s (%s%.2f%%: %s)", tierTag, safePrice(minBd), sign, pctA, String.join("/", labels));
+            formattedText = String.format("%s%s (%s%.2f%%: %s)", tierTag, safePrice(minBd), sign, pctA, String.join("/", labels));
+        } else {
+            double nearPct = isResistance ? pctA : pctB;
+            double farPct = isResistance ? pctB : pctA;
+            formattedText = String.format("%s%s~%s (%s%.2f%%~%s%.2f%%: %s)",
+                    tierTag,
+                    safePrice(minBd), safePrice(maxBd),
+                    sign, nearPct, sign, farPct,
+                    String.join("/", labels));
         }
-        double nearPct = isResistance ? pctA : pctB;
-        double farPct = isResistance ? pctB : pctA;
-        return String.format("%s%s~%s (%s%.2f%%~%s%.2f%%: %s)",
-                tierTag,
-                safePrice(minBd), safePrice(maxBd),
-                sign, nearPct, sign, farPct,
-                String.join("/", labels));
+        return new LevelCluster(minVal, maxVal, minBd, maxBd, hasStrong, formattedText);
+    }
+
+    private record LevelCluster(double minPrice, double maxPrice, BigDecimal minRaw, BigDecimal maxRaw,
+                                boolean isStrong, String formattedText) {
     }
 
     private record PriceLevelPoint(double price, BigDecimal raw, String label, int tfWeight, boolean isStrong) {

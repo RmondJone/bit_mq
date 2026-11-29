@@ -22,14 +22,12 @@ public class QuantPromptBuilderTest {
         Assertions.assertTrue(systemPrompt.contains("15m / 1h / 4h"));
         Assertions.assertTrue(systemPrompt.contains("进行中未收盘"));
         Assertions.assertTrue(systemPrompt.contains("量价背离"));
-        Assertions.assertTrue(systemPrompt.contains("顺势回踩企稳"));
-        Assertions.assertTrue(systemPrompt.contains("均值回抽"));
-        Assertions.assertTrue(systemPrompt.contains("3.23%"));
+        Assertions.assertTrue(systemPrompt.contains("上根已收盘"));
+        Assertions.assertTrue(systemPrompt.contains("正柱/负柱"));
         Assertions.assertTrue(systemPrompt.contains("0.8%"));
-        Assertions.assertTrue(systemPrompt.contains("无需等待巨量放量"));
-        Assertions.assertTrue(systemPrompt.contains("长期僵化观望"));
-        Assertions.assertTrue(systemPrompt.contains("置信度 >= 80"));
-        Assertions.assertTrue(systemPrompt.contains("置信度 < 80"));
+        Assertions.assertTrue(systemPrompt.contains("confidence >= 80"));
+        Assertions.assertTrue(systemPrompt.contains("confidence < 80"));
+        Assertions.assertTrue(systemPrompt.contains("空间与触发预计算"));
 
         TimeframeSnapshot h4 = TimeframeSnapshot.builder()
                 .timeframe("4h")
@@ -188,7 +186,7 @@ public class QuantPromptBuilderTest {
     public void testBreakoutUnclosedSpikeDoesNotBecomeStrongResistance() {
         QuantPromptBuilder builder = new QuantPromptBuilder();
         String systemPrompt = builder.buildMultiTimeframeSystemPrompt(List.of(KlineTimeframe.M15, KlineTimeframe.H1, KlineTimeframe.H4));
-        Assertions.assertTrue(systemPrompt.contains("豁免 0.8% 阻力空间限制"));
+        Assertions.assertTrue(systemPrompt.contains("严禁把盘中上冲/下探误述为已站上/已破位"));
 
         // 构造真实突破场景：前几根已收盘最高 61040，当前进行中未收盘K线放量拉升打出 61879.7 高点，现价 61609.8
         List<KlineBar> h4Bars = List.of(
@@ -301,5 +299,100 @@ public class QuantPromptBuilderTest {
                 "上方阻力不应被未收盘新高或布林上轨标记为[强]: " + userPrompt);
         Assertions.assertTrue(userPrompt.contains("盘中实时量比(对比前2根已收盘)="),
                 "大周期进行中显著放量时应提示盘中实时量比");
+    }
+
+    @Test
+    public void testClosedVsLiveEmaAndPrecomputedTriggerSpace() {
+        QuantPromptBuilder builder = new QuantPromptBuilder();
+
+        List<KlineBar> h4Bars = List.of(
+                KlineBar.builder().openTime(1732752000000L).open(new BigDecimal("1650")).high(new BigDecimal("1672.23"))
+                        .low(new BigDecimal("1640")).close(new BigDecimal("1647.48")).volume(new BigDecimal("400000000")).closed(true).build(),
+                KlineBar.builder().openTime(1732766400000L).open(new BigDecimal("1647.48")).high(new BigDecimal("1649.24"))
+                        .low(new BigDecimal("1636.87")).close(new BigDecimal("1646.71")).volume(new BigDecimal("180000000")).closed(true).build(),
+                KlineBar.builder().openTime(1732780800000L).open(new BigDecimal("1646.71")).high(new BigDecimal("1647.35"))
+                        .low(new BigDecimal("1637.06")).close(new BigDecimal("1645.77")).volume(new BigDecimal("116000000")).closed(false).build()
+        );
+
+        TimeframeSnapshot h4 = TimeframeSnapshot.builder()
+                .timeframe("4h")
+                .roleDescription("中期趋势方向与支撑阻力")
+                .realKline(true)
+                .totalBars(300)
+                .ema20(new BigDecimal("1670.5242"))
+                .ema50(new BigDecimal("1700.8151"))
+                .ema200(new BigDecimal("1955.2342"))
+                .priceVsEma20Pct(new BigDecimal("-0.0148"))
+                .rsi14(new BigDecimal("39.33"))
+                .macdDif(new BigDecimal("-13.5433"))
+                .macdDea(new BigDecimal("-9.578"))
+                .macdHist(new BigDecimal("-7.9307"))
+                .atr(new BigDecimal("29.9102"))
+                .atrPct(new BigDecimal("0.0182"))
+                .bollingerUpper(new BigDecimal("1735.9546"))
+                .bollingerMiddle(new BigDecimal("1680.4735"))
+                .bollingerLower(new BigDecimal("1624.9924"))
+                .volumeRatio(new BigDecimal("0.21"))
+                .recentHigh(new BigDecimal("1672.23"))
+                .recentLow(new BigDecimal("1636.87"))
+                .recentBars(h4Bars)
+                .build();
+
+        List<KlineBar> m15Bars = List.of(
+                KlineBar.builder().openTime(1732784400000L).open(new BigDecimal("1641.63")).high(new BigDecimal("1642.73"))
+                        .low(new BigDecimal("1637.06")).close(new BigDecimal("1641.62")).volume(new BigDecimal("44833807")).closed(true).build(),
+                KlineBar.builder().openTime(1732785300000L).open(new BigDecimal("1640.20")).high(new BigDecimal("1642.73"))
+                        .low(new BigDecimal("1639.96")).close(new BigDecimal("1641.62")).volume(new BigDecimal("7755406")).closed(true).build(),
+                KlineBar.builder().openTime(1732786200000L).open(new BigDecimal("1641.62")).high(new BigDecimal("1647.35"))
+                        .low(new BigDecimal("1641.62")).close(new BigDecimal("1645.77")).volume(new BigDecimal("15947985")).closed(false).build()
+        );
+
+        TimeframeSnapshot m15 = TimeframeSnapshot.builder()
+                .timeframe("15m")
+                .roleDescription("中短期波段结构")
+                .realKline(true)
+                .totalBars(300)
+                .ema20(new BigDecimal("1643.2438"))
+                .ema50(new BigDecimal("1645.7307"))
+                .ema200(new BigDecimal("1666.9717"))
+                .priceVsEma20Pct(new BigDecimal("0.0015"))
+                .rsi14(new BigDecimal("54.38"))
+                .macdDif(new BigDecimal("-1.0193"))
+                .macdDea(new BigDecimal("-1.1033"))
+                .macdHist(new BigDecimal("0.168"))
+                .atr(new BigDecimal("3.6799"))
+                .atrPct(new BigDecimal("0.0022"))
+                .bollingerUpper(new BigDecimal("1648.8059"))
+                .bollingerMiddle(new BigDecimal("1643.218"))
+                .bollingerLower(new BigDecimal("1637.6301"))
+                .volumeRatio(new BigDecimal("0.61"))
+                .recentHigh(new BigDecimal("1649.24"))
+                .recentLow(new BigDecimal("1636.87"))
+                .recentBars(m15Bars)
+                .build();
+
+        MultiTimeframeMarketContext ctx = MultiTimeframeMarketContext.builder()
+                .symbol("ETHUSDT")
+                .baseSnapshot(MarketSnapshot.builder()
+                        .symbol("ETHUSDT")
+                        .currentPrice(new BigDecimal("1645.77"))
+                        .markPrice(new BigDecimal("1645.75"))
+                        .spreadPct(new BigDecimal("0.000006"))
+                        .change24hPct(new BigDecimal("-0.0139"))
+                        .volume24h(new BigDecimal("2387952933.41"))
+                        .fundingRate(new BigDecimal("0.000067"))
+                        .build())
+                .timeframeSnapshots(List.of(h4, m15))
+                .build();
+
+        String userPrompt = builder.buildMultiTimeframeUserPrompt(ctx, "ETHUSDT");
+        Assertions.assertTrue(userPrompt.contains("上根收盘偏离-0.10%, 盘中偏离+0.15%"),
+                "15m 应同时展示上根收盘负偏离与盘中正偏离，防止误判站上EMA20: " + userPrompt);
+        Assertions.assertTrue(userPrompt.contains("长下影承接(十字)"),
+                "极小实体十字星应标为十字而非夸张倍数: " + userPrompt);
+        Assertions.assertTrue(userPrompt.contains("空间与触发预计算"),
+                "应包含预计算空间块: " + userPrompt);
+        Assertions.assertTrue(userPrompt.contains("做空须反抽>=1650.08"),
+                "应精确算出满足0.80%空间的做空反抽触发价 1650.08: " + userPrompt);
     }
 }
