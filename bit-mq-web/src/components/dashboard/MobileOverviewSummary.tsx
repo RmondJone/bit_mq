@@ -14,6 +14,7 @@ import {
 import { StrategyStatusResponse } from '@/lib/modules/quant/models/response/strategyStatus.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 import { useModal } from '@/components/common/ModalContext';
+import { CopyButton } from '@/components/common/CopyButton';
 import type { DashboardMobileTab } from './MobileBottomNav';
 
 interface Props {
@@ -198,6 +199,7 @@ export function MobileOverviewSummary({
   function renderLatestAiSnapshot() {
     const isBuy = latestDecision === 'BUY_LONG';
     const isSell = latestDecision === 'SELL_SHORT';
+    const trimmedReasoning = latestReasoning?.trim() || '';
 
     return (
       <section
@@ -226,14 +228,27 @@ export function MobileOverviewSummary({
             )}
           </div>
 
-          <span className="flex items-center gap-0.5 text-[11px] text-purple-300 font-medium shrink-0">
-            <span>详情</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {trimmedReasoning && (
+              <CopyButton
+                text={trimmedReasoning}
+                label="复制"
+                stopPropagation={true}
+                className="!px-2 !py-0.5 !min-h-[24px]"
+              />
+            )}
+            <span className="flex items-center gap-0.5 text-[11px] text-purple-300 font-medium shrink-0">
+              <span>详情</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </span>
+          </div>
         </div>
 
-        <p className="text-xs text-gray-300 font-mono leading-relaxed line-clamp-2 bg-[#0b0e11]/60 rounded-xl p-2.5 border border-gray-800/70">
-          {latestReasoning || (isRunning ? '量化大脑正在持续扫描盘口与多周期指标...' : '策略休眠中，启动后将自动开启实时研判')}
+        <p
+          style={{ WebkitUserSelect: 'text', WebkitTouchCallout: 'default' }}
+          className="text-xs text-gray-300 font-mono leading-relaxed line-clamp-2 select-text bg-[#0b0e11]/60 rounded-xl p-2.5 border border-gray-800/70"
+        >
+          {trimmedReasoning || (isRunning ? '量化大脑正在持续扫描盘口与多周期指标...' : '策略休眠中，启动后将自动开启实时研判')}
         </p>
 
         <div className="flex items-center justify-between text-[10px] text-gray-500 font-mono">

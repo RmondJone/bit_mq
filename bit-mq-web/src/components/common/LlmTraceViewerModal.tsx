@@ -1,15 +1,14 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BrainCircuit,
-  Check,
-  Copy,
   FileText,
   Loader2,
   MessageSquareCode,
   X,
 } from 'lucide-react';
+import { CopyButton } from '@/components/common/CopyButton';
 
 export type LlmTraceTab = 'all' | 'prompt' | 'response';
 
@@ -41,12 +40,12 @@ interface Props {
 // 作者：郭翰林
 export function LlmTraceViewerModal({ open, loading = false, errorMsg = '', data, onClose }: Props) {
   const [activeTab, setActiveTab] = useState<LlmTraceTab>('all');
-  const [copiedKey, setCopiedKey] = useState<string>('');
+  const promptPreRef = useRef<HTMLPreElement>(null);
+  const responsePreRef = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
     if (open) {
       setActiveTab('all');
-      setCopiedKey('');
     }
   }, [open, data?.title, data?.timeValue]);
 
@@ -67,22 +66,6 @@ export function LlmTraceViewerModal({ open, loading = false, errorMsg = '', data
 
   if (!open || !data) {
     return null;
-  }
-
-  // 注释：复制指定文本到剪贴板
-  async function handleCopyText(key: string, text: string) {
-    if (!text) {
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      setTimeout(function resetCopied() {
-        setCopiedKey('');
-      }, 1500);
-    } catch (e) {
-      console.warn('复制失败:', e);
-    }
   }
 
   // 注释：切换查看标签页
@@ -127,13 +110,13 @@ export function LlmTraceViewerModal({ open, loading = false, errorMsg = '', data
     const timeText = data?.timeValue ? data.timeValue.replace('T', ' ') : '';
 
     return (
-      <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-crypto-border bg-gray-900/50">
+      <div className="flex items-start justify-between gap-2.5 px-3.5 py-3 sm:px-5 sm:py-4 border-b border-crypto-border bg-gray-900/50 shrink-0">
         <div className="flex flex-col gap-1.5 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="w-8 h-8 rounded-lg bg-purple-900/40 border border-purple-500/40 flex items-center justify-center text-purple-300 flex-shrink-0">
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-purple-900/40 border border-purple-500/40 flex items-center justify-center text-purple-300 flex-shrink-0">
               <BrainCircuit className="w-4 h-4" />
             </div>
-            <h3 className="text-base font-bold text-white font-mono">{data?.title}</h3>
+            <h3 className="text-sm sm:text-base font-bold text-white font-mono break-words">{data?.title}</h3>
             {data?.badgeText && (
               <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${resolveBadgeClass(data.badgeTone)}`}>
                 {data.badgeText}
@@ -160,7 +143,7 @@ export function LlmTraceViewerModal({ open, loading = false, errorMsg = '', data
         <button
           type="button"
           onClick={onClose}
-          className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors flex-shrink-0"
+          className="p-2 sm:p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors flex-shrink-0 touch-manipulation"
           title="关闭"
         >
           <X className="w-4 h-4" />
@@ -178,8 +161,8 @@ export function LlmTraceViewerModal({ open, loading = false, errorMsg = '', data
     ];
 
     return (
-      <div className="flex items-center justify-between gap-2 px-5 py-2.5 border-b border-crypto-border bg-gray-900/30">
-        <div className="flex items-center gap-2 flex-wrap">
+      <div className="flex items-center justify-between gap-2 px-3.5 py-2 sm:px-5 sm:py-2.5 border-b border-crypto-border bg-gray-900/30 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar">
           {tabs.map((tab) => {
             const isActive = activeTab === tab.key;
             return (
@@ -187,7 +170,7 @@ export function LlmTraceViewerModal({ open, loading = false, errorMsg = '', data
                 key={tab.key}
                 type="button"
                 onClick={() => handleSelectTab(tab.key)}
-                className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all border ${
+                className={`px-2.5 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-all border whitespace-nowrap shrink-0 touch-manipulation ${
                   isActive
                     ? 'bg-purple-600/25 border-purple-500 text-purple-200'
                     : 'bg-gray-900/60 border-gray-800 text-gray-400 hover:text-gray-200 hover:bg-gray-800'
@@ -198,7 +181,7 @@ export function LlmTraceViewerModal({ open, loading = false, errorMsg = '', data
             );
           })}
         </div>
-        <span className="text-[11px] text-gray-500 font-mono hidden sm:inline">
+        <span className="text-[11px] text-gray-500 font-mono hidden sm:inline shrink-0">
           用于回溯分析决策入参质量与提示词调优
         </span>
       </div>
@@ -213,26 +196,24 @@ export function LlmTraceViewerModal({ open, loading = false, errorMsg = '', data
     content: string;
     emptyText: string;
     accentClass: string;
+    preRef: React.RefObject<HTMLPreElement>;
   }) {
-    const isCopied = copiedKey === params.panelKey;
+    const maxHeightClass = activeTab === 'all' ? 'max-h-[38dvh] lg:max-h-[55vh]' : 'max-h-[64dvh] sm:max-h-[65vh]';
+
     return (
       <div className="flex flex-col rounded-lg border border-crypto-border bg-gray-950/70 overflow-hidden min-h-0">
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-gray-800 bg-gray-900/60">
-          <div className={`flex items-center gap-1.5 text-xs font-bold ${params.accentClass}`}>
+        <div className="flex items-center justify-between gap-2 px-3 py-2 sm:px-3.5 sm:py-2.5 border-b border-gray-800 bg-gray-900/60 shrink-0">
+          <div className={`flex items-center gap-1.5 text-xs font-bold min-w-0 ${params.accentClass}`}>
             {params.icon}
-            <span>{params.title}</span>
+            <span className="truncate">{params.title}</span>
           </div>
-          <button
-            type="button"
-            disabled={!params.content}
-            onClick={() => handleCopyText(params.panelKey, params.content)}
-            className="flex items-center gap-1 px-2 py-1 rounded text-[11px] bg-gray-800 hover:bg-gray-700 disabled:opacity-40 text-gray-200 border border-gray-700 transition-colors"
-          >
-            {isCopied ? <Check className="w-3 h-3 text-crypto-green" /> : <Copy className="w-3 h-3" />}
-            <span>{isCopied ? '已复制' : '复制'}</span>
-          </button>
+          <CopyButton text={params.content} targetRef={params.preRef} />
         </div>
-        <pre className="p-3.5 text-xs text-gray-200 font-mono leading-relaxed whitespace-pre-wrap break-words overflow-y-auto max-h-[55vh] flex-1">
+        <pre
+          ref={params.preRef}
+          style={{ WebkitUserSelect: 'text', WebkitTouchCallout: 'default' }}
+          className={`p-3 sm:p-3.5 text-xs text-gray-200 font-mono leading-relaxed whitespace-pre-wrap break-words overflow-y-auto select-text flex-1 ${maxHeightClass}`}
+        >
           {params.content || params.emptyText}
         </pre>
       </div>
@@ -257,28 +238,30 @@ export function LlmTraceViewerModal({ open, loading = false, errorMsg = '', data
     const promptText = data?.llmPrompt?.trim() || '';
     const formattedRawResponse = formatResponseDisplay(data?.llmRawResponse);
     const responseText = formattedRawResponse || data?.fallbackReason?.trim() || '';
-    const gridColsClass = activeTab === 'all' ? 'grid grid-cols-1 lg:grid-cols-2 gap-4' : 'grid grid-cols-1 gap-4';
+    const gridColsClass = activeTab === 'all' ? 'grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-4' : 'grid grid-cols-1 gap-4';
 
     return (
-      <div className={`p-5 overflow-y-auto max-h-[70vh] ${gridColsClass}`}>
+      <div className={`p-3.5 sm:p-5 overflow-y-auto flex-1 min-h-0 ${gridColsClass}`}>
         {(activeTab === 'all' || activeTab === 'prompt') &&
           renderContentPanel({
             panelKey: 'prompt',
             title: '丢给 LLM 的提示词 (System + User Prompt)',
-            icon: <FileText className="w-3.5 h-3.5 text-blue-400" />,
+            icon: <FileText className="w-3.5 h-3.5 text-blue-400 shrink-0" />,
             content: promptText,
             emptyText: data?.promptEmptyText || '暂无提示词记录（可能为本次功能升级前产生的历史记录）。',
             accentClass: 'text-blue-300',
+            preRef: promptPreRef,
           })}
 
         {(activeTab === 'all' || activeTab === 'response') &&
           renderContentPanel({
             panelKey: 'response',
             title: 'LLM 分析返回内容 (Raw Response)',
-            icon: <MessageSquareCode className="w-3.5 h-3.5 text-purple-400" />,
+            icon: <MessageSquareCode className="w-3.5 h-3.5 text-purple-400 shrink-0" />,
             content: responseText,
             emptyText: data?.responseEmptyText || '暂无 LLM 原始返回记录。',
             accentClass: 'text-purple-300',
+            preRef: responsePreRef,
           })}
       </div>
     );
@@ -286,11 +269,11 @@ export function LlmTraceViewerModal({ open, loading = false, errorMsg = '', data
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+      className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-5xl bg-crypto-card border border-crypto-border rounded-xl shadow-2xl overflow-hidden flex flex-col"
+        className="w-full max-w-5xl max-h-[92dvh] sm:max-h-[88vh] bg-crypto-card border border-crypto-border rounded-t-2xl sm:rounded-xl shadow-2xl overflow-hidden flex flex-col pb-[env(safe-area-inset-bottom)] sm:pb-0"
         onClick={(e) => e.stopPropagation()}
       >
         {renderHeader()}

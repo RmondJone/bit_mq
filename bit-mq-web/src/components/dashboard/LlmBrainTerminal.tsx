@@ -1,10 +1,12 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
-import { Cpu, AlertOctagon, Activity, Layers, ExternalLink } from 'lucide-react';
+import { Cpu, AlertOctagon, Activity, Layers, ExternalLink, MessageSquareCode } from 'lucide-react';
 import { LlmDecisionLogItem } from '@/lib/modules/quant/models/response/llmDecision.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
+import { CopyButton } from '@/components/common/CopyButton';
+import { LlmTraceViewerData, LlmTraceViewerModal } from '@/components/common/LlmTraceViewerModal';
 
 interface Props {
   strategyStatus?: string;
@@ -38,6 +40,8 @@ export function LlmBrainTerminal({
 }: Props) {
   const isRunning = strategyStatus === 'RUNNING';
   const [logs, setLogs] = useState<LlmDecisionLogItem[]>([]);
+  const [traceItem, setTraceItem] = useState<LlmDecisionLogItem | null>(null);
+  const realtimeReasonRef = useRef<HTMLDivElement>(null);
 
   // 本地实时决策状态，支持 WebSocket 遥测与轮询自动回填
   const [activeDecision, setActiveDecision] = useState({
@@ -226,24 +230,77 @@ export function LlmBrainTerminal({
 
         {/* 核心原因大文本高亮区域 */}
         <div className="space-y-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-purple-300">
-            <Activity className="w-3.5 h-3.5 text-purple-400" />
-            <span>实时研判思维与决策原因:</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-purple-300 min-w-0">
+              <Activity className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+              <span className="truncate">实时研判思维与决策原因:</span>
+            </div>
+            <CopyButton
+              text={activeDecision.reasoning}
+              label="复制原因"
+              targetRef={realtimeReasonRef}
+            />
           </div>
-          <div className="p-3 rounded-lg bg-black/40 border border-gray-800 text-xs text-gray-200 font-mono leading-relaxed whitespace-pre-wrap max-h-40 overflow-y-auto">
+          <div
+            ref={realtimeReasonRef}
+            style={{ WebkitUserSelect: 'text', WebkitTouchCallout: 'default' }}
+            className="p-3 rounded-lg bg-black/40 border border-gray-800 text-xs text-gray-200 font-mono leading-relaxed whitespace-pre-wrap break-words select-text max-h-40 overflow-y-auto"
+          >
             {activeDecision.reasoning}
           </div>
         </div>
 
         {/* 风险预警提示 */}
         {activeDecision.riskWarning && (
-          <div className="mt-2 text-[11px] text-amber-400/95 flex items-start gap-1.5 bg-amber-950/20 p-2 rounded-lg border border-amber-900/40">
+          <div
+            style={{ WebkitUserSelect: 'text', WebkitTouchCallout: 'default' }}
+            className="mt-2 text-[11px] text-amber-400/95 flex items-start gap-1.5 bg-amber-950/20 p-2 rounded-lg border border-amber-900/40 select-text"
+          >
             <AlertOctagon className="w-3.5 h-3.5 flex-shrink-0 mt-0.5 text-amber-400" />
             <span>风险预警: {activeDecision.riskWarning}</span>
           </div>
         )}
       </div>
     );
+  }
+
+  // 注释：打开单条推演记录的 LLM 提示词与分析返回溯源弹窗
+  function handleOpenTraceModal(item: LlmDecisionLogItem) {
+    setTraceItem(item);
+  }
+
+  // 注释：关闭 LLM 提示词与分析返回溯源弹窗
+  function handleCloseTraceModal() {
+    setTraceItem(null);
+  }
+
+  // 注释：组装决策历史记录的 LLM 溯源弹窗数据
+  function buildTraceViewerData(item: LlmDecisionLogItem | null): LlmTraceViewerData | null {
+    if (!item) {
+      return null;
+    }
+    const badgeTone =
+      item.decision === 'BUY_LONG'
+        ? 'green'
+        : item.decision === 'SELL_SHORT'
+        ? 'red'
+        : item.decision === 'CLOSE'
+        ? 'orange'
+        : 'yellow';
+    return {
+      title: `${item.symbol} 推演 LLM 提示词与分析返回`,
+      badgeText: item.decision,
+      badgeTone,
+      provider: item.modelName ? `${item.provider} (${item.modelName})` : item.provider,
+      confidence: item.confidence,
+      timeLabel: '推演时间',
+      timeValue: item.createTime,
+      llmPrompt: item.llmPrompt,
+      llmRawResponse: item.llmRawResponse,
+      fallbackReason: item.reasoning,
+      promptEmptyText: '暂无该条推演记录的完整提示词（可能为本次功能升级前产生的历史记录）。',
+      responseEmptyText: '暂无该条推演记录的 LLM 原始返回内容。',
+    };
   }
 
   // 注释：渲染历史推演日志流水
@@ -274,9 +331,9 @@ export function LlmBrainTerminal({
               return (
                 <div
                   key={item.id}
-                  className="p-2.5 sm:p-2 rounded-xl sm:rounded bg-gray-900/60 hover:bg-gray-900 border border-gray-800/80 text-xs font-mono transition-colors"
+                  className="p-2.5 sm:p-2 rounded-xl sm:rounded bg-gray-900/60 hover:bg-gray-900 border border-gray-800/80 text-xs font-mono transition-colors space-y-1.5"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="font-bold text-white">{item.symbol}</span>
                       <span
@@ -295,7 +352,25 @@ export function LlmBrainTerminal({
                     </div>
                     <span className="text-[10px] text-gray-500">{item.createTime?.replace('T', ' ')}</span>
                   </div>
-                  <p className="text-gray-300 text-[11px] leading-relaxed line-clamp-2">{item.reasoning}</p>
+                  <p
+                    style={{ WebkitUserSelect: 'text', WebkitTouchCallout: 'default' }}
+                    className="text-gray-300 text-[11px] leading-relaxed line-clamp-2 select-text"
+                  >
+                    {item.reasoning}
+                  </p>
+                  <div className="flex items-center justify-end gap-2 pt-0.5">
+                    {item.reasoning && (
+                      <CopyButton text={item.reasoning} label="复制原因" className="!py-0.5 !min-h-[24px]" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenTraceModal(item)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 min-h-[24px] rounded-md bg-purple-950/60 hover:bg-purple-900/70 text-purple-200 border border-purple-700/60 text-[11px] font-sans transition-colors touch-manipulation active:scale-95"
+                    >
+                      <MessageSquareCode className="w-3 h-3 text-purple-300 shrink-0" />
+                      <span>提示词/返回</span>
+                    </button>
+                  </div>
                 </div>
               );
             })
@@ -312,6 +387,11 @@ export function LlmBrainTerminal({
         {renderRealtimeDecisionCard()}
       </div>
       {renderDecisionLogs()}
+      <LlmTraceViewerModal
+        open={Boolean(traceItem)}
+        data={buildTraceViewerData(traceItem)}
+        onClose={handleCloseTraceModal}
+      />
     </div>
   );
 }

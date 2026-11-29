@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   TrendingUp,
   TrendingDown,
@@ -17,6 +17,7 @@ import { LivePositionResponse } from '@/lib/modules/quant/models/response/livePo
 import { NetWorkController } from '@/lib/axios/NetWorkController';
 import { useModal } from '@/components/common/ModalContext';
 import { PositionLlmTraceModal } from '@/components/dashboard/PositionLlmTraceModal';
+import { CopyButton } from '@/components/common/CopyButton';
 
 interface Props {
   position?: LivePositionResponse | null;
@@ -37,6 +38,7 @@ export function LivePositionCard({
   const modal = useModal();
   const [selectedSymbol, setSelectedSymbol] = useState<string>('');
   const [tracePosition, setTracePosition] = useState<LivePositionResponse | null>(null);
+  const openReasonRef = useRef<HTMLDivElement>(null);
 
   const activeList = positions && positions.length > 0
     ? positions
@@ -246,6 +248,7 @@ export function LivePositionCard({
   // 作者：郭翰林
   function renderOpenReasonSection(pos: LivePositionResponse) {
     const hasReason = Boolean(pos.openReason && pos.openReason.trim().length > 0);
+    const reasonText = hasReason ? pos.openReason!.trim() : '';
     const provider = pos.llmProvider || 'Autonomous-Quant-Brain';
     const confidence = pos.confidence;
     const regime = pos.marketRegime;
@@ -273,17 +276,29 @@ export function LivePositionCard({
               </span>
             )}
           </div>
-          <span className="text-[11px] text-gray-400 font-mono">
-            开仓时间: {pos.openTime?.replace('T', ' ')}
-          </span>
+          <div className="flex items-center justify-between sm:justify-end gap-2">
+            <span className="text-[11px] text-gray-400 font-mono">
+              开仓时间: {pos.openTime?.replace('T', ' ')}
+            </span>
+            {hasReason && (
+              <CopyButton text={reasonText} label="复制原因" targetRef={openReasonRef} />
+            )}
+          </div>
         </div>
 
-        <div className="text-xs text-gray-200 font-mono leading-relaxed whitespace-pre-wrap bg-black/40 p-2.5 rounded-lg border border-gray-800/80 max-h-36 sm:max-h-48 overflow-y-auto">
+        <div
+          ref={openReasonRef}
+          style={{ WebkitUserSelect: 'text', WebkitTouchCallout: 'default' }}
+          className="text-xs text-gray-200 font-mono leading-relaxed whitespace-pre-wrap break-words select-text bg-black/40 p-2.5 rounded-lg border border-gray-800/80 max-h-36 sm:max-h-48 overflow-y-auto"
+        >
           {hasReason ? pos.openReason : '系统根据量化指标与行情突破自主开仓'}
         </div>
 
         {pos.riskWarning && (
-          <div className="mt-2 text-[11px] text-amber-300/90 flex items-start gap-1.5 bg-amber-950/20 p-2 rounded-lg border border-amber-900/40">
+          <div
+            style={{ WebkitUserSelect: 'text', WebkitTouchCallout: 'default' }}
+            className="mt-2 text-[11px] text-amber-300/90 flex items-start gap-1.5 bg-amber-950/20 p-2 rounded-lg border border-amber-900/40 select-text"
+          >
             <AlertOctagon className="w-3.5 h-3.5 flex-shrink-0 mt-0.5 text-amber-400" />
             <span>开仓风险提示: {pos.riskWarning}</span>
           </div>

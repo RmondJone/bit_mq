@@ -28,6 +28,7 @@ import { SymbolSearchFilter } from '@/components/dashboard/SymbolSearchFilter';
 import { DateTimeRangePicker } from '@/components/common/DateTimeRangePicker';
 import { Pagination } from '@/components/common/Pagination';
 import { LlmTraceViewerData, LlmTraceViewerModal } from '@/components/common/LlmTraceViewerModal';
+import { CopyButton } from '@/components/common/CopyButton';
 
 // 注释：LLM 决策历史全量分页与条件查询客户端核心交互组件
 // 时间：2026/11/23
@@ -373,9 +374,17 @@ export function BrainHistoryClient() {
         </div>
 
         {isExpanded && item.marketContextJson && (
-          <pre className="p-3 rounded bg-[#07090c] border border-gray-800 text-[11px] text-green-400 font-mono max-h-60 overflow-y-auto leading-relaxed">
-            {formattedContext}
-          </pre>
+          <div className="relative">
+            <div className="flex justify-end mb-1.5">
+              <CopyButton text={formattedContext} label="复制快照" />
+            </div>
+            <pre
+              style={{ WebkitUserSelect: 'text', WebkitTouchCallout: 'default' }}
+              className="p-3 rounded bg-[#07090c] border border-gray-800 text-[11px] text-green-400 font-mono max-h-60 overflow-y-auto leading-relaxed whitespace-pre-wrap break-words select-text"
+            >
+              {formattedContext}
+            </pre>
+          </div>
         )}
       </div>
     );
@@ -455,18 +464,29 @@ export function BrainHistoryClient() {
 
         {/* 核心推演分析依据 */}
         <div className="space-y-1.5">
-          <div className="flex items-center gap-1 text-xs font-semibold text-purple-300">
-            <Activity className="w-3.5 h-3.5 text-purple-400" />
-            <span>核心量化推演思维依据:</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1 text-xs font-semibold text-purple-300">
+              <Activity className="w-3.5 h-3.5 text-purple-400" />
+              <span>核心量化推演思维依据:</span>
+            </div>
+            {item.reasoning && (
+              <CopyButton text={item.reasoning} label="复制原因" />
+            )}
           </div>
-          <div className="p-3 rounded bg-black/40 border border-gray-800/80 text-xs text-gray-200 font-mono leading-relaxed whitespace-pre-wrap">
+          <div
+            style={{ WebkitUserSelect: 'text', WebkitTouchCallout: 'default' }}
+            className="p-3 rounded bg-black/40 border border-gray-800/80 text-xs text-gray-200 font-mono leading-relaxed whitespace-pre-wrap break-words select-text"
+          >
             {item.reasoning}
           </div>
         </div>
 
         {/* 风险预警 */}
         {item.riskWarning && (
-          <div className="text-[11px] text-amber-300/90 flex items-start gap-1.5 bg-amber-950/20 p-2 rounded border border-amber-900/40">
+          <div
+            style={{ WebkitUserSelect: 'text', WebkitTouchCallout: 'default' }}
+            className="text-[11px] text-amber-300/90 flex items-start gap-1.5 bg-amber-950/20 p-2 rounded border border-amber-900/40 select-text"
+          >
             <AlertOctagon className="w-3.5 h-3.5 flex-shrink-0 mt-0.5 text-amber-400" />
             <span>风险提示: {item.riskWarning}</span>
           </div>
