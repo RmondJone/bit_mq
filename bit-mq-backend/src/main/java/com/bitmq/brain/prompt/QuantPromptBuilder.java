@@ -178,13 +178,7 @@ public class QuantPromptBuilder {
                 String barTime = Instant.ofEpochMilli(bar.getOpenTime())
                         .atZone(CHINA_ZONE)
                         .format(BAR_TIME_FORMATTER);
-                BigDecimal chgPct = BigDecimal.ZERO;
-                if (bar.getOpen() != null && bar.getOpen().compareTo(BigDecimal.ZERO) > 0 && bar.getClose() != null) {
-                    chgPct = bar.getClose().subtract(bar.getOpen())
-                            .divide(bar.getOpen(), 4, RoundingMode.HALF_UP)
-                            .multiply(BigDecimal.valueOf(100))
-                            .setScale(2, RoundingMode.HALF_UP);
-                }
+                BigDecimal chgPct = calculateBarChangePct(bar);
                 String chgSign = chgPct.compareTo(BigDecimal.ZERO) > 0 ? "+" : "";
                 String state = bar.isClosed() ? "已收盘" : "进行中未收盘";
                 sb.append(String.format("%s|%s|%s|%s|%s|%s|%s%s%%|%s\n",
@@ -239,11 +233,22 @@ public class QuantPromptBuilder {
 
         List<String> parts = new ArrayList<>(4);
 
-        // 0. 上根已收盘价相对 EMA20/EMA50 位置锚点，防止 LLM 把未收盘实时价误判为“上根已收盘破位/突破”
+        // 0. 上根已收盘价相对 EMA20/EMA50 位置与阴阳涨跌锚点，防止 LLM 把未收盘实时价误判为“上根已收盘破位/突破/阴线”
         KlineBar lastClosed = closedBars.get(closedBars.size() - 1);
         if (lastClosed.getClose() != null && tf != null) {
+            String candleDesc = formatClosedCandleDirection(lastClosed);
             String posDesc = formatClosedEmaPosition(lastClosed.getClose(), tf.getEma20(), tf.getEma50());
-            parts.add("上根已收盘=" + safePrice(lastClosed.getClose()) + (posDesc.isEmpty() ? "" : "(" + posDesc + ")"));
+            StringBuilder detail = new StringBuilder();
+            if (!candleDesc.isEmpty()) {
+                detail.append(candleDesc);
+            }
+            if (!posDesc.isEmpty()) {
+                if (detail.length() > 0) {
+                    detail.append(",");
+                }
+                detail.append(posDesc);
+            }
+            parts.add("上根已收盘=" + safePrice(lastClosed.getClose()) + (detail.isEmpty() ? "" : "(" + detail + ")"));
         }
 
         // 1. 局部量比：最新已收盘 K 线相对前 3 根已收盘均值，防止 20 期均值被旧巨量拉偏
@@ -371,6 +376,26 @@ public class QuantPromptBuilder {
                 .filter(s -> keepIndices.contains(s.barIndex()))
                 .sorted(Comparator.comparingInt(WickSignal::barIndex))
                 .collect(Collectors.toList());
+    }
+
+    private BigDecimal calculateBarChangePct(KlineBar bar) {
+        if (bar == null || bar.getOpen() == null || bar.getClose() == null || bar.getOpen().compareTo(BigDecimal.ZERO) <= 0) {
+            return BigDecimal.ZERO;
+        }
+        return bar.getClose().subtract(bar.getOpen())
+                .divide(bar.getOpen(), 4, RoundingMode.HALF_UP)
+                .multiply(BigDecimal.valueOf(100))
+                .setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private String formatClosedCandleDirection(KlineBar bar) {
+        if (bar == null || bar.getOpen() == null || bar.getClose() == null || bar.getOpen().compareTo(BigDecimal.ZERO) <= 0) {
+            return "";
+        }
+        BigDecimal chgPct = calculateBarChangePct(bar);
+        int cmp = bar.getClose().compareTo(bar.getOpen());
+        String dir = cmp > 0 ? "阳线" : (cmp < 0 ? "阴线" : "平盘");
+        return formatSignedPct(chgPct) + "%" + dir;
     }
 
     private String formatClosedEmaPosition(BigDecimal closedPrice, BigDecimal ema20, BigDecimal ema50) {

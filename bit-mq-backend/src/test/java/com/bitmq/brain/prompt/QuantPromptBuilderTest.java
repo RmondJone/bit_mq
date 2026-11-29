@@ -386,6 +386,8 @@ public class QuantPromptBuilderTest {
                 .build();
 
         String userPrompt = builder.buildMultiTimeframeUserPrompt(ctx, "ETHUSDT");
+        Assertions.assertTrue(userPrompt.contains("上根已收盘=1641.62(+0.09%阳线,在EMA20/50之下)"),
+                "上根已收盘应直接标明阴阳涨跌与均线位置: " + userPrompt);
         Assertions.assertTrue(userPrompt.contains("上根收盘偏离-0.10%, 盘中偏离+0.15%"),
                 "15m 应同时展示上根收盘负偏离与盘中正偏离，防止误判站上EMA20: " + userPrompt);
         Assertions.assertTrue(userPrompt.contains("长下影承接(十字)"),
