@@ -49,9 +49,8 @@ public class QuantBrainService {
 
     public static final int CONFIDENCE_THRESHOLD = 80;
     public static final int EXIT_CONFIDENCE_THRESHOLD = 75;
-    private static final double MIN_STRONG_SPACE_PCT = 0.008; // 开仓方向距最近[强]阻击位至少 0.8% 空间
-    private static final BigDecimal LONG_RSI_OVERBOUGHT_LIMIT = new BigDecimal("70.0");
-    private static final BigDecimal SHORT_RSI_OVERSOLD_LIMIT = new BigDecimal("32.0");
+    private static final BigDecimal LONG_RSI_OVERBOUGHT_LIMIT = new BigDecimal("72.0");
+    private static final BigDecimal SHORT_RSI_OVERSOLD_LIMIT = new BigDecimal("28.0");
 
     /**
      * 判断大模型置信度是否达到开仓门槛（>= 80%）
@@ -555,23 +554,25 @@ public class QuantBrainService {
             // 2. 结构周期 RSI 超买/超卖极值防追单拦截
             if (structureTf != null && structureTf.getRsi14() != null) {
                 if (isLong && structureTf.getRsi14().compareTo(LONG_RSI_OVERBOUGHT_LIMIT) > 0) {
-                    return String.format("结构周期(%s) RSI=%s > 70 已处超买区间，硬风控拦截高位追多",
+                    return String.format("结构周期(%s) RSI=%s > 72 已处超买区间，硬风控拦截高位追多",
                             structureTf.getTimeframe(), structureTf.getRsi14());
                 }
                 if (isShort && structureTf.getRsi14().compareTo(SHORT_RSI_OVERSOLD_LIMIT) < 0) {
-                    return String.format("结构周期(%s) RSI=%s < 32 已处超卖区间，硬风控拦截地板追空",
+                    return String.format("结构周期(%s) RSI=%s < 28 已处超卖区间，硬风控拦截地板追空",
                             structureTf.getTimeframe(), structureTf.getRsi14());
                 }
             }
 
-            // 3. 近端 [强] 支撑/阻力空间硬校验 (< 1.0% 拒绝贴脸开单)
+            // 3. 近端 [强] 支撑/阻力空间硬校验 (< 0.5% 拒绝贴脸开单)
             if (currentPrice.compareTo(BigDecimal.ZERO) > 0) {
                 double nearestStrongDist = promptBuilder.findNearestStrongObstacleDistancePct(mtfContext, currentPrice, isLong);
-                if (nearestStrongDist >= 0.0 && nearestStrongDist < MIN_STRONG_SPACE_PCT) {
+                if (nearestStrongDist >= 0.0 && nearestStrongDist < QuantPromptBuilder.MIN_STRONG_SPACE_RATIO) {
                     String distPctStr = BigDecimal.valueOf(nearestStrongDist * 100.0)
                             .setScale(2, RoundingMode.HALF_UP).toPlainString();
-                    return String.format("%s 方向距最近[强]%s仅 %s%% (< 0.80%%)，贴脸阻击位盈亏比不足，硬风控拦截",
-                            isLong ? "做多" : "做空", isLong ? "阻力" : "支撑", distPctStr);
+                    String minSpaceStr = BigDecimal.valueOf(QuantPromptBuilder.MIN_STRONG_SPACE_RATIO * 100.0)
+                            .setScale(2, RoundingMode.HALF_UP).toPlainString();
+                    return String.format("%s 方向距最近[强]%s仅 %s%% (< %s%%)，贴脸阻击位盈亏比不足，硬风控拦截",
+                            isLong ? "做多" : "做空", isLong ? "阻力" : "支撑", distPctStr, minSpaceStr);
                 }
             }
         }

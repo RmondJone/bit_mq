@@ -351,7 +351,7 @@ public class QuantStrategyEngine {
             return false;
         }
         long heldMinutes = Duration.between(position.getOpenTime(), LocalDateTime.now()).toMinutes();
-        if (heldMinutes < 15) {
+        if (heldMinutes < 60) {
             return false;
         }
         long now = System.currentTimeMillis();
@@ -366,27 +366,19 @@ public class QuantStrategyEngine {
             return false;
         }
 
-        TimeframeSnapshot structureTf = mtf.getTimeframeSnapshots().size() >= 2
-                ? mtf.getTimeframeSnapshots().get(1)
-                : mtf.getTimeframeSnapshots().get(0);
+        List<TimeframeSnapshot> snapshots = mtf.getTimeframeSnapshots();
+        TimeframeSnapshot macroTf = snapshots.get(0);
+        TimeframeSnapshot structureTf = snapshots.size() >= 2 ? snapshots.get(1) : macroTf;
 
         boolean isLong = "LONG".equalsIgnoreCase(position.getSide());
-        boolean structureReversed = false;
-        if (structureTf != null && structureTf.getEma20() != null && structureTf.getMacdHist() != null) {
-            if (isLong) {
-                structureReversed = currentPrice.compareTo(structureTf.getEma20()) < 0
-                        && structureTf.getMacdHist().compareTo(BigDecimal.ZERO) < 0
-                        && currentNetRoi.compareTo(new BigDecimal("0.02")) < 0;
-            } else {
-                structureReversed = currentPrice.compareTo(structureTf.getEma20()) > 0
-                        && structureTf.getMacdHist().compareTo(BigDecimal.ZERO) > 0
-                        && currentNetRoi.compareTo(new BigDecimal("0.02")) < 0;
-            }
-        }
+        boolean structureReversed = isTimeframeReversed(structureTf, currentPrice, isLong)
+                && isTimeframeReversed(macroTf, currentPrice, isLong)
+                && currentNetRoi.compareTo(new BigDecimal("0.02")) < 0;
+
         BigDecimal peakPct = position.getPeakPnlPct() != null ? position.getPeakPnlPct() : BigDecimal.ZERO;
         boolean staleLosing = heldMinutes >= 240
                 && peakPct.compareTo(new BigDecimal("0.02")) < 0
-                && currentNetRoi.compareTo(new BigDecimal("-0.015")) < 0;
+                && currentNetRoi.compareTo(new BigDecimal("-0.050")) < 0;
 
         if (!structureReversed && !staleLosing) {
             return false;
@@ -407,6 +399,18 @@ public class QuantStrategyEngine {
             return true;
         }
         return false;
+    }
+
+    private boolean isTimeframeReversed(TimeframeSnapshot tf, BigDecimal currentPrice, boolean isLong) {
+        if (tf == null || tf.getEma20() == null || tf.getMacdHist() == null) {
+            return false;
+        }
+        if (isLong) {
+            return currentPrice.compareTo(tf.getEma20()) < 0
+                    && tf.getMacdHist().compareTo(BigDecimal.ZERO) < 0;
+        }
+        return currentPrice.compareTo(tf.getEma20()) > 0
+                && tf.getMacdHist().compareTo(BigDecimal.ZERO) > 0;
     }
 
     private void scanAndExecuteNewTrade(ExchangeGateway gateway, StrategyConfig config, Set<String> holdingSymbols) {

@@ -26,6 +26,8 @@ import java.util.stream.Collectors;
 @Component
 public class QuantPromptBuilder {
 
+    public static final double MIN_STRONG_SPACE_RATIO = 0.005; // 开仓方向距最近[强]阻击位至少 0.5% 空间
+
     private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final DateTimeFormatter BAR_TIME_FORMATTER = DateTimeFormatter.ofPattern("MM-dd HH:mm");
     private static final ZoneId CHINA_ZONE = ZoneId.of("Asia/Shanghai");
@@ -46,32 +48,33 @@ public class QuantPromptBuilder {
         int cappedMaxLev = maxLeverage > 0 ? Math.max(1, Math.min(10, maxLeverage)) : 5;
 
         return String.format("""
-            你是顶级加密货币对冲基金的多周期量化决策专家 (Quant Brain)。请基于“自上而下 (Top-Down)”多周期（%s）分析法，结合已收盘结构与代码预计算空间，客观且快速地输出合法 JSON 决策。
+            你是顶级加密货币对冲基金的多周期量化决策专家 (Quant Brain)。请基于“自上而下 (Top-Down)”多周期（%s）分析法，结合已收盘结构与代码预计算空间，客观且果断地输出合法 JSON 决策。
 
-            【分析与风控铁律】
-            1. 大周期定格局：以最长周期识别主趋势及支撑/阻力带。当大周期与中周期均线/动能方向矛盾或交叉走平时，判定为震荡市（CHOPPY），一律输出 HOLD，严禁因最小周期单根波动开仓。
-            2. 高胜率开仓（confidence >= %d，严格多空平权）：必须同时满足——
-               ① 大、中、小周期方向共振，非 CHOPPY 或 EXTREME_VOLATILE；
-               ② 代码预计算的开仓方向空间（距下一未突破 [强] 阻击位）>= 0.8%%；严禁贴近近端 [强] 位追单；
-               ③ 拒绝极限追单：做多时中周期 RSI14 <= 70；做空时中周期 RSI14 >= 32。
-            3. 纪律观望（HOLD，confidence < %d）：出现以下任一情形一律输出 HOLD——marketRegime 为 CHOPPY/EXTREME_VOLATILE、预计算空间 < 0.8%%、大小周期背离、小周期刚留长反向影线或量价背离、结构周期 RSI 超买(>70)/超卖(<32)。
+            【分析与开仓准则】
+            1. 大中周期定方向：以大周期与中周期识别主趋势及支撑/阻力带。仅当大周期与中周期均线及动能方向明显互相冲突、无序缠绕时，才判定为震荡市（CHOPPY）并输出 HOLD。允许小周期出现顺大势的短暂缩量回踩或刚转强启动，严禁因小周期单根回调阴/阳线或 MACD 微幅滞后就机械判定“未共振”而长期观望！
+            2. 果断开仓标准（confidence >= %d，严格多空平权）：满足以下核心条件即可果断给出 BUY_LONG 或 SELL_SHORT（置信度打 80~92 分，不要保守压在 72~78 分）：
+               ① 大周期与中周期趋势方向一致（或大周期中性企稳/走平、中周期已放量突破均线确立方向），非无序 CHOPPY 或 EXTREME_VOLATILE；
+               ② 小周期处于顺大势回踩企稳或启动突破阶段，未出现放量长反向影线反转；
+               ③ 代码预计算的开仓方向空间（距下一未突破 [强] 阻击位）>= 0.5%%；
+               ④ 拒绝极限追单：做多时中周期 RSI14 <= 72；做空时中周期 RSI14 >= 28。
+            3. 纪律观望（HOLD，confidence < %d）：出现以下任一情形才输出 HOLD——大中周期方向互相矛盾且均线缠绕（CHOPPY）、极端波动（EXTREME_VOLATILE）、逆大周期明确单边主趋势、预计算空间 < 0.5%%、小周期放量长反向影线见顶/见底、或结构周期 RSI 超买(>72)/超卖(<28)。
             4. 未收盘 K 线与术语规范（关键）：
                - 所有均线站上/跌破及高低点结构必须以“上根已收盘”为准；标有“进行中未收盘”的数据仅作盘中动态参考，严禁把盘中上冲/下探误述为已站上/已破位，周期名称须与输入一致。
                - MACD 一律以“正柱/负柱”描述，严禁使用“红柱/绿柱”。
-            5. 止损与杠杆：系统内置 2.0x 结构周期 ATR 动态止损（-10%% 硬止损封顶）、+4%% 保本及 +6%% 阶梯锁盈；高 ATR%% 时主动降杠杆至 2~3x。
+            5. 止损与杠杆：系统内置大于 5%% 的价格止损保护（5.5%%~8.0%% ATR 动态止损）、+4%% 保本及 +6%% 阶梯锁盈；高 ATR%% 时主动降杠杆至 2~3x。
 
             【严格的输出格式】
             仅输出合法 JSON，严禁携带 markdown 标记或多余文本；禁止在思考中逐根复述或心算历史 K 线，直接基于已收盘结构与预计算触发价快速输出：
             {
               "decision": "BUY_LONG" | "SELL_SHORT" | "HOLD" | "CLOSE",
               "targetSymbol": "币种代码例如 BTCUSDT",
-              "confidence": 0到100的整数(仅满足全部开仓条件与>=0.8%%空间时>=%d；HOLD时严格<%d),
+              "confidence": 0到100的整数(满足开仓条件与>=0.5%%空间时给80~92；HOLD时严格<%d),
               "suggestedLeverage": 1到%d的整数杠杆(不得超过面板配置上限 %dx),
               "marketRegime": "TRENDING_UP" | "TRENDING_DOWN" | "CHOPPY" | "EXTREME_VOLATILE",
-              "reasoning": "建议160字内。必须包含【币种】【时间线】【现价】，自上而下依次点明大/中/小周期上根已收盘K线形态/影线、EMA、RSI、MACD(正/负柱)、量能及是否共振",
+              "reasoning": "建议160字内。必须包含【币种】【时间线】【现价】，自上而下依次点明大/中/小周期上根已收盘K线形态/影线、EMA、RSI、MACD(正/负柱)、量能及趋势依据",
               "riskWarning": "建议180字内。严格忠实引用「跨周期关键价位」给出的支撑/阻力真实数字（不得跳过近端[强]带）及ATR；若为HOLD，直接引用「空间与触发预计算」中的达标右侧触发价，禁止自行心算篡改"
             }
-            """, tfDesc, threshold, threshold, threshold, threshold, cappedMaxLev, cappedMaxLev);
+            """, tfDesc, threshold, threshold, threshold, cappedMaxLev, cappedMaxLev);
     }
 
     public String buildMultiTimeframeUserPrompt(MultiTimeframeMarketContext context, String activeSymbol) {
@@ -451,10 +454,8 @@ public class QuantPromptBuilder {
         return minDist == Double.MAX_VALUE ? -1.0 : minDist;
     }
 
-    private static final double MIN_STRONG_SPACE_RATIO = 0.008;
-
     /**
-     * 聚合多周期均线、布林轨与近期高低点，按距现价由近到远聚类输出支撑/阻力带，并预计算 0.8% 空间与右侧触发线
+     * 聚合多周期均线、布林轨与近期高低点，按距现价由近到远聚类输出支撑/阻力带，并预计算 0.5% 空间与右侧触发线
      */
     private void appendCrossTimeframeKeyLevels(StringBuilder sb, List<TimeframeSnapshot> tfSnapshots, BigDecimal currentPrice) {
         if (currentPrice == null || currentPrice.compareTo(BigDecimal.ZERO) <= 0 || tfSnapshots == null || tfSnapshots.isEmpty()) {
@@ -476,7 +477,7 @@ public class QuantPromptBuilder {
         if (resClusters.isEmpty() && supClusters.isEmpty()) {
             return;
         }
-        sb.append("=== [跨周期关键价位距现价参考 | 由近到远聚合 | 强=大/中周期关键位, 短=小周期参考] ===\n");
+        sb.append("=== [跨周期关键价位距现价参考 | 由近到远聚合 | 强=大周期关键位/中周期EMA200, 短=中短周期参考] ===\n");
         if (!resClusters.isEmpty()) {
             sb.append("- 上方阻力: ").append(String.join(" | ", resClusters)).append("\n");
         }
@@ -495,17 +496,18 @@ public class QuantPromptBuilder {
 
         double longSpace = nearestStrongRes != null ? (nearestStrongRes.price() - price) / price : -1.0;
         double shortSpace = nearestStrongSup != null ? (price - nearestStrongSup.price()) / price : -1.0;
+        String minSpaceLabel = String.format("%.1f%%", MIN_STRONG_SPACE_RATIO * 100.0);
 
         String longStatus = nearestStrongRes == null
                 ? "8%内无[强]阻力(空间充足)"
                 : String.format("最近[强]阻力 %s(+%.2f%%, %s)",
                         safePrice(nearestStrongRes.raw()), longSpace * 100.0,
-                        longSpace >= MIN_STRONG_SPACE_RATIO ? ">=0.8%达标" : "<0.8%不达标");
+                        longSpace >= MIN_STRONG_SPACE_RATIO ? ">=" + minSpaceLabel + "达标" : "<" + minSpaceLabel + "不达标");
         String shortStatus = nearestStrongSup == null
                 ? "8%内无[强]支撑(空间充足)"
                 : String.format("最近[强]支撑 %s(-%.2f%%, %s)",
                         safePrice(nearestStrongSup.raw()), shortSpace * 100.0,
-                        shortSpace >= MIN_STRONG_SPACE_RATIO ? ">=0.8%达标" : "<0.8%不达标");
+                        shortSpace >= MIN_STRONG_SPACE_RATIO ? ">=" + minSpaceLabel + "达标" : "<" + minSpaceLabel + "不达标");
 
         sb.append("=== [空间与触发预计算 | 代码直出，严禁心算篡改] ===\n");
         sb.append("- 现价净空间: 做多->").append(longStatus).append(" | 做空->").append(shortStatus).append("\n");
@@ -529,8 +531,9 @@ public class QuantPromptBuilder {
 
     private String buildLongRightSideTrigger(PriceLevelPoint nearestStrongRes, double longSpace,
                                              List<LevelCluster> allResClusters, List<PriceLevelPoint> resistances) {
+        String minSpaceLabel = String.format("%.1f%%", MIN_STRONG_SPACE_RATIO * 100.0);
         if (nearestStrongRes == null || longSpace >= MIN_STRONG_SPACE_RATIO) {
-            return "做多空间已达标(>=0.8%)";
+            return "做多空间已达标(>=" + minSpaceLabel + ")";
         }
         for (LevelCluster cluster : allResClusters) {
             if (!cluster.isStrong()) {
@@ -558,8 +561,9 @@ public class QuantPromptBuilder {
     private String buildShortRightSideTrigger(BigDecimal currentPrice, PriceLevelPoint nearestStrongSup, double shortSpace,
                                               List<LevelCluster> allSupClusters, List<PriceLevelPoint> supports,
                                               PriceLevelPoint nearestStrongRes) {
+        String minSpaceLabel = String.format("%.1f%%", MIN_STRONG_SPACE_RATIO * 100.0);
         if (nearestStrongSup == null || shortSpace >= MIN_STRONG_SPACE_RATIO) {
-            return "做空空间已达标(>=0.8%)";
+            return "做空空间已达标(>=" + minSpaceLabel + ")";
         }
         LevelCluster blockingCluster = null;
         for (LevelCluster cluster : allSupClusters) {
@@ -574,9 +578,10 @@ public class QuantPromptBuilder {
 
         int scale = Math.max(2, Math.min(6, Math.max(supHighRaw.stripTrailingZeros().scale(), currentPrice.stripTrailingZeros().scale())));
         BigDecimal reboundTrigger = supHighRaw.divide(BigDecimal.valueOf(1.0 - MIN_STRONG_SPACE_RATIO), scale, RoundingMode.CEILING);
+        String minSpaceTwoDec = String.format("%.2f%%", MIN_STRONG_SPACE_RATIO * 100.0);
         String reboundNote = (nearestStrongRes != null && reboundTrigger.doubleValue() > nearestStrongRes.price())
-                ? String.format("做空须反抽>=%s假突破受阻(距%s留足0.80%%)", safePrice(reboundTrigger), safePrice(supHighRaw))
-                : String.format("做空须反抽>=%s受阻(距%s留足0.80%%)", safePrice(reboundTrigger), safePrice(supHighRaw));
+                ? String.format("做空须反抽>=%s假突破受阻(距%s留足%s)", safePrice(reboundTrigger), safePrice(supHighRaw), minSpaceTwoDec)
+                : String.format("做空须反抽>=%s受阻(距%s留足%s)", safePrice(reboundTrigger), safePrice(supHighRaw), minSpaceTwoDec);
 
         PriceLevelPoint nextStrongBelow = null;
         for (PriceLevelPoint p : supports) {
@@ -606,9 +611,10 @@ public class QuantPromptBuilder {
             boolean isSmallestTf = (totalTfs > 1 && i == totalTfs - 1);
             boolean isLargestTf = (i == 0);
 
-            classifyLevel(resistances, supports, price, tf.getEma20(), code + " EMA20", tfWeight, !isSmallestTf);
-            classifyLevel(resistances, supports, price, tf.getEma50(), code + " EMA50", tfWeight, !isSmallestTf);
-            classifyLevel(resistances, supports, price, tf.getEma200(), code + " EMA200", tfWeight, true);
+            // 仅最大周期的 EMA20/EMA50 与大中周期的 EMA200 标为 [强] 阻击位；中周期 EMA20/EMA50 与最小周期均线标为 [短] 参考，避免贴脸误拦截顺势回踩开仓
+            classifyLevel(resistances, supports, price, tf.getEma20(), code + " EMA20", tfWeight, isLargestTf);
+            classifyLevel(resistances, supports, price, tf.getEma50(), code + " EMA50", tfWeight, isLargestTf);
+            classifyLevel(resistances, supports, price, tf.getEma200(), code + " EMA200", tfWeight, !isSmallestTf);
             // 布林上下轨属动态波动率通道，突破时价格天然沿轨推进，统一标为[短]参考，避免拦截趋势突破
             classifyLevel(resistances, supports, price, tf.getBollingerUpper(), code + "布林上", tfWeight, false);
             classifyLevel(resistances, supports, price, tf.getBollingerLower(), code + "布林下", tfWeight, false);

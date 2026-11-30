@@ -20,8 +20,10 @@ public class HardStopLossRule {
     private static final BigDecimal HARD_STOP_LOSS_THRESHOLD = new BigDecimal("-0.1000"); // -10.0%
     private static final BigDecimal EMERGENCY_FALLBACK_BUFFER = new BigDecimal("0.0300"); // 交易所止损已同步时的3%极端保护缓冲
     private static final BigDecimal ATR_STOP_MULTIPLIER = new BigDecimal("2.0"); // 2.0 倍结构周期 ATR 作为动态止损距
-    private static final BigDecimal MIN_ATR_PRICE_STOP_PCT = new BigDecimal("0.0120"); // 价格止损距下限 1.2% (防插针噪音)
-    private static final BigDecimal MAX_ATR_PRICE_STOP_PCT = new BigDecimal("0.0450"); // 价格止损距上限 4.5%
+    private static final BigDecimal MIN_ATR_PRICE_STOP_PCT = new BigDecimal("0.0550"); // 价格止损距下限 5.5% (严格保证止损点位距开单价大于 5%)
+    private static final BigDecimal MAX_ATR_PRICE_STOP_PCT = new BigDecimal("0.0800"); // 价格止损距上限 8.0%
+    private static final BigDecimal MIN_PRICE_STOP_GUARD_PCT = new BigDecimal("0.0500"); // 代码兜底止损最小价格偏离门槛 5.0%
+    private static final BigDecimal SAFE_LEVERAGE_MARGIN_SL_CAP = new BigDecimal("0.3000"); // 杠杆安全反推用的保证金止损上限 30%
     private static final BigDecimal PRICE_SL_FALLBACK_TOLERANCE = new BigDecimal("0.0040"); // 已同步交易所止损时的 0.4% 价格兜底容差
 
     public BigDecimal resolveHardStopLossPct(StrategyConfig config) {
@@ -33,49 +35,60 @@ public class HardStopLossRule {
     }
 
     /**
-     * 基于结构周期 ATR 计算合理价格止损比例，并受硬止损上限约束：
-     * - 纯代码确定性计算：取结构周期(优先1h) ATR% * 2.0，限制在 [1.2%, 4.5%] 价格波动区间
-     * - 折算为保证金止损比例 (priceMovePct * leverage)，且不超过配置硬止损上限(如 10%)
+     * 基于结构周期 ATR 计算合理价格止损比例，并保证止损价距开单价严格大于 5%（下限 5.5%、上限 8.0%）：
+     * - 纯代码确定性计算：取结构周期(优先1h) ATR% * 2.0，限制在 [5.5%, 8.0%] 价格波动区间
+     * - 折算为保证金止损比例 (priceMovePct * leverage)，同时确保不低于 5.5% * leverage
      */
     public BigDecimal resolveAtrStopLossPct(MultiTimeframeMarketContext mtfContext, int leverage, BigDecimal hardStopLossCapPct) {
-        BigDecimal cap = (hardStopLossCapPct != null && hardStopLossCapPct.compareTo(BigDecimal.ZERO) > 0)
-                ? hardStopLossCapPct
-                : DEFAULT_STOP_LOSS_PCT;
+        BigDecimal cap = resolvePositiveCap(hardStopLossCapPct);
         int effectiveLev = Math.max(1, leverage);
-        BigDecimal structureAtrPct = extractStructureAtrPct(mtfContext);
-        if (structureAtrPct == null || structureAtrPct.compareTo(BigDecimal.ZERO) <= 0) {
-            return cap;
-        }
-        BigDecimal priceStopPct = structureAtrPct.multiply(ATR_STOP_MULTIPLIER);
-        if (priceStopPct.compareTo(MIN_ATR_PRICE_STOP_PCT) < 0) {
-            priceStopPct = MIN_ATR_PRICE_STOP_PCT;
-        } else if (priceStopPct.compareTo(MAX_ATR_PRICE_STOP_PCT) > 0) {
-            priceStopPct = MAX_ATR_PRICE_STOP_PCT;
+        BigDecimal minMarginStopPct = MIN_ATR_PRICE_STOP_PCT.multiply(BigDecimal.valueOf(effectiveLev))
+                .setScale(4, RoundingMode.HALF_UP);
+        BigDecimal effectiveCap = cap.max(SAFE_LEVERAGE_MARGIN_SL_CAP).max(minMarginStopPct);
+
+        BigDecimal priceStopPct = resolveClampedPriceStopPct(mtfContext);
+        if (priceStopPct == null) {
+            return minMarginStopPct.max(cap);
         }
         BigDecimal atrMarginStopPct = priceStopPct.multiply(BigDecimal.valueOf(effectiveLev))
                 .setScale(4, RoundingMode.HALF_UP);
-        return atrMarginStopPct.compareTo(cap) < 0 ? atrMarginStopPct : cap;
+        return atrMarginStopPct.compareTo(effectiveCap) < 0 ? atrMarginStopPct : effectiveCap;
     }
 
     /**
-     * 根据结构周期 ATR 与硬止损上限反推安全杠杆上限，防止杠杆过高导致 2x ATR 还没走到就先被 -10% 硬止损打掉
+     * 根据结构周期 ATR 与保证金止损承受上限反推安全杠杆上限，防止高波动下杠杆过高导致强平风险
      */
     public int resolveMaxSafeLeverageForAtr(MultiTimeframeMarketContext mtfContext, BigDecimal hardStopLossCapPct, int requestedLeverage) {
         int clampedReq = requestedLeverage > 0 ? Math.max(1, Math.min(10, requestedLeverage)) : 3;
-        BigDecimal cap = (hardStopLossCapPct != null && hardStopLossCapPct.compareTo(BigDecimal.ZERO) > 0)
+        BigDecimal effectiveCap = resolvePositiveCap(hardStopLossCapPct).max(SAFE_LEVERAGE_MARGIN_SL_CAP);
+        BigDecimal priceStopPct = resolveClampedPriceStopPct(mtfContext);
+        if (priceStopPct == null) {
+            return clampedReq;
+        }
+        int atrMaxLev = effectiveCap.divide(priceStopPct, 0, RoundingMode.FLOOR).intValue();
+        int boundedMaxLev = Math.max(2, Math.min(10, atrMaxLev));
+        return Math.min(clampedReq, boundedMaxLev);
+    }
+
+    private BigDecimal resolvePositiveCap(BigDecimal hardStopLossCapPct) {
+        return (hardStopLossCapPct != null && hardStopLossCapPct.compareTo(BigDecimal.ZERO) > 0)
                 ? hardStopLossCapPct
                 : DEFAULT_STOP_LOSS_PCT;
+    }
+
+    private BigDecimal resolveClampedPriceStopPct(MultiTimeframeMarketContext mtfContext) {
         BigDecimal structureAtrPct = extractStructureAtrPct(mtfContext);
         if (structureAtrPct == null || structureAtrPct.compareTo(BigDecimal.ZERO) <= 0) {
-            return clampedReq;
+            return null;
         }
         BigDecimal priceStopPct = structureAtrPct.multiply(ATR_STOP_MULTIPLIER);
         if (priceStopPct.compareTo(MIN_ATR_PRICE_STOP_PCT) < 0) {
-            priceStopPct = MIN_ATR_PRICE_STOP_PCT;
+            return MIN_ATR_PRICE_STOP_PCT;
         }
-        int atrMaxLev = cap.divide(priceStopPct, 0, RoundingMode.FLOOR).intValue();
-        int boundedMaxLev = Math.max(2, Math.min(10, atrMaxLev));
-        return Math.min(clampedReq, boundedMaxLev);
+        if (priceStopPct.compareTo(MAX_ATR_PRICE_STOP_PCT) > 0) {
+            return MAX_ATR_PRICE_STOP_PCT;
+        }
+        return priceStopPct;
     }
 
     private BigDecimal extractStructureAtrPct(MultiTimeframeMarketContext mtfContext) {
@@ -125,6 +138,7 @@ public class HardStopLossRule {
 
     /**
      * 综合检查硬止损与 ATR 动态价格止损：
+     * - 严格保护：当前标记价相对开仓均价反向偏离未大于 5.0% 时，禁止代码层提前触发止损；
      * - 若交易所原生止损已同步，常规止损由交易所条件单触发，代码在发生滑点/条件单失效时按净值或价格容差兜底；
      * - 若未同步交易所止损，则同时监控净值硬止损与 ATR 止损价格线。
      */
@@ -132,9 +146,21 @@ public class HardStopLossRule {
         if (currentNetRoi == null) {
             return false;
         }
-        BigDecimal basePct = (hardStopLossPct != null && hardStopLossPct.compareTo(BigDecimal.ZERO) > 0)
+        BigDecimal adversePriceMovePct = calculateAdversePriceMovePct(position);
+        if (adversePriceMovePct != null && adversePriceMovePct.compareTo(MIN_PRICE_STOP_GUARD_PCT) <= 0) {
+            return false;
+        }
+
+        int effectiveLev = (position != null && position.getLeverage() != null && position.getLeverage() > 0)
+                ? position.getLeverage()
+                : 1;
+        BigDecimal minMarginStopPct = MIN_ATR_PRICE_STOP_PCT.multiply(BigDecimal.valueOf(effectiveLev))
+                .setScale(4, RoundingMode.HALF_UP);
+        BigDecimal rawBasePct = (hardStopLossPct != null && hardStopLossPct.compareTo(BigDecimal.ZERO) > 0)
                 ? hardStopLossPct
                 : DEFAULT_STOP_LOSS_PCT;
+        BigDecimal basePct = rawBasePct.max(minMarginStopPct);
+
         if (position != null && Integer.valueOf(1).equals(position.getExchangeSlSynced())) {
             BigDecimal emergencyThreshold = basePct.add(EMERGENCY_FALLBACK_BUFFER).negate();
             if (currentNetRoi.compareTo(emergencyThreshold) <= 0) {
@@ -165,6 +191,20 @@ public class HardStopLossRule {
             return true;
         }
         return false;
+    }
+
+    private BigDecimal calculateAdversePriceMovePct(TradingPosition position) {
+        if (position == null || position.getEntryPrice() == null || position.getMarkPrice() == null) {
+            return null;
+        }
+        BigDecimal entry = position.getEntryPrice();
+        BigDecimal mark = position.getMarkPrice();
+        if (entry.compareTo(BigDecimal.ZERO) <= 0 || mark.compareTo(BigDecimal.ZERO) <= 0) {
+            return null;
+        }
+        boolean isLong = "LONG".equalsIgnoreCase(position.getSide());
+        BigDecimal adverseDiff = isLong ? entry.subtract(mark) : mark.subtract(entry);
+        return adverseDiff.divide(entry, 6, RoundingMode.HALF_UP);
     }
 
     private boolean isPriceStopLossBreached(TradingPosition position, BigDecimal toleranceRatio) {
