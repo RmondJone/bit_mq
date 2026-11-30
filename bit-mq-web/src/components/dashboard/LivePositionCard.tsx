@@ -353,7 +353,7 @@ export function LivePositionCard({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5 md:gap-4 text-xs font-mono">
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5 md:gap-4 text-xs font-mono">
           <div className="bg-gray-900/50 md:bg-transparent border border-gray-800/70 md:border-0 rounded-xl md:rounded-none p-2.5 md:p-0">
             <div className="text-[11px] md:text-xs text-gray-400 font-sans">开仓均价</div>
             <div className="text-sm font-bold text-gray-200 mt-0.5">{formatPrice(pos.entryPrice)}</div>
@@ -365,6 +365,15 @@ export function LivePositionCard({
           <div className="bg-gray-900/50 md:bg-transparent border border-gray-800/70 md:border-0 rounded-xl md:rounded-none p-2.5 md:p-0">
             <div className="text-[11px] md:text-xs text-gray-400 font-sans">占用保证金</div>
             <div className="text-sm font-bold text-gray-200 mt-0.5">${pos.marginAmount.toFixed(2)} USDT</div>
+          </div>
+          <div className="bg-gray-900/50 md:bg-transparent border border-gray-800/70 md:border-0 rounded-xl md:rounded-none p-2.5 md:p-0">
+            <div className="text-[11px] md:text-xs text-gray-400 font-sans">
+              止损触发价{' '}
+              <span className={pos.exchangeSlSynced ? 'text-emerald-400' : 'text-amber-400'}>
+                ({pos.exchangeSlSynced ? '已同步' : '兜底'})
+              </span>
+            </div>
+            <div className="text-sm font-bold text-red-400 mt-0.5">{formatPrice(pos.stopLossPrice)}</div>
           </div>
           <div className="bg-gray-900/50 md:bg-transparent border border-gray-800/70 md:border-0 rounded-xl md:rounded-none p-2.5 md:p-0">
             <div className="text-[11px] md:text-xs text-gray-400 font-sans">预估强平价</div>

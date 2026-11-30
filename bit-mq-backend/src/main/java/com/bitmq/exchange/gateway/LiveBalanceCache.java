@@ -8,11 +8,12 @@ import java.util.function.Supplier;
 
 /**
  * 实盘交易所账户余额短时缓存与降级兜底器
- * 避免前端高频遥测 (500ms) 重复请求交易所余额接口触发限流，并在瞬时失败时保留最近有效值
+ * 避免前端高频遥测 (500ms) 重复请求交易所余额接口触发限流，并在瞬时失败时保留最近有效值与失败冷却
  */
 final class LiveBalanceCache {
 
-    private static final long CACHE_TTL_MS = 2000L;
+    private static final long CACHE_TTL_MS = 3000L;
+    private static final long FAILURE_COOLDOWN_MS = 5000L;
 
     record BalancePair(BigDecimal totalEquity, BigDecimal availableBalance) {
     }
@@ -25,6 +26,8 @@ final class LiveBalanceCache {
     }
 
     private volatile CacheEntry cachedEntry;
+    private volatile long failureCooldownUntilMs = 0L;
+    private volatile String failureCooldownFingerprint;
 
     BalancePair getOrFetch(ExchangeAccount acc, Supplier<BalancePair> fetcher) {
         if (acc == null || isBlank(acc.getApiKey())) {
@@ -39,6 +42,9 @@ final class LiveBalanceCache {
                 && (now - current.fetchedAtMs()) < CACHE_TTL_MS) {
             return current.balance();
         }
+        if (Objects.equals(failureCooldownFingerprint, fingerprint) && now < failureCooldownUntilMs) {
+            return fallbackBalance(acc, current, fingerprint);
+        }
 
         synchronized (this) {
             now = System.currentTimeMillis();
@@ -48,21 +54,31 @@ final class LiveBalanceCache {
                     && (now - current.fetchedAtMs()) < CACHE_TTL_MS) {
                 return current.balance();
             }
+            if (Objects.equals(failureCooldownFingerprint, fingerprint) && now < failureCooldownUntilMs) {
+                return fallbackBalance(acc, current, fingerprint);
+            }
 
             BalancePair fresh = fetcher.get();
             if (fresh != null) {
                 cachedEntry = new CacheEntry(fingerprint, fresh, System.currentTimeMillis());
+                failureCooldownUntilMs = 0L;
+                failureCooldownFingerprint = null;
                 return fresh;
             }
 
-            // 交易所瞬时超时或限流时，优先回退同一凭证的最近有效缓存，其次回退数据库缓存余额
-            if (current != null && Objects.equals(current.credentialFingerprint(), fingerprint)) {
-                return current.balance();
-            }
-            BigDecimal dbTotal = acc.getBalanceUsdt() != null ? acc.getBalanceUsdt() : BigDecimal.ZERO;
-            BigDecimal dbAvail = acc.getAvailableBalanceUsdt() != null ? acc.getAvailableBalanceUsdt() : BigDecimal.ZERO;
-            return new BalancePair(dbTotal, dbAvail);
+            failureCooldownFingerprint = fingerprint;
+            failureCooldownUntilMs = System.currentTimeMillis() + FAILURE_COOLDOWN_MS;
+            return fallbackBalance(acc, current, fingerprint);
         }
+    }
+
+    private BalancePair fallbackBalance(ExchangeAccount acc, CacheEntry current, String fingerprint) {
+        if (current != null && Objects.equals(current.credentialFingerprint(), fingerprint)) {
+            return current.balance();
+        }
+        BigDecimal dbTotal = acc.getBalanceUsdt() != null ? acc.getBalanceUsdt() : BigDecimal.ZERO;
+        BigDecimal dbAvail = acc.getAvailableBalanceUsdt() != null ? acc.getAvailableBalanceUsdt() : BigDecimal.ZERO;
+        return new BalancePair(dbTotal, dbAvail);
     }
 
     private String buildFingerprint(ExchangeAccount acc) {

@@ -3,8 +3,11 @@ package com.bitmq.exchange.gateway;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.bitmq.config.security.AesCryptoUtil;
 import com.bitmq.domain.entity.ExchangeAccount;
+import com.bitmq.exchange.model.ExchangeAlgoOrderInfo;
+import com.bitmq.exchange.model.ExchangeOrderHistoryItem;
 import com.bitmq.exchange.model.ExchangeOrderParam;
 import com.bitmq.exchange.model.ExchangeOrderResult;
+import com.bitmq.exchange.model.ExchangePositionHistoryItem;
 import com.bitmq.exchange.model.ExchangePositionInfo;
 import com.bitmq.exchange.util.ExchangePriceUtils;
 import com.bitmq.mapper.ExchangeAccountMapper;
@@ -27,6 +30,8 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -49,8 +54,11 @@ public class OkxFuturesGateway implements ExchangeGateway {
     private final ObjectMapper objectMapper;
 
     private static final String REST_BASE_URL = "https://www.okx.com";
+    private static final ZoneId CHINA_ZONE = ZoneId.of("Asia/Shanghai");
     private static final long POS_MODE_TTL_MS = 60_000L;
     private static final long SUPPORTED_INSTRUMENTS_TTL_MS = 5 * 60_000L;
+    private static final int ORDER_EXECUTION_POLL_MAX_ATTEMPTS = 8;
+    private static final long ORDER_EXECUTION_POLL_INTERVAL_MS = 250L;
 
     String restBaseUrl = REST_BASE_URL;
 
@@ -348,8 +356,21 @@ public class OkxFuturesGateway implements ExchangeGateway {
                     }
                     String ordId = dataItem.path("ordId").asText();
                     String clOrdId = dataItem.path("clOrdId").asText();
-                    OrderExecutionDetail detail = fetchOrderExecution(acc, instId, ordId, contractSz, isSimulated);
-                    boolean slSynced = alignedSlPrice != null && alignedSlPrice.compareTo(BigDecimal.ZERO) > 0;
+                    OrderExecutionDetail detail = fetchOrderExecutionAndEnsureFilled(acc, instId, param.getSymbol(), ordId, isSimulated);
+                    if (!detail.filled()) {
+                        log.warn("OKX 订单未成交并已清理: instId={}, ordId={}, state={}, msg={}",
+                                instId, ordId, detail.state(), detail.errorMessage());
+                        return ExchangeOrderResult.builder()
+                                .orderId(ordId)
+                                .clientOrderId(clOrdId)
+                                .symbol(param.getSymbol())
+                                .status(detail.state() != null ? detail.state().toUpperCase() : "CANCELED")
+                                .success(false)
+                                .errorMessage(detail.errorMessage() != null ? detail.errorMessage() : "OKX 订单未能及时成交")
+                                .build();
+                    }
+                    boolean slSynced = "OPEN".equalsIgnoreCase(param.getAction())
+                            && alignedSlPrice != null && alignedSlPrice.compareTo(BigDecimal.ZERO) > 0;
                     if (slSynced) {
                         log.info("【OKX 实盘】开仓已附带止损设置: instId={}, slTriggerPx={}, attachAlgoId={}",
                                 instId, alignedSlPrice.toPlainString(), detail.attachAlgoId());
@@ -640,82 +661,485 @@ public class OkxFuturesGateway implements ExchangeGateway {
         return symbolMarginMode.getOrDefault(instId, "isolated");
     }
 
+    @Override
+    public boolean cancelStopLossOrders(String symbol) {
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey()) || isEmpty(symbol)) {
+            return false;
+        }
+        String instId = toOkxInstId(symbol);
+        List<ExchangeAlgoOrderInfo> activeOrders = new ArrayList<>();
+        fetchAlgoOrdersByType(acc, "conditional", instId).ifPresent(activeOrders::addAll);
+        fetchAlgoOrdersByType(acc, "oco", instId).ifPresent(activeOrders::addAll);
+        if (activeOrders.isEmpty()) {
+            return true;
+        }
+        try {
+            ArrayNode cancelItems = objectMapper.createArrayNode();
+            for (ExchangeAlgoOrderInfo info : activeOrders) {
+                if (!isEmpty(info.getAlgoId())) {
+                    ObjectNode item = objectMapper.createObjectNode();
+                    item.put("algoId", info.getAlgoId());
+                    item.put("instId", instId);
+                    cancelItems.add(item);
+                }
+            }
+            if (cancelItems.isEmpty()) {
+                return true;
+            }
+            Request req = buildSignedRequest(acc, "POST", "/api/v5/trade/cancel-algos", objectMapper.writeValueAsString(cancelItems));
+            try (Response resp = httpClient.newCall(req).execute()) {
+                String respBody = resp.body() != null ? resp.body().string() : "";
+                if (!resp.isSuccessful()) {
+                    log.warn("OKX 撤销止损条件单 HTTP 失败: instId={}, status={}, body={}", instId, resp.code(), respBody);
+                    return false;
+                }
+                JsonNode root = objectMapper.readTree(respBody);
+                boolean ok = "0".equals(root.path("code").asText());
+                if (ok) {
+                    log.info("【OKX 实盘】清理 {} 止损条件单完成 (共 {} 笔)", instId, cancelItems.size());
+                }
+                return ok;
+            }
+        } catch (Exception e) {
+            log.warn("OKX 撤销止损条件单异常: instId={}, err={}", instId, e.getMessage());
+            return false;
+        }
+    }
+
+    @Override
+    public ExchangeOrderResult replaceStopLossOrder(String symbol, String positionSide, BigDecimal quantity, BigDecimal stopLossPrice) {
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey())) {
+            return ExchangeOrderResult.builder().success(false).errorMessage("OKX 账户凭证未配置").build();
+        }
+        if (isEmpty(symbol) || stopLossPrice == null || stopLossPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            return ExchangeOrderResult.builder().success(false).errorMessage("止损触发价格无效").build();
+        }
+        boolean isSimulated = isSimulatedTrading(acc);
+        String instId = toOkxInstId(symbol);
+        InstrumentMeta meta = resolveInstrumentMeta(instId, isSimulated);
+        BigDecimal tickSz = meta != null ? meta.tickSz() : null;
+        BigDecimal alignedSlPrice = ExchangePriceUtils.alignStopLossPrice(stopLossPrice, tickSz, positionSide);
+        if (alignedSlPrice == null || alignedSlPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            return ExchangeOrderResult.builder().success(false).errorMessage("止损价精度对齐失败").build();
+        }
+
+        BigDecimal contractSz = convertCoinQtyToContracts(instId, quantity, isSimulated);
+        if (contractSz.compareTo(BigDecimal.ZERO) <= 0) {
+            return ExchangeOrderResult.builder().success(false).errorMessage("止损换算合约张数无效").build();
+        }
+
+        cancelStopLossOrders(symbol);
+
+        try {
+            ObjectNode payload = objectMapper.createObjectNode();
+            payload.put("instId", instId);
+            payload.put("tdMode", resolveOrderTdMode(instId, null));
+            payload.put("side", "LONG".equalsIgnoreCase(positionSide) ? "sell" : "buy");
+            payload.put("ordType", "conditional");
+            payload.put("sz", contractSz.toPlainString());
+            payload.put("slTriggerPx", alignedSlPrice.toPlainString());
+            payload.put("slOrdPx", "-1");
+            payload.put("slTriggerPxType", "mark");
+            String posMode = resolvePosMode(acc);
+            if ("long_short_mode".equalsIgnoreCase(posMode)) {
+                payload.put("posSide", "LONG".equalsIgnoreCase(positionSide) ? "long" : "short");
+            } else {
+                payload.put("reduceOnly", true);
+            }
+
+            Request req = buildSignedRequest(acc, "POST", "/api/v5/trade/order-algo", objectMapper.writeValueAsString(payload));
+            try (Response resp = httpClient.newCall(req).execute()) {
+                String respBody = resp.body() != null ? resp.body().string() : "";
+                if (!resp.isSuccessful()) {
+                    return ExchangeOrderResult.builder().success(false).errorMessage("HTTP " + resp.code() + ": " + respBody).build();
+                }
+                JsonNode root = objectMapper.readTree(respBody);
+                JsonNode dataArr = root.path("data");
+                JsonNode dataItem = dataArr.isArray() && !dataArr.isEmpty() ? dataArr.get(0) : objectMapper.createObjectNode();
+                if ("0".equals(root.path("code").asText()) && "0".equals(dataItem.path("sCode").asText("0"))) {
+                    String algoId = dataItem.path("algoId").asText();
+                    log.info("【OKX 实盘】重挂止损条件单成功: instId={}, slTriggerPx={}, algoId={}",
+                            instId, alignedSlPrice.toPlainString(), algoId);
+                    return ExchangeOrderResult.builder()
+                            .symbol(symbol)
+                            .stopLossPrice(alignedSlPrice)
+                            .stopLossOrderId(algoId)
+                            .stopLossSynced(true)
+                            .success(true)
+                            .build();
+                }
+                String err = dataItem.path("sMsg").asText(root.path("msg").asText("OKX 条件单设置被拒"));
+                log.warn("【OKX 实盘】重挂止损条件单被拒: instId={}, slTriggerPx={}, err={}", instId, alignedSlPrice, err);
+                return ExchangeOrderResult.builder().success(false).errorMessage(err).build();
+            }
+        } catch (Exception e) {
+            log.warn("OKX 重挂止损条件单异常: instId={}, err={}", instId, e.getMessage());
+            return ExchangeOrderResult.builder().success(false).errorMessage(e.getMessage()).build();
+        }
+    }
+
+    @Override
+    public Optional<List<ExchangeAlgoOrderInfo>> fetchActiveStopLossOrders() {
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey())) {
+            return Optional.empty();
+        }
+        List<ExchangeAlgoOrderInfo> result = new ArrayList<>();
+        Optional<List<ExchangeAlgoOrderInfo>> condOpt = fetchAlgoOrdersByType(acc, "conditional", null);
+        if (condOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        result.addAll(condOpt.get());
+        fetchAlgoOrdersByType(acc, "oco", null).ifPresent(result::addAll);
+        return Optional.of(result);
+    }
+
+    @Override
+    public Optional<List<ExchangeOrderHistoryItem>> fetchPendingOrders() {
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey())) {
+            return Optional.empty();
+        }
+        return fetchOrdersFromPath(acc, "/api/v5/trade/orders-pending?instType=SWAP");
+    }
+
+    @Override
+    public Optional<List<ExchangeOrderHistoryItem>> fetchRecentOrderHistory(int limit) {
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey())) {
+            return Optional.empty();
+        }
+        int safeLimit = Math.max(1, Math.min(100, limit));
+        return fetchOrdersFromPath(acc, "/api/v5/trade/orders-history?instType=SWAP&limit=" + safeLimit);
+    }
+
+    @Override
+    public Optional<List<ExchangePositionHistoryItem>> fetchRecentPositionHistory(int limit) {
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey())) {
+            return Optional.empty();
+        }
+        boolean isSimulated = isSimulatedTrading(acc);
+        int safeLimit = Math.max(1, Math.min(100, limit));
+        String path = "/api/v5/account/positions-history?instType=SWAP&limit=" + safeLimit;
+        try {
+            Request req = buildSignedRequest(acc, "GET", path, null);
+            try (Response resp = httpClient.newCall(req).execute()) {
+                String respBody = resp.body() != null ? resp.body().string() : "";
+                if (!resp.isSuccessful()) {
+                    log.warn("OKX 获取历史仓位 HTTP 失败: status={}, body={}", resp.code(), respBody);
+                    return Optional.empty();
+                }
+                JsonNode root = objectMapper.readTree(respBody);
+                if (!"0".equals(root.path("code").asText())) {
+                    log.warn("OKX 获取历史仓位业务错误: code={}, msg={}", root.path("code").asText(), root.path("msg").asText());
+                    return Optional.empty();
+                }
+                List<ExchangePositionHistoryItem> list = new ArrayList<>();
+                for (JsonNode item : root.path("data")) {
+                    String instId = item.path("instId").asText("");
+                    if (instId.isEmpty()) {
+                        continue;
+                    }
+                    InstrumentMeta meta = resolveInstrumentMeta(instId, isSimulated);
+                    BigDecimal closeContracts = parseDecimal(item.path("closeTotalPos").asText("0"));
+                    BigDecimal closeCoinQty = contractsToCoinQty(meta, closeContracts);
+                    BigDecimal okxFee = parseDecimal(item.path("fee").asText("0")).abs();
+                    // OKX positions-history 中 fundingFee 正数表示补贴收入、负数表示资金费支出；本系统约定正数为支出
+                    BigDecimal okxFunding = parseDecimal(item.path("fundingFee").asText("0")).negate();
+                    BigDecimal grossPnl = parseDecimal(item.path("pnl").asText("0"));
+                    BigDecimal netRealized = parseDecimal(item.path("realizedPnl").asText("0"));
+                    BigDecimal pnlRatio = parseDecimal(item.path("pnlRatio").asText("0"));
+                    String dir = item.path("direction").asText("");
+                    String side = "short".equalsIgnoreCase(dir) ? "SHORT" : "LONG";
+
+                    list.add(ExchangePositionHistoryItem.builder()
+                            .exchangeType("OKX")
+                            .symbol(normalizeInstIdToSymbol(instId))
+                            .side(side)
+                            .openAvgPrice(parseDecimal(item.path("openAvgPx").asText("0")))
+                            .closeAvgPrice(parseDecimal(item.path("closeAvgPx").asText("0")))
+                            .closeQuantity(closeCoinQty)
+                            .leverage(parseDecimal(item.path("lever").asText("5")).intValue())
+                            .totalFee(okxFee)
+                            .fundingFee(okxFunding)
+                            .grossPnl(grossPnl)
+                            .pnlRatio(pnlRatio)
+                            .netRealizedPnl(netRealized)
+                            .openTime(parseOkxMillis(item.path("cTime").asText("")))
+                            .closeTime(parseOkxMillis(item.path("uTime").asText("")))
+                            .build());
+                }
+                return Optional.of(list);
+            }
+        } catch (Exception e) {
+            log.warn("OKX 获取历史仓位异常: {}", e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private Optional<List<ExchangeAlgoOrderInfo>> fetchAlgoOrdersByType(ExchangeAccount acc, String ordType, String instIdFilter) {
+        boolean isSimulated = isSimulatedTrading(acc);
+        StringBuilder path = new StringBuilder("/api/v5/trade/orders-algo-pending?instType=SWAP&ordType=").append(ordType);
+        if (!isEmpty(instIdFilter)) {
+            path.append("&instId=").append(instIdFilter);
+        }
+        try {
+            Request req = buildSignedRequest(acc, "GET", path.toString(), null);
+            try (Response resp = httpClient.newCall(req).execute()) {
+                String respBody = resp.body() != null ? resp.body().string() : "";
+                if (!resp.isSuccessful()) {
+                    return Optional.empty();
+                }
+                JsonNode root = objectMapper.readTree(respBody);
+                if (!"0".equals(root.path("code").asText())) {
+                    return Optional.empty();
+                }
+                List<ExchangeAlgoOrderInfo> list = new ArrayList<>();
+                for (JsonNode item : root.path("data")) {
+                    String instId = item.path("instId").asText("");
+                    if (instId.isEmpty()) {
+                        continue;
+                    }
+                    BigDecimal slPx = parseDecimal(item.path("slTriggerPx").asText("0"));
+                    if (slPx.compareTo(BigDecimal.ZERO) <= 0) {
+                        continue;
+                    }
+                    String rawPosSide = item.path("posSide").asText("");
+                    String side = item.path("side").asText("");
+                    String posSide = "long".equalsIgnoreCase(rawPosSide) || "short".equalsIgnoreCase(rawPosSide)
+                            ? rawPosSide.toUpperCase()
+                            : ("sell".equalsIgnoreCase(side) ? "LONG" : "SHORT");
+                    InstrumentMeta meta = resolveInstrumentMeta(instId, isSimulated);
+                    BigDecimal sz = contractsToCoinQty(meta, parseDecimal(item.path("sz").asText("0")));
+
+                    list.add(ExchangeAlgoOrderInfo.builder()
+                            .exchangeType("OKX")
+                            .symbol(normalizeInstIdToSymbol(instId))
+                            .algoId(item.path("algoId").asText(""))
+                            .positionSide(posSide)
+                            .quantity(sz)
+                            .stopLossPrice(slPx)
+                            .state(item.path("state").asText("live"))
+                            .build());
+                }
+                return Optional.of(list);
+            }
+        } catch (Exception e) {
+            log.warn("OKX 获取策略委托单异常: ordType={}, err={}", ordType, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private Optional<List<ExchangeOrderHistoryItem>> fetchOrdersFromPath(ExchangeAccount acc, String path) {
+        boolean isSimulated = isSimulatedTrading(acc);
+        try {
+            Request req = buildSignedRequest(acc, "GET", path, null);
+            try (Response resp = httpClient.newCall(req).execute()) {
+                String respBody = resp.body() != null ? resp.body().string() : "";
+                if (!resp.isSuccessful()) {
+                    log.warn("OKX 获取订单列表 HTTP 失败: path={}, status={}, body={}", path, resp.code(), respBody);
+                    return Optional.empty();
+                }
+                JsonNode root = objectMapper.readTree(respBody);
+                if (!"0".equals(root.path("code").asText())) {
+                    log.warn("OKX 获取订单列表业务错误: path={}, code={}, msg={}", path, root.path("code").asText(), root.path("msg").asText());
+                    return Optional.empty();
+                }
+                List<ExchangeOrderHistoryItem> list = new ArrayList<>();
+                for (JsonNode item : root.path("data")) {
+                    String instId = item.path("instId").asText("");
+                    if (instId.isEmpty()) {
+                        continue;
+                    }
+                    InstrumentMeta meta = resolveInstrumentMeta(instId, isSimulated);
+                    BigDecimal rawSz = parseDecimal(item.path("sz").asText("0"));
+                    BigDecimal rawAccFillSz = parseDecimal(item.path("accFillSz").asText("0"));
+                    String stateRaw = item.path("state").asText("").toUpperCase();
+                    String mappedStatus = switch (stateRaw) {
+                        case "FILLED" -> "FILLED";
+                        case "PARTIALLY_FILLED" -> "PARTIALLY_FILLED";
+                        case "CANCELED", "MMP_CANCELED" -> "CANCELED";
+                        default -> "LIVE";
+                    };
+                    list.add(ExchangeOrderHistoryItem.builder()
+                            .exchangeType("OKX")
+                            .symbol(normalizeInstIdToSymbol(instId))
+                            .orderId(item.path("ordId").asText(""))
+                            .clientOrderId(item.path("clOrdId").asText(""))
+                            .side(item.path("side").asText("").toUpperCase())
+                            .positionSide(item.path("posSide").asText("").toUpperCase())
+                            .orderType(item.path("ordType").asText("").toUpperCase())
+                            .reduceOnly("true".equalsIgnoreCase(item.path("reduceOnly").asText("")))
+                            .avgPrice(parseDecimal(item.path("avgPx").asText("0")))
+                            .quantity(contractsToCoinQty(meta, rawSz))
+                            .filledQuantity(contractsToCoinQty(meta, rawAccFillSz))
+                            .fee(parseDecimal(item.path("fee").asText("0")).abs())
+                            .realizedPnl(parseDecimal(item.path("pnl").asText("0")))
+                            .status(mappedStatus)
+                            .updateTime(parseOkxMillis(item.path("uTime").asText("")))
+                            .build());
+                }
+                return Optional.of(list);
+            }
+        } catch (Exception e) {
+            log.warn("OKX 获取订单列表异常: path={}, err={}", path, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private String normalizeInstIdToSymbol(String instId) {
+        if (instId == null) {
+            return "";
+        }
+        String upper = instId.trim().toUpperCase();
+        if (upper.endsWith("-USDT-SWAP")) {
+            return upper.substring(0, upper.length() - "-USDT-SWAP".length()) + "USDT";
+        }
+        if (upper.endsWith("-USDT")) {
+            return upper.substring(0, upper.length() - "-USDT".length()) + "USDT";
+        }
+        return upper.replace("-", "");
+    }
+
+    private LocalDateTime parseOkxMillis(String millisStr) {
+        if (isEmpty(millisStr)) {
+            return null;
+        }
+        try {
+            long ms = Long.parseLong(millisStr.trim());
+            return LocalDateTime.ofInstant(Instant.ofEpochMilli(ms), CHINA_ZONE);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private record OrderExecutionDetail(
+            boolean filled,
+            String state,
             BigDecimal avgPrice,
             BigDecimal executedQty,
             BigDecimal cumQuote,
             BigDecimal fee,
             BigDecimal realizedPnl,
-            String attachAlgoId
+            String attachAlgoId,
+            String errorMessage
     ) {
     }
 
-    private OrderExecutionDetail fetchOrderExecution(
+    private OrderExecutionDetail fetchOrderExecutionAndEnsureFilled(
             ExchangeAccount acc,
             String instId,
+            String symbol,
             String ordId,
-            BigDecimal fallbackContracts,
             boolean isSimulated
     ) {
         InstrumentMeta meta = resolveInstrumentMeta(instId, isSimulated);
-        BigDecimal fallbackQty = contractsToCoinQty(meta, fallbackContracts);
         if (isEmpty(ordId)) {
-            return new OrderExecutionDetail(null, fallbackQty, null, null, null, null);
+            return new OrderExecutionDetail(false, "REJECTED", null, BigDecimal.ZERO, null, null, null, null, "订单ID为空");
         }
-        String queryPath = "/api/v5/trade/order?instId=" + instId + "&ordId=" + ordId;
-        for (int attempt = 0; attempt < 3; attempt++) {
-            try {
-                Request req = buildSignedRequest(acc, "GET", queryPath, null);
-                try (Response resp = httpClient.newCall(req).execute()) {
-                    if (resp.isSuccessful() && resp.body() != null) {
-                        JsonNode root = objectMapper.readTree(resp.body().string());
-                        if ("0".equals(root.path("code").asText()) && root.path("data").isArray() && !root.path("data").isEmpty()) {
-                            JsonNode item = root.path("data").get(0);
-                            String state = item.path("state").asText("");
-                            BigDecimal avgPx = parseDecimal(item.path("avgPx").asText("0"));
-                            BigDecimal accFillSz = parseDecimal(item.path("accFillSz").asText("0"));
-                            if (("live".equalsIgnoreCase(state) || "partially_filled".equalsIgnoreCase(state))
-                                    && avgPx.compareTo(BigDecimal.ZERO) <= 0
-                                    && attempt < 2) {
-                                Thread.sleep(150L);
-                                continue;
-                            }
-                            BigDecimal executedQty = accFillSz.compareTo(BigDecimal.ZERO) > 0
-                                    ? contractsToCoinQty(meta, accFillSz)
-                                    : fallbackQty;
-                            BigDecimal validAvgPx = avgPx.compareTo(BigDecimal.ZERO) > 0 ? avgPx : null;
-                            BigDecimal cumQuote = (validAvgPx != null && executedQty != null && executedQty.compareTo(BigDecimal.ZERO) > 0)
-                                    ? validAvgPx.multiply(executedQty).setScale(4, RoundingMode.HALF_UP)
-                                    : null;
-                            BigDecimal rawFee = parseDecimal(item.path("fee").asText("0"));
-                            BigDecimal validFee = rawFee.compareTo(BigDecimal.ZERO) != 0 ? rawFee.abs() : null;
-                            String pnlStr = item.path("pnl").asText("");
-                            BigDecimal realizedPnl = !pnlStr.isEmpty() ? parseDecimal(pnlStr) : null;
-                            String attachAlgoId = null;
-                            JsonNode attachArr = item.path("attachAlgoOrds");
-                            if (attachArr.isArray() && !attachArr.isEmpty()) {
-                                String rawAttachId = attachArr.get(0).path("attachAlgoId").asText("");
-                                if (rawAttachId.isEmpty()) {
-                                    rawAttachId = attachArr.get(0).path("algoId").asText("");
-                                }
-                                if (!rawAttachId.isEmpty()) {
-                                    attachAlgoId = rawAttachId;
-                                }
-                            }
-                            return new OrderExecutionDetail(validAvgPx, executedQty, cumQuote, validFee, realizedPnl, attachAlgoId);
-                        }
-                    }
+        JsonNode latestItem = null;
+        for (int attempt = 0; attempt < ORDER_EXECUTION_POLL_MAX_ATTEMPTS; attempt++) {
+            latestItem = querySingleOrderNode(acc, instId, ordId);
+            if (latestItem != null) {
+                String state = latestItem.path("state").asText("");
+                BigDecimal accFillSz = parseDecimal(latestItem.path("accFillSz").asText("0"));
+                BigDecimal avgPx = parseDecimal(latestItem.path("avgPx").asText("0"));
+                if ("filled".equalsIgnoreCase(state) && accFillSz.compareTo(BigDecimal.ZERO) > 0 && avgPx.compareTo(BigDecimal.ZERO) > 0) {
+                    return buildFilledDetail(meta, latestItem);
                 }
+                if ("canceled".equalsIgnoreCase(state) || "mmp_canceled".equalsIgnoreCase(state)) {
+                    break;
+                }
+            }
+            if (attempt < ORDER_EXECUTION_POLL_MAX_ATTEMPTS - 1) {
+                try {
+                    Thread.sleep(ORDER_EXECUTION_POLL_INTERVAL_MS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+
+        // 若 2 秒轮询结束仍处于 live / partially_filled，先撤单再做最终成交确认，避免卡单长期挂起冻结资金或延后成交
+        String currentState = latestItem != null ? latestItem.path("state").asText("") : "";
+        if ("live".equalsIgnoreCase(currentState) || "partially_filled".equalsIgnoreCase(currentState) || latestItem == null) {
+            cancelOrder(symbol, ordId);
+            try {
+                Thread.sleep(150L);
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
-                break;
-            } catch (Exception e) {
-                log.debug("OKX 查询成交详情失败: instId={}, ordId={}, err={}", instId, ordId, e.getMessage());
-                break;
             }
-            break;
+            JsonNode afterCancel = querySingleOrderNode(acc, instId, ordId);
+            if (afterCancel != null) {
+                latestItem = afterCancel;
+            }
         }
-        return new OrderExecutionDetail(null, fallbackQty, null, null, null, null);
+
+        if (latestItem != null) {
+            BigDecimal accFillSz = parseDecimal(latestItem.path("accFillSz").asText("0"));
+            BigDecimal avgPx = parseDecimal(latestItem.path("avgPx").asText("0"));
+            if (accFillSz.compareTo(BigDecimal.ZERO) > 0 && avgPx.compareTo(BigDecimal.ZERO) > 0) {
+                return buildFilledDetail(meta, latestItem);
+            }
+            String finalState = latestItem.path("state").asText("canceled");
+            return new OrderExecutionDetail(false, finalState, null, BigDecimal.ZERO, null, null, null, null,
+                    "市价单在等待窗口内未成交，已自动撤单 (state=" + finalState + ")");
+        }
+
+        return new OrderExecutionDetail(false, "UNKNOWN", null, BigDecimal.ZERO, null, null, null, null,
+                "未查询到 OKX 订单成交状态，判定未成交");
+    }
+
+    private JsonNode querySingleOrderNode(ExchangeAccount acc, String instId, String ordId) {
+        String queryPath = "/api/v5/trade/order?instId=" + instId + "&ordId=" + ordId;
+        try {
+            Request req = buildSignedRequest(acc, "GET", queryPath, null);
+            try (Response resp = httpClient.newCall(req).execute()) {
+                if (resp.isSuccessful() && resp.body() != null) {
+                    JsonNode root = objectMapper.readTree(resp.body().string());
+                    if ("0".equals(root.path("code").asText()) && root.path("data").isArray() && !root.path("data").isEmpty()) {
+                        return root.path("data").get(0);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("OKX 查询单笔订单详情失败: instId={}, ordId={}, err={}", instId, ordId, e.getMessage());
+        }
+        return null;
+    }
+
+    private OrderExecutionDetail buildFilledDetail(InstrumentMeta meta, JsonNode item) {
+        BigDecimal accFillSz = parseDecimal(item.path("accFillSz").asText("0"));
+        BigDecimal avgPx = parseDecimal(item.path("avgPx").asText("0"));
+        BigDecimal executedQty = contractsToCoinQty(meta, accFillSz);
+        BigDecimal validAvgPx = avgPx.compareTo(BigDecimal.ZERO) > 0 ? avgPx : null;
+        BigDecimal cumQuote = (validAvgPx != null && executedQty != null && executedQty.compareTo(BigDecimal.ZERO) > 0)
+                ? validAvgPx.multiply(executedQty).setScale(4, RoundingMode.HALF_UP)
+                : null;
+        BigDecimal rawFee = parseDecimal(item.path("fee").asText("0"));
+        BigDecimal validFee = rawFee.compareTo(BigDecimal.ZERO) != 0 ? rawFee.abs() : null;
+        String pnlStr = item.path("pnl").asText("");
+        BigDecimal parsedPnl = !pnlStr.isEmpty() ? parseDecimal(pnlStr) : null;
+        // OKX 若返回 pnl="0" (如开仓或尚未清算)，交由上层按开平价差兜底计算，避免误把亏损单记为 0
+        BigDecimal realizedPnl = (parsedPnl != null && parsedPnl.compareTo(BigDecimal.ZERO) != 0) ? parsedPnl : null;
+
+        String attachAlgoId = null;
+        JsonNode attachArr = item.path("attachAlgoOrds");
+        if (attachArr.isArray() && !attachArr.isEmpty()) {
+            String rawAttachId = attachArr.get(0).path("attachAlgoId").asText("");
+            if (rawAttachId.isEmpty()) {
+                rawAttachId = attachArr.get(0).path("algoId").asText("");
+            }
+            if (!rawAttachId.isEmpty()) {
+                attachAlgoId = rawAttachId;
+            }
+        }
+        return new OrderExecutionDetail(true, item.path("state").asText("filled"),
+                validAvgPx, executedQty, cumQuote, validFee, realizedPnl, attachAlgoId, null);
     }
 
     private BigDecimal contractsToCoinQty(InstrumentMeta meta, BigDecimal contracts) {

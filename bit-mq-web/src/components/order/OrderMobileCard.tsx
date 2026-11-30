@@ -16,7 +16,9 @@ interface Props {
 export function OrderMobileCard({ item, showFee = false }: Props) {
   const isClose = item.action === 'CLOSE';
   const isLong = item.positionSide === 'LONG';
-  const isProfit = (item.realizedPnl ?? 0) >= 0;
+  const effectivePnl = item.netRealizedPnl ?? item.realizedPnl ?? 0;
+  const effectivePnlPct = item.netRealizedPnlPct ?? item.realizedPnlPct ?? 0;
+  const isProfit = effectivePnl >= 0;
   const resolvedEntryPrice = item.entryPrice ?? (item.action === 'OPEN' ? item.price : null);
 
   return (
@@ -50,9 +52,9 @@ export function OrderMobileCard({ item, showFee = false }: Props) {
         <div className="text-right shrink-0">
           {isClose ? (
             <div className={`font-bold text-xs ${isProfit ? 'text-crypto-green' : 'text-crypto-red'}`}>
-              {isProfit ? '+' : ''}{item.realizedPnl?.toFixed(2)} U
+              {isProfit ? '+' : ''}{effectivePnl.toFixed(2)} U
               <span className="block text-[10px]">
-                ({isProfit ? '+' : ''}{((item.realizedPnlPct ?? 0) * 100).toFixed(2)}%)
+                ({isProfit ? '+' : ''}{(effectivePnlPct * 100).toFixed(2)}%)
               </span>
             </div>
           ) : (

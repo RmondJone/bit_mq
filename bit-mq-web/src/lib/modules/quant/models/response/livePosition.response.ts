@@ -10,6 +10,9 @@ export interface LivePositionResponse {
   leverage: number;
   marginMode?: string;
   liquidationPrice?: number;
+  stopLossPrice?: number;
+  stopLossOrderId?: string;
+  exchangeSlSynced?: boolean;
   unrealizedPnl: number;
   unrealizedPnlPct: number;
   openFee?: number;

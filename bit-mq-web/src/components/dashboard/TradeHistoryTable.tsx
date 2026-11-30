@@ -113,7 +113,9 @@ export function TradeHistoryTable() {
 
   // 注释：渲染单行订单记录
   function renderOrderRow(item: TradeOrderItem) {
-    const isProfit = (item.realizedPnl ?? 0) >= 0;
+    const effectivePnl = item.netRealizedPnl ?? item.realizedPnl ?? 0;
+    const effectivePnlPct = item.netRealizedPnlPct ?? item.realizedPnlPct ?? 0;
+    const isProfit = effectivePnl >= 0;
     const hasPnl = item.action === 'CLOSE';
     const resolvedEntryPrice = item.entryPrice ?? (item.action === 'OPEN' ? item.price : null);
 
@@ -143,8 +145,8 @@ export function TradeHistoryTable() {
         <td className="py-2.5 font-bold whitespace-nowrap">
           {hasPnl ? (
             <span className={isProfit ? 'text-crypto-green' : 'text-crypto-red'}>
-              {isProfit ? '+' : ''}{item.realizedPnl?.toFixed(2)} USDT ({isProfit ? '+' : ''}
-              {((item.realizedPnlPct ?? 0) * 100).toFixed(2)}%)
+              {isProfit ? '+' : ''}{effectivePnl.toFixed(2)} USDT ({isProfit ? '+' : ''}
+              {(effectivePnlPct * 100).toFixed(2)}%)
             </span>
           ) : (
             <span className="text-gray-400">--</span>

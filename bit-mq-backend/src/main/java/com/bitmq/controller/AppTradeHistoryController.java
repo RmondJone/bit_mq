@@ -6,7 +6,9 @@ import com.bitmq.common.response.Result;
 import com.bitmq.domain.dto.OrderHistoryParamDto;
 import com.bitmq.domain.dto.OrderHistoryResponseDto;
 import com.bitmq.domain.entity.TradeOrder;
+import com.bitmq.exchange.factory.ExchangeGatewayFactory;
 import com.bitmq.mapper.TradeOrderMapper;
+import com.bitmq.strategy.service.ExchangeOrderSyncService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -32,15 +34,23 @@ public class AppTradeHistoryController {
     private static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private final TradeOrderMapper tradeOrderMapper;
+    private final ExchangeGatewayFactory gatewayFactory;
+    private final ExchangeOrderSyncService exchangeOrderSyncService;
 
     @Operation(summary = "分页查询历史开仓和平仓明细记录")
     @PostMapping("/history")
     public Result<OrderHistoryResponseDto> queryHistory(@Valid @RequestBody OrderHistoryParamDto param) {
+        try {
+            exchangeOrderSyncService.syncOrdersIfNeeded(gatewayFactory.getLiveGateway(), false);
+        } catch (Exception ignored) {
+        }
+
         int pageNo = param.getPageNo() != null && param.getPageNo() > 0 ? param.getPageNo() : 1;
         int pageSize = param.getPageSize() != null && param.getPageSize() > 0 ? Math.min(param.getPageSize(), 200) : 20;
 
         Page<TradeOrder> page = new Page<>(pageNo, pageSize);
         LambdaQueryWrapper<TradeOrder> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(TradeOrder::getStatus, "FILLED");
 
         if (param.getSymbol() != null && !param.getSymbol().trim().isEmpty()) {
             String symbol = param.getSymbol().trim().toUpperCase();

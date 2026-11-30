@@ -15,5 +15,6 @@ export interface StrategyStatusResponse {
   activePositionsCount: number;
   maxActivePositions?: number;
   minMarginAmount?: number;
+  hardStopLossPct?: number;
   circuitBreakerActive: number;
 }

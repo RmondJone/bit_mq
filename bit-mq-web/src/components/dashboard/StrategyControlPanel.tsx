@@ -57,6 +57,11 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
   const serverMinMargin = status?.minMarginAmount ?? 10;
   const [localMinMargin, setLocalMinMargin] = useState<number>(serverMinMargin);
 
+  // 保证金硬止损比例本地状态 (百分比展示，例如 5 表示 5%)
+  const serverStopLossPercent = Number((((status?.hardStopLossPct ?? 0.05) * 100)).toFixed(1));
+  const [localStopLossPercent, setLocalStopLossPercent] = useState<number>(serverStopLossPercent);
+  const isStopLossDirty = Math.abs(localStopLossPercent - serverStopLossPercent) >= 0.05;
+
   // LLM 多周期 K 线组合配置状态
   const serverTimeframesStr = normalizeTimeframesCsv(status?.klineTimeframes || DEFAULT_TIMEFRAMES.join(','));
   const [localTimeframes, setLocalTimeframes] = useState<string[]>(serverTimeframesStr.split(','));
@@ -95,6 +100,10 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
   useEffect(() => {
     setLocalMinMargin(serverMinMargin);
   }, [serverMinMargin]);
+
+  useEffect(() => {
+    setLocalStopLossPercent(serverStopLossPercent);
+  }, [serverStopLossPercent]);
 
   useEffect(() => {
     setLocalTimeframes(serverTimeframesStr.split(','));
@@ -386,6 +395,108 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
     } finally {
       setLoading(false);
     }
+  }
+
+  // 注释：保存保证金硬止损阈值并同步更新当前活动持仓止损单
+  // 时间：2026/11/30
+  // 作者：郭翰林
+  async function handleSaveStopLoss(targetPercent?: number) {
+    const rawPct = targetPercent ?? localStopLossPercent;
+    const clampedPct = Math.max(1, Math.min(50, Number(rawPct.toFixed(1))));
+    const ratio = Number((clampedPct / 100).toFixed(4));
+    setLocalStopLossPercent(clampedPct);
+
+    if (onUpdateStatus) {
+      onUpdateStatus((prev) => (prev ? { ...prev, hardStopLossPct: ratio } : null));
+    }
+    setLoading(true);
+    try {
+      await NetWorkController.updateStrategyConfig({ hardStopLossPct: ratio });
+      await modal.success(
+        `保证金硬止损阈值已更新为 -${clampedPct.toFixed(1)}%，并已同步更新现有活动持仓的交易所止损单`,
+        '止损配置已生效'
+      );
+      await onRefresh();
+    } catch (e: any) {
+      await modal.error('更新止损配置失败: ' + (e?.message || '未知错误'), '止损配置异常');
+      setLocalStopLossPercent(serverStopLossPercent);
+      await onRefresh();
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // 注释：绘制保证金硬止损阈值配置模块
+  // 时间：2026/11/30
+  // 作者：郭翰林
+  function renderHardStopLossSettings() {
+    const stopLossPresets = [3, 5, 8, 10, 15];
+
+    return (
+      <div className="py-4 border-b border-crypto-border text-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
+          <div>
+            <span className="font-medium text-gray-300 block sm:inline">保证金硬止损阈值 (净亏损触发线)</span>
+            <span className="text-[11px] text-gray-500 font-mono block sm:inline sm:ml-2">
+              (默认 5%，到达即触发市价止损与交易所条件单)
+            </span>
+          </div>
+
+          {isStopLossDirty && (
+            <button
+              type="button"
+              onClick={() => handleSaveStopLoss()}
+              disabled={loading}
+              className="w-full sm:w-auto px-3 py-2 sm:py-1 rounded-xl sm:rounded-md text-[11px] font-bold bg-red-500 hover:bg-red-400 text-white shadow-sm transition-all flex items-center justify-center gap-1"
+            >
+              {loading ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+              保存并同步止损单
+            </button>
+          )}
+        </div>
+
+        <div className="bg-gray-900/60 border border-crypto-border rounded-xl sm:rounded-lg p-3 mt-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="grid grid-cols-5 gap-1.5 flex-1">
+            {stopLossPresets.map((pct) => (
+              <button
+                key={pct}
+                type="button"
+                onClick={() => handleSaveStopLoss(pct)}
+                disabled={loading}
+                className={`py-1.5 sm:py-1 rounded-lg sm:rounded border text-[11px] font-mono font-bold transition-all text-center ${
+                  Math.abs(localStopLossPercent - pct) < 0.05
+                    ? 'bg-red-500/20 border-red-400 text-red-300 shadow-sm'
+                    : 'bg-gray-800/80 border-gray-700 text-gray-400 hover:text-white hover:border-gray-600'
+                }`}
+              >
+                -{pct}%
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center justify-end gap-1.5 shrink-0">
+            <span className="text-gray-400 text-[11px] font-mono">自定义:</span>
+            <span className="text-red-400 font-mono font-bold">-</span>
+            <input
+              type="number"
+              min={1}
+              max={50}
+              step={0.5}
+              value={localStopLossPercent}
+              onChange={(e) => {
+                const v = parseFloat(e.target.value);
+                if (!Number.isNaN(v)) {
+                  setLocalStopLossPercent(Math.max(1, Math.min(50, v)));
+                }
+              }}
+              disabled={loading}
+              className="w-16 bg-gray-950 border border-red-500/40 rounded px-2 py-0.5 text-right font-mono font-bold text-red-300 text-sm focus:outline-none focus:border-red-400"
+            />
+            <span className="text-gray-400 text-xs font-mono">%</span>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   // 注释：渲染主开关
@@ -808,6 +919,7 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
 
       {renderMainToggle()}
       {renderLeverageSlider()}
+      {renderHardStopLossSettings()}
       {renderPositionAllocationSettings()}
       {renderKlineTimeframeSettings()}
       {renderCandidateCoinPool()}

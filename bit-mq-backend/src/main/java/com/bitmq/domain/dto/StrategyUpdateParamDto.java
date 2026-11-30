@@ -1,6 +1,7 @@
 package com.bitmq.domain.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -28,6 +29,11 @@ public class StrategyUpdateParamDto {
     @Schema(description = "单仓最低保证金 (USDT, 最低 5.00)", example = "10.00")
     @DecimalMin(value = "5.00", message = "单仓最低保证金不能低于 5 USDT")
     private BigDecimal minMarginAmount;
+
+    @Schema(description = "硬止损阈值 (保证金净亏损比例, 如 0.0500 表示 5%, 范围 0.01~0.50)", example = "0.0500")
+    @DecimalMin(value = "0.0100", message = "硬止损比例最低为 1% (0.01)")
+    @DecimalMax(value = "0.5000", message = "硬止损比例最高为 50% (0.50)")
+    private BigDecimal hardStopLossPct;
 
     @Schema(description = "大模型提供商: DEEPSEEK, OPENAI, CLAUDE, GEMINI", example = "DEEPSEEK")
     private String llmProvider;

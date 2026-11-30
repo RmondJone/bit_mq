@@ -47,10 +47,6 @@ public class AppPositionController {
                 .eq(TradingPosition::getStatus, "OPEN");
 
         List<TradingPosition> posList = tradingPositionMapper.selectList(posWrapper);
-        if (posList == null || posList.isEmpty()) {
-            return Result.success(Collections.emptyList());
-        }
-
         ExchangeGateway gateway = gatewayFactory.getLiveGateway();
 
         List<LivePositionResponseDto> dtoList = livePositionSyncService.buildLivePositionDtos(

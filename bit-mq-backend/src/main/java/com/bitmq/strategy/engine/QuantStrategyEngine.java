@@ -28,6 +28,7 @@ import com.bitmq.strategy.risk.BlackSwanRiskGuard;
 import com.bitmq.strategy.rule.HardStopLossRule;
 import com.bitmq.strategy.rule.LadderRetraceProfitRule;
 import com.bitmq.strategy.scanner.CandidateCoinScanner;
+import com.bitmq.strategy.service.ExchangeOrderSyncService;
 import com.bitmq.strategy.service.LivePositionSyncService;
 import com.bitmq.strategy.statemachine.StrategyState;
 import com.bitmq.market.client.MarketWebSocketClient;
@@ -36,6 +37,8 @@ import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -51,6 +54,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -74,6 +78,7 @@ public class QuantStrategyEngine {
     private final PositionPnLCalculator pnlCalculator;
     private final MarketWebSocketClient marketWebSocketClient;
     private final LivePositionSyncService livePositionSyncService;
+    private final ExchangeOrderSyncService exchangeOrderSyncService;
 
     private static final long GLOBAL_OPEN_MIN_INTERVAL_MS = 30_000L; // 两次开仓最小间隔 30 秒，防止瞬时并发冲突
     private static final long STOP_LOSS_COOLDOWN_MS = 60 * 60 * 1000L; // 止损后冷却 60 分钟
@@ -126,6 +131,7 @@ public class QuantStrategyEngine {
         LocalDateTime startOfDay = LocalDateTime.of(LocalDate.now(), LocalTime.MIN);
         LambdaQueryWrapper<TradeOrder> wrapper = new LambdaQueryWrapper<TradeOrder>()
                 .eq(TradeOrder::getAction, "CLOSE")
+                .eq(TradeOrder::getStatus, "FILLED")
                 .ge(TradeOrder::getCreateTime, startOfDay);
         List<TradeOrder> todayOrders = tradeOrderMapper.selectList(wrapper);
 
@@ -200,6 +206,170 @@ public class QuantStrategyEngine {
         }
     }
 
+    /**
+     * 当面板修改硬止损阈值时，立即同步更新现有持仓的交易所止损委托；若现价已达新止损线则立即平仓
+     */
+    public synchronized void syncStopLossOnConfigChange(BigDecimal newHardStopLossPct) {
+        if (newHardStopLossPct == null || newHardStopLossPct.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        ExchangeGateway gateway = gatewayFactory.getLiveGateway();
+        List<TradingPosition> activePositions = new ArrayList<>(
+                tradingPositionMapper.selectList(new LambdaQueryWrapper<TradingPosition>().eq(TradingPosition::getStatus, "OPEN"))
+        );
+        livePositionSyncService.syncPositions(gateway, activePositions, true);
+        StrategyConfig config = getOrCreateConfig();
+        boolean isRunning = "RUNNING".equalsIgnoreCase(config.getStatus());
+
+        for (TradingPosition pos : activePositions) {
+            if (!"OPEN".equalsIgnoreCase(pos.getStatus())) {
+                continue;
+            }
+            int lev = (pos.getLeverage() != null && pos.getLeverage() > 0) ? pos.getLeverage() : 5;
+            BigDecimal adjustedPct = hardStopLossRule.adjustForRoundTripFee(newHardStopLossPct, lev);
+            BigDecimal newSlPrice = hardStopLossRule.calculateStopLossPrice(
+                    pos.getSide(), pos.getEntryPrice(), lev, adjustedPct
+            );
+            if (newSlPrice == null || newSlPrice.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+
+            PositionPnLCalculator.EvaluationResult eval = pnlCalculator.evaluateLivePosition(pos);
+            BigDecimal netRoi = eval.getNetPnlPct();
+            boolean alreadyBreached = netRoi != null && netRoi.compareTo(newHardStopLossPct.negate()) <= 0;
+            if (alreadyBreached) {
+                if (isRunning) {
+                    log.warn("【修改止损立即平仓】{} 当前净收益率 {}% 已达新止损线 -{}%，立即执行市价止损",
+                            pos.getSymbol(),
+                            netRoi.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP),
+                            newHardStopLossPct.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP));
+                    closePosition(pos, "STOP_LOSS_CONFIG_UPDATED");
+                } else {
+                    log.warn("【修改止损预警】{} 当前净收益率 {}% 已超新止损线 -{}%（策略暂停中），已切换代码兜底状态，启动策略后将立即止损",
+                            pos.getSymbol(),
+                            netRoi.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP),
+                            newHardStopLossPct.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP));
+                    pos.setStopLossPrice(newSlPrice);
+                    pos.setExchangeSlSynced(0);
+                    tradingPositionMapper.updateById(pos);
+                }
+                continue;
+            }
+
+            ExchangeGateway posGateway = pos.getExchangeType() != null
+                    ? gatewayFactory.getGateway(pos.getExchangeType())
+                    : gateway;
+            ExchangeOrderResult slResult = posGateway.replaceStopLossOrder(
+                    pos.getSymbol(), pos.getSide(), pos.getQuantity(), newSlPrice
+            );
+            if (slResult != null && slResult.isSuccess()) {
+                pos.setStopLossPrice(slResult.getStopLossPrice() != null ? slResult.getStopLossPrice() : newSlPrice);
+                pos.setStopLossOrderId(slResult.getStopLossOrderId());
+                pos.setExchangeSlSynced(1);
+                tradingPositionMapper.updateById(pos);
+                livePositionSyncService.invalidateCache(posGateway.getExchangeType());
+            } else {
+                pos.setStopLossPrice(newSlPrice);
+                pos.setExchangeSlSynced(0);
+                tradingPositionMapper.updateById(pos);
+            }
+        }
+    }
+
+    /**
+     * 应用启动就绪后执行一次全量实盘持仓与订单历史对账，并将宽松的历史止损单收紧至当前配置阈值
+     */
+    @EventListener(ApplicationReadyEvent.class)
+    public void reconcileExchangeDataOnBoot() {
+        CompletableFuture.runAsync(() -> {
+            try {
+                ExchangeGateway gateway = gatewayFactory.getLiveGateway();
+                List<TradingPosition> activePositions = new ArrayList<>(
+                        tradingPositionMapper.selectList(new LambdaQueryWrapper<TradingPosition>().eq(TradingPosition::getStatus, "OPEN"))
+                );
+                livePositionSyncService.syncPositions(gateway, activePositions, true);
+                exchangeOrderSyncService.syncOrdersIfNeeded(gateway, true);
+                forceRefreshTodayPnl(gateway.getAccountBalanceUsdt());
+
+                StrategyConfig config = getOrCreateConfig();
+                BigDecimal targetHardSl = hardStopLossRule.resolveHardStopLossPct(config);
+                tightenLooserStopLossOrders(gateway, activePositions, targetHardSl);
+                log.info("【启动实盘对账完成】当前活动持仓 {} 笔，硬止损配置 -{}%",
+                        activePositions.stream().filter(p -> "OPEN".equalsIgnoreCase(p.getStatus())).count(),
+                        targetHardSl.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP));
+            } catch (Exception e) {
+                log.warn("【启动实盘对账异常】: {}", e.getMessage());
+            }
+        });
+    }
+
+    /**
+     * 后台定期对账（即使策略处于 STOPPED 状态也保持本地持仓与历史订单和交易所完全一致）
+     */
+    @Scheduled(fixedRate = 30000, initialDelay = 30000)
+    public void scheduledBackgroundReconcile() {
+        StrategyConfig config = getOrCreateConfig();
+        if ("RUNNING".equalsIgnoreCase(config.getStatus())) {
+            return;
+        }
+        try {
+            ExchangeGateway gateway = gatewayFactory.getLiveGateway();
+            List<TradingPosition> activePositions = new ArrayList<>(
+                    tradingPositionMapper.selectList(new LambdaQueryWrapper<TradingPosition>().eq(TradingPosition::getStatus, "OPEN"))
+            );
+            livePositionSyncService.syncPositions(gateway, activePositions, true);
+            exchangeOrderSyncService.syncOrdersIfNeeded(gateway, false);
+        } catch (Exception e) {
+            log.debug("【后台定期对账异常】: {}", e.getMessage());
+        }
+    }
+
+    private void tightenLooserStopLossOrders(
+            ExchangeGateway gateway,
+            List<TradingPosition> activePositions,
+            BigDecimal targetHardSl
+    ) {
+        for (TradingPosition pos : activePositions) {
+            if (!"OPEN".equalsIgnoreCase(pos.getStatus()) || pos.getEntryPrice() == null
+                    || pos.getEntryPrice().compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            int lev = (pos.getLeverage() != null && pos.getLeverage() > 0) ? pos.getLeverage() : 5;
+            BigDecimal adjustedPct = hardStopLossRule.adjustForRoundTripFee(targetHardSl, lev);
+            BigDecimal expectedSl = hardStopLossRule.calculateStopLossPrice(
+                    pos.getSide(), pos.getEntryPrice(), lev, adjustedPct
+            );
+            if (expectedSl == null || expectedSl.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            BigDecimal curSl = pos.getStopLossPrice();
+            boolean isLong = "LONG".equalsIgnoreCase(pos.getSide());
+            boolean needsTighten = curSl == null || curSl.compareTo(BigDecimal.ZERO) <= 0
+                    || (isLong && curSl.compareTo(expectedSl.multiply(new BigDecimal("0.995"))) < 0)
+                    || (!isLong && curSl.compareTo(expectedSl.multiply(new BigDecimal("1.005"))) > 0);
+            if (!needsTighten) {
+                continue;
+            }
+            PositionPnLCalculator.EvaluationResult eval = pnlCalculator.evaluateLivePosition(pos);
+            if (eval.getNetPnlPct() != null && eval.getNetPnlPct().compareTo(targetHardSl.negate()) <= 0) {
+                continue;
+            }
+            ExchangeGateway posGateway = pos.getExchangeType() != null
+                    ? gatewayFactory.getGateway(pos.getExchangeType())
+                    : gateway;
+            ExchangeOrderResult slResult = posGateway.replaceStopLossOrder(
+                    pos.getSymbol(), pos.getSide(), pos.getQuantity(), expectedSl
+            );
+            if (slResult != null && slResult.isSuccess()) {
+                pos.setStopLossPrice(slResult.getStopLossPrice() != null ? slResult.getStopLossPrice() : expectedSl);
+                pos.setStopLossOrderId(slResult.getStopLossOrderId());
+                pos.setExchangeSlSynced(1);
+                tradingPositionMapper.updateById(pos);
+                livePositionSyncService.invalidateCache(posGateway.getExchangeType());
+            }
+        }
+    }
+
     @Scheduled(fixedRate = 1000)
     public void strategyTickLoop() {
         StrategyConfig config = getOrCreateConfig();
@@ -212,15 +382,14 @@ public class QuantStrategyEngine {
         // 1. 查询当前全部活动实盘持仓
         LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
                 .eq(TradingPosition::getStatus, "OPEN");
-        List<TradingPosition> activePositions = tradingPositionMapper.selectList(posWrapper);
+        List<TradingPosition> activePositions = new ArrayList<>(tradingPositionMapper.selectList(posWrapper));
 
-        // 1.5 同步交易所真实持仓快照（开仓均价、标记价格、占用保证金、强平价、未实现盈亏）
-        if (activePositions != null && !activePositions.isEmpty()) {
-            livePositionSyncService.syncPositions(gateway, activePositions, true);
-            activePositions = activePositions.stream()
-                    .filter(p -> "OPEN".equalsIgnoreCase(p.getStatus()))
-                    .collect(Collectors.toList());
-        }
+        // 1.5 双向同步交易所真实持仓快照与订单对账（即使本地 OPEN 为空也要拉取交易所实时持仓纳入监控）
+        livePositionSyncService.syncPositions(gateway, activePositions, true);
+        exchangeOrderSyncService.syncOrdersIfNeeded(gateway, false);
+        activePositions = activePositions.stream()
+                .filter(p -> "OPEN".equalsIgnoreCase(p.getStatus()))
+                .collect(Collectors.toList());
 
         // 2. 遍历监控所有活动持仓（止损、移动止盈、资金费率结算）
         if (activePositions != null && !activePositions.isEmpty()) {
@@ -849,17 +1018,29 @@ public class QuantStrategyEngine {
             lastPositionExitReviewMs.remove(position.getId());
         }
 
-        BigDecimal closePrice = result.getAvgPrice() != null ? result.getAvgPrice() : position.getMarkPrice();
+        BigDecimal closePrice = (result.getAvgPrice() != null && result.getAvgPrice().compareTo(BigDecimal.ZERO) > 0)
+                ? result.getAvgPrice()
+                : position.getMarkPrice();
+        BigDecimal closedQty = (result.getExecutedQty() != null && result.getExecutedQty().compareTo(BigDecimal.ZERO) > 0)
+                ? result.getExecutedQty()
+                : position.getQuantity();
         BigDecimal actualCloseFee = (result.getFee() != null && result.getFee().compareTo(BigDecimal.ZERO) > 0)
                 ? result.getFee()
-                : pnlCalculator.calculateTakerFee(closePrice, position.getQuantity());
+                : pnlCalculator.calculateTakerFee(closePrice, closedQty);
 
         BigDecimal openFee = position.getOpenFee() != null ? position.getOpenFee() : BigDecimal.ZERO;
         BigDecimal totalFee = openFee.add(actualCloseFee);
         BigDecimal accumulatedFunding = position.getAccumulatedFundingFee() != null ? position.getAccumulatedFundingFee() : BigDecimal.ZERO;
 
-        BigDecimal grossRealizedPnl = result.getRealizedPnl() != null ? result.getRealizedPnl() : position.getUnrealizedPnl();
-        BigDecimal grossRealizedPnlPct = position.getUnrealizedPnlPct() != null ? position.getUnrealizedPnlPct() : BigDecimal.ZERO;
+        BigDecimal calculatedGross = pnlCalculator.calculateGrossPnl(
+                position.getSide(), position.getEntryPrice(), closePrice, closedQty
+        );
+        BigDecimal grossRealizedPnl = (result.getRealizedPnl() != null && result.getRealizedPnl().compareTo(BigDecimal.ZERO) != 0)
+                ? result.getRealizedPnl()
+                : calculatedGross;
+        BigDecimal grossRealizedPnlPct = (position.getMarginAmount() != null && position.getMarginAmount().compareTo(BigDecimal.ZERO) > 0)
+                ? grossRealizedPnl.divide(position.getMarginAmount(), 4, RoundingMode.HALF_UP)
+                : (position.getUnrealizedPnlPct() != null ? position.getUnrealizedPnlPct() : BigDecimal.ZERO);
 
         BigDecimal netRealizedPnl = grossRealizedPnl.subtract(totalFee).subtract(accumulatedFunding).setScale(4, RoundingMode.HALF_UP);
         BigDecimal netRealizedPnlPct = (position.getMarginAmount() != null && position.getMarginAmount().compareTo(BigDecimal.ZERO) > 0)
@@ -877,7 +1058,7 @@ public class QuantStrategyEngine {
         orderRecord.setOrderType("MARKET");
         orderRecord.setEntryPrice(position.getEntryPrice());
         orderRecord.setPrice(closePrice);
-        orderRecord.setQuantity(position.getQuantity());
+        orderRecord.setQuantity(closedQty);
         orderRecord.setFee(totalFee);
         orderRecord.setFundingFee(accumulatedFunding);
         orderRecord.setRealizedPnl(grossRealizedPnl);
@@ -889,7 +1070,8 @@ public class QuantStrategyEngine {
         orderRecord.setCreateTime(LocalDateTime.now());
         tradeOrderMapper.insert(orderRecord);
 
-        // 平仓成交后立即刷新今日累计盈亏缓存
+        // 平仓成交后同步交易所结算明细（含资金费/手续费）并立即刷新今日累计盈亏缓存
+        exchangeOrderSyncService.syncOrdersIfNeeded(gateway, true);
         BigDecimal balance = gateway.getAccountBalanceUsdt();
         forceRefreshTodayPnl(balance);
 
@@ -955,7 +1137,7 @@ public class QuantStrategyEngine {
             config.setMarginMode("ISOLATED");
             config.setLadderStepPct(new BigDecimal("0.1000"));
             config.setRetraceCountLimit(2);
-            config.setHardStopLossPct(new BigDecimal("0.1000"));
+            config.setHardStopLossPct(HardStopLossRule.DEFAULT_STOP_LOSS_PCT);
             config.setLlmProvider("DEEPSEEK");
             config.setKlineTimeframes(KlineTimeframe.DEFAULT_TIMEFRAMES_STR);
             config.setCircuitBreakerActive(0);

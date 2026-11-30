@@ -18,6 +18,7 @@ import com.bitmq.mapper.TradeOrderMapper;
 import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.model.KlineTimeframe;
 import com.bitmq.strategy.engine.QuantStrategyEngine;
+import com.bitmq.strategy.rule.HardStopLossRule;
 import com.bitmq.market.client.MarketWebSocketClient;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -131,6 +132,10 @@ public class AppStrategyController {
             updateWrapper.set(StrategyConfig::getMinMarginAmount, param.getMinMarginAmount());
             hasUpdate = true;
         }
+        if (param.getHardStopLossPct() != null && param.getHardStopLossPct().compareTo(BigDecimal.ZERO) > 0) {
+            updateWrapper.set(StrategyConfig::getHardStopLossPct, param.getHardStopLossPct().setScale(4, RoundingMode.HALF_UP));
+            hasUpdate = true;
+        }
         if (param.getLlmProvider() != null && !param.getLlmProvider().trim().isEmpty()) {
             updateWrapper.set(StrategyConfig::getLlmProvider, param.getLlmProvider().trim());
             hasUpdate = true;
@@ -171,6 +176,9 @@ public class AppStrategyController {
         if (hasUpdate) {
             strategyConfigMapper.update(null, updateWrapper);
         }
+        if (param.getHardStopLossPct() != null && param.getHardStopLossPct().compareTo(BigDecimal.ZERO) > 0) {
+            strategyEngine.syncStopLossOnConfigChange(param.getHardStopLossPct().setScale(4, RoundingMode.HALF_UP));
+        }
         return Result.success();
     }
 
@@ -209,6 +217,9 @@ public class AppStrategyController {
                 .activePositionsCount(activeCount != null ? activeCount.intValue() : 0)
                 .maxActivePositions(config.getMaxActivePositions() != null ? config.getMaxActivePositions() : 2)
                 .minMarginAmount(config.getMinMarginAmount() != null ? config.getMinMarginAmount() : new BigDecimal("10.00"))
+                .hardStopLossPct(config.getHardStopLossPct() != null && config.getHardStopLossPct().compareTo(BigDecimal.ZERO) > 0
+                        ? config.getHardStopLossPct()
+                        : HardStopLossRule.DEFAULT_STOP_LOSS_PCT)
                 .circuitBreakerActive(config.getCircuitBreakerActive())
                 .build();
 

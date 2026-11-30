@@ -17,6 +17,7 @@ import com.bitmq.market.model.KlineTimeframe;
 import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.engine.QuantStrategyEngine;
+import com.bitmq.strategy.rule.HardStopLossRule;
 import com.bitmq.strategy.service.LivePositionSyncService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -114,6 +115,9 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
                     .activePositionsCount(positionsDtoList.size())
                     .maxActivePositions(config.getMaxActivePositions() != null ? config.getMaxActivePositions() : 2)
                     .minMarginAmount(config.getMinMarginAmount() != null ? config.getMinMarginAmount() : new BigDecimal("10.00"))
+                    .hardStopLossPct(config.getHardStopLossPct() != null && config.getHardStopLossPct().compareTo(BigDecimal.ZERO) > 0
+                            ? config.getHardStopLossPct()
+                            : HardStopLossRule.DEFAULT_STOP_LOSS_PCT)
                     .circuitBreakerActive(config.getCircuitBreakerActive())
                     .build();
 
