@@ -165,18 +165,20 @@ export function LivePositionCard({
     );
   }
 
-  // 注释：绘制移动保本 (+4%) 与阶梯锁盈 (+6%起步/5%步长) 追踪进度条
-  // 时间：2026/11/28
+  // 注释：绘制移动保本 (+4%初级/+5.5%锁4%) 与阶梯锁盈 (+6%起步/5%步长) 追踪进度条
+  // 时间：2026/11/30
   // 作者：郭翰林
   function renderLadderIndicator(pos: LivePositionResponse) {
     const tier = (pos.highestLadderTier ?? 0) * 100;
     const peakPct = (pos.peakPnlPct ?? 0) * 100;
     const retrace = pos.retraceCount ?? 0;
     const isLadderActive = tier >= 5;
+    const isHighBreakevenActive = !isLadderActive && peakPct >= 5.5;
     const isBreakevenActive = !isLadderActive && peakPct >= 4;
-    const maxRetraceLimit = isBreakevenActive ? 3 : 5;
+    const maxRetraceLimit = isBreakevenActive ? 2 : 5;
     const steps = [
       { label: '4% 保本线', reached: isLadderActive || peakPct >= 4 },
+      { label: '5.5% 锁4%', reached: isLadderActive || peakPct >= 5.5 },
       { label: '5% 档位', reached: tier >= 5 },
       { label: '10% 档位', reached: tier >= 10 },
       { label: '15% 档位', reached: tier >= 15 },
@@ -187,17 +189,21 @@ export function LivePositionCard({
       <div className="mt-4 p-3 rounded-xl md:rounded-lg bg-gray-900/60 border border-crypto-border">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs mb-2.5">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-semibold text-gray-300">移动保本与阶梯止盈追踪 (4%保本 / 5%阶梯)</span>
+            <span className="font-semibold text-gray-300">移动保本与阶梯止盈追踪 (4%保本 / 5.5%锁4% / 5%阶梯)</span>
             {isLadderActive ? (
               <span className="px-2 py-0.5 rounded bg-crypto-green/20 text-crypto-green font-bold text-[11px] border border-crypto-green/30">
                 已锁定 {tier.toFixed(0)}% 阶梯 (峰值 {peakPct.toFixed(1)}%)
               </span>
+            ) : isHighBreakevenActive ? (
+              <span className="px-2 py-0.5 rounded bg-blue-900/40 text-blue-300 font-bold text-[11px] border border-blue-600/50">
+                已锁定 +4.0% 高阶保本 (峰值 {peakPct.toFixed(1)}%)
+              </span>
             ) : isBreakevenActive ? (
               <span className="px-2 py-0.5 rounded bg-blue-900/40 text-blue-300 font-bold text-[11px] border border-blue-600/50">
-                已激活 +0.5% 移动保本 (峰值 {peakPct.toFixed(1)}%)
+                已激活 +0.5% 初级保本 (峰值 {peakPct.toFixed(1)}%)
               </span>
             ) : (
-              <span className="text-[11px] text-gray-400">尚未触及 +4% 保本线 / +6% 初始阶梯</span>
+              <span className="text-[11px] text-gray-400">尚未触及 +4% 保本线 / +5.5% 锁盈线</span>
             )}
           </div>
           <div className="flex items-center justify-between sm:justify-end gap-1.5 font-mono text-xs shrink-0">
@@ -214,11 +220,11 @@ export function LivePositionCard({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-[11px]">
-          {steps.map((step, idx) => (
+        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-center text-[11px]">
+          {steps.map((step) => (
             <div
               key={step.label}
-              className={`${idx === 0 ? 'col-span-2 sm:col-span-1' : ''} py-1.5 px-2 rounded-lg md:rounded border font-medium transition-all ${
+              className={`py-1.5 px-2 rounded-lg md:rounded border font-medium transition-all ${
                 step.reached
                   ? 'bg-crypto-green/10 border-crypto-green text-crypto-green'
                   : 'bg-gray-800/40 border-gray-700 text-gray-400'
@@ -233,9 +239,11 @@ export function LivePositionCard({
           <div className="flex items-center gap-1.5 text-xs text-amber-400 mt-2.5 bg-amber-900/20 px-2.5 py-1.5 rounded-lg">
             <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
             <span>
-              {isBreakevenActive
-                ? `净收益率已回落跌破 +0.5% 保本线 (${retrace}/3 次)，连续 3 次确认将立即市价保本平仓！`
-                : `净收益率已回落跌破动态锁盈线 (${retrace}/5 次)，连续 5 次确认将立即市价止盈平仓！`}
+              {isHighBreakevenActive
+                ? `净收益率已回落跌破 +4.0% 保本线 (${retrace}/2 次，低于 +2.5% 立即强平)，连续 2 次确认将市价平仓！`
+                : isBreakevenActive
+                  ? `净收益率已回落跌破 +0.5% 保本线 (${retrace}/2 次，低于 0% 立即强平)，连续 2 次确认将市价平仓！`
+                  : `净收益率已回落跌破动态锁盈线 (${retrace}/5 次，急跌 2% 立即强平)，连续 5 次确认将市价止盈平仓！`}
             </span>
           </div>
         )}

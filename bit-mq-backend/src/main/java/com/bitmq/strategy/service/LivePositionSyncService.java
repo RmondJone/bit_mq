@@ -95,6 +95,18 @@ public class LivePositionSyncService {
     }
 
     /**
+     * 获取指定交易所最近一次成功同步持仓快照的时间戳 (用于避免 1.2s 缓存内对同一快照重复计入回落次数)
+     */
+    public long getLastSnapshotFetchedAtMs(ExchangeGateway gateway) {
+        if (gateway == null) {
+            return 0L;
+        }
+        String key = gateway.getExchangeType() != null ? gateway.getExchangeType().toUpperCase() : "LIVE";
+        CachedPositions cached = cacheByExchange.get(key);
+        return cached != null ? cached.fetchedAtMs() : 0L;
+    }
+
+    /**
      * 将实盘交易所真实持仓快照同步到本地活动持仓实体
      *
      * @return positionId -> 保证金模式 (ISOLATED / CROSS)

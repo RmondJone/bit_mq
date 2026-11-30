@@ -49,6 +49,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
@@ -85,6 +86,7 @@ public class QuantStrategyEngine {
     private volatile long lastTradeScanTime = 0L;
     private volatile long lastSuccessfulOpenTimeMs = 0L;
     private final ConcurrentHashMap<Long, Long> lastPositionExitReviewMs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, Long> lastLadderSnapshotMs = new ConcurrentHashMap<>();
 
     @PostConstruct
     public void clearLegacyCircuitBreakerOnBoot() {
@@ -314,16 +316,24 @@ public class QuantStrategyEngine {
             return;
         }
 
-        // 3. 检查移动保本 (+4%峰值->+0.5%保本) 与阶梯移动止盈 (+6%起步按5%阶梯锁盈)
-        LadderRetraceProfitRule.EvaluationResult ladderResult = ladderRule.evaluate(position, currentNetRoi);
-        position.setHighestLadderTier(ladderResult.newTier);
-        position.setRetraceCount(ladderResult.newRetraceCount);
+        // 3. 检查移动保本 (+4%初级->+0.5% / +5.5%高阶->+4%锁盈，急跌直平) 与阶梯移动止盈 (+6%起步按5%阶梯锁盈)
+        long snapshotFetchedAtMs = livePositionSyncService.getLastSnapshotFetchedAtMs(gateway);
+        boolean isDuplicateCachedSnapshot = position.getId() != null && snapshotFetchedAtMs > 0L
+                && Objects.equals(lastLadderSnapshotMs.get(position.getId()), snapshotFetchedAtMs);
+        if (!isDuplicateCachedSnapshot) {
+            if (position.getId() != null && snapshotFetchedAtMs > 0L) {
+                lastLadderSnapshotMs.put(position.getId(), snapshotFetchedAtMs);
+            }
+            LadderRetraceProfitRule.EvaluationResult ladderResult = ladderRule.evaluate(position, currentNetRoi);
+            position.setHighestLadderTier(ladderResult.newTier);
+            position.setRetraceCount(ladderResult.newRetraceCount);
 
-        if (ladderResult.shouldClose) {
-            closePosition(position, ladderResult.triggerReason);
-            coinScanner.putCooldown(symbol, TAKE_PROFIT_COOLDOWN_MS, "触发移动止盈/保本平仓(冷却15分钟)");
-            currentState.set(StrategyState.SCANNING);
-            return;
+            if (ladderResult.shouldClose) {
+                closePosition(position, ladderResult.triggerReason);
+                coinScanner.putCooldown(symbol, TAKE_PROFIT_COOLDOWN_MS, "触发移动止盈/保本平仓(冷却15分钟)");
+                currentState.set(StrategyState.SCANNING);
+                return;
+            }
         }
 
         // 4. 持仓期动态离场巡检：结构周期反转或持仓久滞亏损时调用大模型复核是否提前离场
@@ -793,6 +803,10 @@ public class QuantStrategyEngine {
     }
 
     private void closePosition(TradingPosition position, String reason) {
+        if (position.getId() != null) {
+            lastLadderSnapshotMs.remove(position.getId());
+            lastPositionExitReviewMs.remove(position.getId());
+        }
         String exchangeType = position.getExchangeType();
         ExchangeGateway gateway = exchangeType != null ? gatewayFactory.getGateway(exchangeType) : gatewayFactory.getLiveGateway();
         if (exchangeType == null) {

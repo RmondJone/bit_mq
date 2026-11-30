@@ -85,7 +85,7 @@ public class LivePositionResponseDto {
     @Schema(description = "当前锁定的保盈阶梯档位 (如 0.05, 0.10, 0.15, 0.20)")
     private BigDecimal highestLadderTier;
 
-    @Schema(description = "连续跌破保护线回落计数 (移动保本满3次/阶梯锁盈满5次触发平仓)")
+    @Schema(description = "连续跌破保护线回落计数 (移动保本满2次/阶梯锁盈满5次触发平仓，急跌直接强平)")
     private Integer retraceCount;
 
     @Schema(description = "持仓状态: OPEN, CLOSING, CLOSED")

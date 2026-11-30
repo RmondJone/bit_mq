@@ -91,7 +91,7 @@ flowchart TD
 
 ## 二、 持仓监控与止盈止损全流程
 
-当系统存在 `OPEN` 状态的活动持仓时，每秒轮询触发 `monitorActivePosition` 进入盯盘风控闭环，包含 **纯代码 ATR/硬止损**、**+4% 移动保本**、**+6% 平滑阶梯锁盈** 与 **15 分钟周期性动态离场复核** 四重防线，基于 `PositionPnLCalculator` 实时扣除双边手续费与累计资金费。
+当系统存在 `OPEN` 状态的活动持仓时，每秒轮询触发 `monitorActivePosition` 进入盯盘风控闭环，包含 **纯代码 ATR/硬止损**、**+4% 初级保本 / +5.5% 锁 4% 高阶保本（含急跌 1 次强平）**、**+6% 平滑阶梯锁盈** 与 **周期性动态离场复核** 四重防线，基于 `PositionPnLCalculator` 实时扣除双边手续费与累计资金费。
 
 ### 1. 止盈止损流转流程图
 
@@ -110,27 +110,41 @@ flowchart TD
     CoolDownSL --> ResetScanSL["策略状态重置为 SCANNING，持仓更新为 CLOSED"]
     ResetScanSL --> EndTick(["结束本轮轮询"])
 
-    %% 第二道防线：+6% 阶梯锁盈 & +4% 移动保本
-    CheckHardStop -- 否 --> EvalLadder["LadderRetraceProfitRule.evaluate (传入 currentNetRoi 与 peakPnlPct)"]
+    %% 第二道防线：+6% 阶梯锁盈 & 两级移动保本 (+4%->+0.5% / +5.5%->+4%)
+    CheckHardStop -- 否 --> CheckFreshSnap{"持仓快照时间戳是否已更新?<br/>(避免 1.2s 缓存内对同一快照重复计入回落次数)"}
+    CheckFreshSnap -- 否 (命中同批缓存) --> DynamicExitCheck
+    CheckFreshSnap -- 是 --> EvalLadder["LadderRetraceProfitRule.evaluate (传入 currentNetRoi 与 peakPnlPct)"]
 
     EvalLadder --> CheckPromote{"currentNetRoi >= +6.0% 且突破新 5% 阶梯档位?"}
     CheckPromote -- 是 (晋升新阶梯) --> LockTier["锁定更高档位 highestLadderTier (5%/10%/15%...)<br/>回落计数器 retraceCount 重置为 0"]
     LockTier --> CheckGapDown
 
     CheckPromote -- 否 --> CheckLocked{"是否已激活阶梯锁盈? (highestLadderTier >= 5%)"}
-    CheckLocked -- 否 --> CheckBreakeven{"峰值 peakPnlPct >= +4.0%?"}
+    CheckLocked -- 否 --> CheckHighBreakeven{"峰值 peakPnlPct >= +5.5%?"}
 
-    CheckBreakeven -- 是 (激活移动保本) --> CheckBeDrop{"currentNetRoi < +0.5% 保本底线?"}
-    CheckBeDrop -- 是 --> AddBeCount["保本回落计数 +1 (连续 3 次触发 BREAKEVEN_PROTECT_CLOSE)"]
-    AddBeCount --> BeTrigger{"达到 3 次?"}
-    BeTrigger -- 是 --> ExecTpBe["执行市价保本/止盈平仓"] --> CoolDownTP["币种冷却 15 分钟"] --> ResetScanTP["策略状态重置为 SCANNING，持仓更新为 CLOSED"] --> EndTick
-    BeTrigger -- 否 --> DynamicExitCheck
-    CheckBeDrop -- 否 --> ResetBeCount["回落计数归零"] --> DynamicExitCheck
+    %% 高阶保本区：+5.5% 激活锁 +4.0%，急跌 < +2.5% 直接强平
+    CheckHighBreakeven -- 是 (高阶保本锁 4%) --> CheckHighBeGap{"急跌强平检测:<br/>currentNetRoi < +2.5% ?"}
+    CheckHighBeGap -- 是 (1 次直平) --> ExecTpBe["执行市价保本/止盈平仓"] --> CoolDownTP["币种冷却 15 分钟"] --> ResetScanTP["策略状态重置为 SCANNING，持仓更新为 CLOSED"] --> EndTick
+    CheckHighBeGap -- 否 --> CheckHighBeDrop{"currentNetRoi < +4.0% 高阶保本线?"}
+    CheckHighBeDrop -- 是 --> AddBeCount["保本回落计数 +1<br/>(高阶触发 BREAKEVEN_HIGH_PROTECT_CLOSE / 初级触发 BREAKEVEN_PROTECT_CLOSE)"]
+    CheckHighBeDrop -- 否 --> ResetBeCount["回落计数归零"] --> DynamicExitCheck
 
+    %% 初级保本区：+4.0%~+5.5% 激活锁 +0.5%，急跌 < 0.0% 直接强平
+    CheckHighBreakeven -- 否 --> CheckBreakeven{"峰值 peakPnlPct >= +4.0%?"}
+    CheckBreakeven -- 是 (初级保本锁 0.5%) --> CheckLowBeGap{"急跌强平检测:<br/>currentNetRoi < 0.0% ?"}
+    CheckLowBeGap -- 是 (1 次直平) --> ExecTpBe
+    CheckLowBeGap -- 否 --> CheckBeDrop{"currentNetRoi < +0.5% 初级保本线?"}
+    CheckBeDrop -- 是 --> AddBeCount
+    CheckBeDrop -- 否 --> ResetBeCount
     CheckBreakeven -- 否 --> DynamicExitCheck
 
-    CheckLocked -- 是 --> CheckGapDown{"极端跳空检测:<br/>currentNetRoi < trailingFloor - 5% ?"}
-    CheckGapDown -- 是 (极端跳空) --> ExecTpBe
+    AddBeCount --> BeTrigger{"连续跌破达到 2 次?"}
+    BeTrigger -- 是 --> ExecTpBe
+    BeTrigger -- 否 --> DynamicExitCheck
+
+    %% 阶梯锁盈区：急跌 2% 直平，温和跌破连续 5 次平仓
+    CheckLocked -- 是 --> CheckGapDown{"极端跳空检测:<br/>currentNetRoi < trailingFloor - 2% ?"}
+    CheckGapDown -- 是 (1 次直平) --> ExecTpBe
     CheckGapDown -- 否 --> CheckRetrace{"currentNetRoi < trailingFloor ?"}
     CheckRetrace -- 否 --> ResetLadderCount["回落计数归零，维持 PROFIT_LADDER_LOCKED"] --> DynamicExitCheck
     CheckRetrace -- 是 --> AddLadderCount["回落计数 +1 (连续 5 次触发 LADDER_TAKE_PROFIT)"]
@@ -139,7 +153,7 @@ flowchart TD
     LadderTrigger -- 否 --> DynamicExitCheck
 
     %% 第三道防线：持仓期动态退出巡检
-    DynamicExitCheck{"持仓 >= 15m 且距上次复核 >= 15m?<br/>(结构周期反转 或 持仓>=4h久滞亏损)"}
+    DynamicExitCheck{"持仓 >= 60m 且距上次复核 >= 15m?<br/>(结构周期反转 或 持仓>=4h久滞亏损)"}
     DynamicExitCheck -- 否 --> SaveDb["持久化持仓状态到数据库"] --> EndTick
     DynamicExitCheck -- 是 --> CallExitLlm["调用 evaluatePositionExit 大模型复核"]
     CallExitLlm --> CheckExitClose{"输出 CLOSE 且置信度 >= 75%?"}
@@ -156,13 +170,15 @@ flowchart TD
   * 盯盘期间同时校验净收益率底线与止损触发价线，发生滑点或未同步交易所条件单时由代码执行市价全平（`STOP_LOSS_ATR_OR_10PCT`）；
   * **冷静期保护**：止损平仓后该币种强制冷却 **`60 分钟`**，同步对账发现交易所止损触发时同样冷却 `60 分钟`，见 [LivePositionSyncService.java](bit-mq-backend/src/main/java/com/bitmq/strategy/service/LivePositionSyncService.java#L400-L404)。
 
-#### (2) +4% 移动保本与 +6% 平滑阶梯保盈
-* **源码位置**：[LadderRetraceProfitRule.java](bit-mq-backend/src/main/java/com/bitmq/strategy/rule/LadderRetraceProfitRule.java#L11-L106)
-* **移动保本线 (`+4%` $\rightarrow$ `+0.5%`)**：当持仓峰值净收益率曾达到 **`+4.0%`** 后，若尚未晋级阶梯而回落跌破 **`+0.5%`** 净收益率（覆盖开平双边手续费）连续 **`3` 次**，触发 `BREAKEVEN_PROTECT_CLOSE` 保本离场，避免盈利单反向打成硬止损。
-* **阶梯锁盈 (`+6%` 起步，每 `5%` 晋级)**：
+#### (2) 两级移动保本 (+4% / +5.5%) 与 +6% 平滑阶梯保盈
+* **源码位置**：[LadderRetraceProfitRule.java](bit-mq-backend/src/main/java/com/bitmq/strategy/rule/LadderRetraceProfitRule.java#L14-L153) 与 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java#L319-L337)
+* **快照防重计数**：引擎在调用规则前先校验持仓快照时间戳（`getLastSnapshotFetchedAtMs`），避免 `1.2s` 缓存期内对同一价格快照重复累加回落次数。
+* **初级移动保本 (`+4.0%` $\rightarrow$ `+0.5%`，急跌 `0.0%` 直平)**：当持仓峰值净收益率达到 **`+4.0% ~ +5.5%`** 且尚未进入阶梯区时，激活 `+0.5%` 保本底线（覆盖双边手续费）。若温和回落跌破 `+0.5%` 连续 **`2` 次** 触发 `BREAKEVEN_PROTECT_CLOSE`；若单次急跌直接跌破 **`0.0%`**，不再等待确认，立即触发 `BREAKEVEN_GAP_DOWN_FORCE_CLOSE` 强平。
+* **高阶移动保本 (`+5.5%` $\rightarrow$ `+4.0%`，急跌 `+2.5%` 直平)**：当峰值净收益率达到 **`+5.5%`** 时，保本锁盈底线抬升至 **`+4.0%`**。若回落至 `[+2.5%, +4.0%)` 区间连续 **`2` 次** 确认，触发 `BREAKEVEN_HIGH_PROTECT_CLOSE` 锁住利润；若遇快速下杀跌破 **`+2.5%`**，立即 1 次触发 `BREAKEVEN_HIGH_GAP_DOWN_FORCE_CLOSE` 强平，防止从高盈利直接跌穿止损线。
+* **阶梯锁盈 (`+6.0%` 起步，每 `5%` 晋级)**：
   * 净收益率达到 **`+6.0%`** 激活第一档（锁定 `5%` 档），随后按 `10% / 15% / 20%...` 晋级；
   * 动态保护线 `trailingFloor = max(highestTier - 1%, peakRoi × 60%)`；
-  * 连续 **`5` 次**（约 5 秒）跌破 `trailingFloor` 触发 `LADDER_TAKE_PROFIT` 平仓（若净值重回保护线之上则重置计数，防止毛刺误洗出）；单次闪崩跌破 `trailingFloor - 5%` 时立即 `LADDER_GAP_DOWN_FORCE_TP` 强平。
+  * 连续 **`5` 次**跌破 `trailingFloor` 触发 `LADDER_TAKE_PROFIT` 平仓（若净值重回保护线之上则重置计数，防止毛刺误洗出）；单次闪崩跌破 `trailingFloor - 2%`（例如 5% 档位跌破 `+2.0%`）时立即 1 次触发 `LADDER_GAP_DOWN_FORCE_TP` 强平。
 * **止盈/保本冷静期**：平仓后冷却 **`15 分钟`**。
 
 #### (3) 持仓期动态离场巡检 (AI Exit Reviewer)

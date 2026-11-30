@@ -13,13 +13,17 @@ public class LadderRetraceProfitRule {
 
     private static final BigDecimal STEP = new BigDecimal("0.05"); // 5% 阶梯步长
     private static final BigDecimal FIRST_LADDER_TRIGGER = new BigDecimal("0.06"); // +6% 净收益率激活阶梯锁盈
-    private static final BigDecimal BREAKEVEN_TRIGGER_PEAK = new BigDecimal("0.04"); // +4% 峰值净收益率激活移动保本
-    private static final BigDecimal BREAKEVEN_FLOOR = new BigDecimal("0.005"); // +0.5% 保本底线(覆盖双边手续费)
+    private static final BigDecimal BREAKEVEN_TRIGGER_PEAK = new BigDecimal("0.04"); // +4% 峰值净收益率激活初级移动保本
+    private static final BigDecimal BREAKEVEN_FLOOR = new BigDecimal("0.005"); // +0.5% 初级保本底线(覆盖双边手续费)
+    private static final BigDecimal BREAKEVEN_FORCE_CLOSE_FLOOR = BigDecimal.ZERO; // 初级保本急跌强平线 0.0% (防止盈利单转为亏损)
+    private static final BigDecimal HIGH_BREAKEVEN_TRIGGER_PEAK = new BigDecimal("0.055"); // +5.5% 峰值净收益率激活高阶锁盈保本
+    private static final BigDecimal HIGH_BREAKEVEN_FLOOR = new BigDecimal("0.04"); // +4.0% 高阶保本锁盈底线
+    private static final BigDecimal HIGH_BREAKEVEN_FORCE_CLOSE_FLOOR = new BigDecimal("0.025"); // 高阶保本急跌强平线 +2.5% (防止急跌直奔止损)
     private static final BigDecimal TRAILING_DRAWBACK_BUFFER = new BigDecimal("0.01"); // 档位容错缓冲 1%
-    private static final BigDecimal GAP_DOWN_DROP = new BigDecimal("0.05"); // 瞬时跳空 5% 强平缓冲
+    private static final BigDecimal GAP_DOWN_DROP = new BigDecimal("0.02"); // 瞬时跳空 2% 强平缓冲 (5%档位4%线->跌破+2%即强平)
     private static final BigDecimal PEAK_KEEP_RATIO = new BigDecimal("0.60"); // 峰值利润至少保留 60%
-    private static final int BREAKEVEN_CONFIRM_TICKS = 3; // 保本跌破连续 3 次确认
-    private static final int LADDER_CONFIRM_TICKS = 5; // 阶梯回撤连续 5 次确认 (防 2 秒毛刺洗出)
+    private static final int BREAKEVEN_CONFIRM_TICKS = 2; // 保本跌破连续 2 次确认 (急跌直接 1 次强平)
+    private static final int LADDER_CONFIRM_TICKS = 5; // 阶梯回撤连续 5 次确认 (防毛刺洗出，急跌 2% 直接强平)
 
     public static class EvaluationResult {
         public final boolean shouldClose;
@@ -62,7 +66,7 @@ public class LadderRetraceProfitRule {
             BigDecimal peakKeepFloor = peakRoi.multiply(PEAK_KEEP_RATIO).setScale(4, RoundingMode.HALF_UP);
             BigDecimal trailingFloor = tierFloor.max(peakKeepFloor);
 
-            // 极端下杀保护：单次闪崩跌破动态保护线 5% 以上，无需等确认立即止盈
+            // 极端下杀保护：单次闪崩跌破动态保护线 2% 以上，无需等确认立即止盈
             if (currentRoi.compareTo(trailingFloor.subtract(GAP_DOWN_DROP)) < 0) {
                 log.warn("【阶梯止盈-极端跳空强平】交易对: {}, 净收益率瞬跌至 {}%, 远低于动态锁盈线 {}%, 立即止盈!",
                         position.getSymbol(), formatPct(currentRoi), formatPct(trailingFloor));
@@ -91,21 +95,60 @@ public class LadderRetraceProfitRule {
             return new EvaluationResult(false, null, highestTier, retraceCount);
         }
 
-        // 3. 尚未突破 +6% 阶梯但峰值已达 +4.0% 以上：激活移动保本底线 (+0.5% 净收益)，杜绝“赚钱单变大亏单”
-        if (peakRoi.compareTo(BREAKEVEN_TRIGGER_PEAK) >= 0) {
-            if (currentRoi.compareTo(BREAKEVEN_FLOOR) < 0) {
-                retraceCount++;
-                log.warn("【移动保本预警】交易对: {}, 峰值曾达 {}%，现净收益回落至 {}% (< +0.5% 保本线), 第 {}/{} 次确认",
-                        position.getSymbol(), formatPct(peakRoi), formatPct(currentRoi), retraceCount, BREAKEVEN_CONFIRM_TICKS);
-                if (retraceCount >= BREAKEVEN_CONFIRM_TICKS) {
-                    log.info("【触发移动保本平仓】交易对: {}, 保护已得利润与本金，执行市价保本平仓!", position.getSymbol());
-                    return new EvaluationResult(true, "BREAKEVEN_PROTECT_CLOSE", highestTier, retraceCount);
-                }
-            } else {
-                retraceCount = 0;
-            }
+        // 3. 尚未突破 +6% 阶梯但峰值已达 +5.5% 以上：激活高阶保本锁盈 (+4.0% 净收益)，急跌低于 +2.5% 立即强平，温和跌破 +4.0% 连续 2 次确认平仓
+        if (peakRoi.compareTo(HIGH_BREAKEVEN_TRIGGER_PEAK) >= 0) {
+            return evaluateBreakevenZone(
+                    position, currentRoi, peakRoi, highestTier, retraceCount,
+                    HIGH_BREAKEVEN_FLOOR, HIGH_BREAKEVEN_FORCE_CLOSE_FLOOR,
+                    "+4.0% 高阶保本线", "BREAKEVEN_HIGH_GAP_DOWN_FORCE_CLOSE", "BREAKEVEN_HIGH_PROTECT_CLOSE"
+            );
         }
 
+        // 4. 峰值已达 +4.0% ~ +5.5%：激活初级移动保本底线 (+0.5% 净收益)，急跌破 0% 立即强平，杜绝“赚钱单变亏单”
+        if (peakRoi.compareTo(BREAKEVEN_TRIGGER_PEAK) >= 0) {
+            return evaluateBreakevenZone(
+                    position, currentRoi, peakRoi, highestTier, retraceCount,
+                    BREAKEVEN_FLOOR, BREAKEVEN_FORCE_CLOSE_FLOOR,
+                    "+0.5% 初级保本线", "BREAKEVEN_GAP_DOWN_FORCE_CLOSE", "BREAKEVEN_PROTECT_CLOSE"
+            );
+        }
+
+        return new EvaluationResult(false, null, highestTier, retraceCount);
+    }
+
+    /**
+     * 评估移动保本区间：急跌跌破强平线时直接 1 次触发平仓，防止一路跌穿止损线；温和回落保本线下方连续确认 2 次后平仓
+     */
+    private EvaluationResult evaluateBreakevenZone(
+            TradingPosition position,
+            BigDecimal currentRoi,
+            BigDecimal peakRoi,
+            BigDecimal highestTier,
+            int retraceCount,
+            BigDecimal floor,
+            BigDecimal forceCloseFloor,
+            String floorLabel,
+            String forceCloseReason,
+            String confirmCloseReason
+    ) {
+        if (currentRoi.compareTo(forceCloseFloor) < 0) {
+            log.warn("【移动保本-急跌强平】交易对: {}, 峰值曾达 {}%, 现净收益急跌至 {}% (< 强平线 {}%), 不再等待直接市价平仓!",
+                    position.getSymbol(), formatPct(peakRoi), formatPct(currentRoi), formatPct(forceCloseFloor));
+            return new EvaluationResult(true, forceCloseReason, highestTier, retraceCount + 1);
+        }
+
+        if (currentRoi.compareTo(floor) < 0) {
+            retraceCount++;
+            log.warn("【移动保本预警】交易对: {}, 峰值曾达 {}%，现净收益回落至 {}% (< {}), 第 {}/{} 次确认",
+                    position.getSymbol(), formatPct(peakRoi), formatPct(currentRoi), floorLabel, retraceCount, BREAKEVEN_CONFIRM_TICKS);
+            if (retraceCount >= BREAKEVEN_CONFIRM_TICKS) {
+                log.info("【触发移动保本平仓】交易对: {}, 跌破 {} 连续 {} 次确认，执行市价保本平仓!",
+                        position.getSymbol(), floorLabel, BREAKEVEN_CONFIRM_TICKS);
+                return new EvaluationResult(true, confirmCloseReason, highestTier, retraceCount);
+            }
+        } else {
+            retraceCount = 0;
+        }
         return new EvaluationResult(false, null, highestTier, retraceCount);
     }
 
