@@ -1,8 +1,16 @@
+# 统一容器日志轮转策略：单容器标准输出日志上限 200MB（50MB x 4 份自动轮转）
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "50m"
+    max-file: "4"
+
 services:
   mysql:
     image: mysql:8.0
     container_name: bitmq-mysql
     restart: always
+    logging: *default-logging
     environment:
       MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-root}
       MYSQL_DATABASE: ${DB_NAME:-bit_mq}
@@ -28,6 +36,7 @@ services:
     image: redis:7-alpine
     container_name: bitmq-redis
     restart: always
+    logging: *default-logging
     command: redis-server --appendonly yes
     # 遵循最小特权与内部安全隔离原则：无需对外暴露宿主机端口，仅容器网络内部通信
     volumes:
@@ -45,6 +54,7 @@ services:
     image: rabbitmq:3.12-management-alpine
     container_name: bitmq-rabbitmq
     restart: always
+    logging: *default-logging
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-guest}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
@@ -66,6 +76,7 @@ services:
       dockerfile: deploy/Dockerfile.backend
     container_name: bitmq-backend
     restart: always
+    logging: *default-logging
     environment:
       SPRING_PROFILES_ACTIVE: prod
       PORT: 3301
@@ -82,6 +93,12 @@ services:
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-guest}
       BITMQ_AES_KEY: ${BITMQ_AES_KEY:-U2FS1a-fPNtskj24gtbcUy5RfxGyEDA4cTLpBThkZFg}
       JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--Xms256m -Xmx512m -XX:+UseG1GC}
+      LOGGING_FILE_PATH: /app/logs
+      LOGGING_LOGBACK_ROLLINGPOLICY_MAX_FILE_SIZE: 50MB
+      LOGGING_LOGBACK_ROLLINGPOLICY_TOTAL_SIZE_CAP: 150MB
+      LOGGING_LOGBACK_ROLLINGPOLICY_MAX_HISTORY: 7
+    volumes:
+      - backend_logs:/app/logs
     # 遵循最小特权与内部安全隔离原则：后端端口无需对外暴露，统一由前端 Web 网关反向代理
     depends_on:
       mysql:
@@ -105,6 +122,7 @@ services:
       dockerfile: deploy/Dockerfile.web
     container_name: bitmq-web
     restart: always
+    logging: *default-logging
     environment:
       PORT: 3300
       BACKEND_HOST: backend
@@ -128,3 +146,4 @@ volumes:
   mysql_data:
   redis_data:
   rabbitmq_data:
+  backend_logs:
