@@ -86,6 +86,7 @@ public class QuantStrategyEngine {
     private static final long HOLD_OR_INTERCEPT_COOLDOWN_MS = 60 * 1000L; // 观望/门禁拦截冷却 60 秒，维持快速轮巡
     private static final long DYNAMIC_EXIT_COOLDOWN_MS = 30 * 60 * 1000L; // AI 趋势反转主动平仓冷却 30 分钟
     private static final long EXIT_REVIEW_INTERVAL_MS = 15 * 60 * 1000L; // 持仓期动态退出检查间隔 15 分钟
+    private static final BigDecimal DYNAMIC_EXIT_MIN_LOSS = new BigDecimal("-0.03"); // AI 动态离场仅在净亏损超过 3% 时允许，避免 1%~2% 过早砍仓
 
     private final AtomicReference<StrategyState> currentState = new AtomicReference<>(StrategyState.IDLE);
     private volatile long lastTradeScanTime = 0L;
@@ -552,7 +553,7 @@ public class QuantStrategyEngine {
         boolean isLong = "LONG".equalsIgnoreCase(position.getSide());
         boolean structureReversed = isTimeframeReversed(structureTf, currentPrice, isLong)
                 && isTimeframeReversed(macroTf, currentPrice, isLong)
-                && currentNetRoi.compareTo(new BigDecimal("0.02")) < 0;
+                && currentNetRoi.compareTo(DYNAMIC_EXIT_MIN_LOSS) <= 0;
 
         BigDecimal peakPct = position.getPeakPnlPct() != null ? position.getPeakPnlPct() : BigDecimal.ZERO;
         boolean staleLosing = heldMinutes >= 240
@@ -781,7 +782,7 @@ public class QuantStrategyEngine {
 
         String side = "BUY_LONG".equalsIgnoreCase(decision.getDecision()) ? "BUY" : "SELL";
         String posSide = "BUY".equals(side) ? "LONG" : "SHORT";
-        BigDecimal atrStopLossPct = hardStopLossRule.resolveAtrStopLossPct(mtfContext, leverage, hardStopLossPct);
+        BigDecimal atrStopLossPct = hardStopLossRule.resolveExchangeStopLossPct(leverage, hardStopLossPct);
         BigDecimal estStopLossPrice = hardStopLossRule.calculateStopLossPrice(posSide, price, leverage, atrStopLossPct);
 
         ExchangeOrderParam param = ExchangeOrderParam.builder()

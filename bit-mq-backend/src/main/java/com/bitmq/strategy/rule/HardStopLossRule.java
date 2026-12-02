@@ -34,22 +34,14 @@ public class HardStopLossRule {
     }
 
     /**
-     * 基于结构周期 ATR 与面板配置的保证金硬止损上限计算止损比例：
-     * - 严格以保证金净亏损上限 (hardStopLossCapPct，默认 5%) 为封顶，绝不突破用户配置的最大亏损底线
+     * 严格按面板配置的保证金净亏损比例换算交易所止损价：
+     * - 不再按 ATR 收紧止损，确保面板设置 5% 就按 5% 保证金净亏损执行；
      * - 折算为开仓挂单价差时预扣双边 Taker 手续费，使交易所条件单触发后净亏损贴近目标止损线
      */
-    public BigDecimal resolveAtrStopLossPct(MultiTimeframeMarketContext mtfContext, int leverage, BigDecimal hardStopLossCapPct) {
+    public BigDecimal resolveExchangeStopLossPct(int leverage, BigDecimal hardStopLossCapPct) {
         BigDecimal cap = resolvePositiveCap(hardStopLossCapPct);
         int effectiveLev = Math.max(1, leverage);
-        BigDecimal feeAdjustedCap = adjustForRoundTripFee(cap, effectiveLev);
-
-        BigDecimal priceStopPct = resolveClampedPriceStopPct(mtfContext);
-        if (priceStopPct == null) {
-            return feeAdjustedCap;
-        }
-        BigDecimal atrMarginStopPct = priceStopPct.multiply(BigDecimal.valueOf(effectiveLev))
-                .setScale(4, RoundingMode.HALF_UP);
-        return atrMarginStopPct.compareTo(feeAdjustedCap) < 0 ? atrMarginStopPct : feeAdjustedCap;
+        return adjustForRoundTripFee(cap, effectiveLev);
     }
 
     /**
