@@ -119,6 +119,11 @@ public class QuantTelemetryWebSocketHandler extends TextWebSocketHandler {
                             ? config.getHardStopLossPct()
                             : HardStopLossRule.DEFAULT_STOP_LOSS_PCT)
                     .circuitBreakerActive(config.getCircuitBreakerActive())
+                    .closingInProgress(strategyEngine.isEmergencyClosing())
+                    .closingRemaining(strategyEngine.getEmergencyClosingRemaining())
+                    .closingSuccessCount(strategyEngine.getEmergencyClosingSuccessCount())
+                    .closingFailedCount(strategyEngine.getEmergencyClosingFailedCount())
+                    .closingResult(strategyEngine.getEmergencyClosingResult())
                     .build();
 
             MarketSnapshot snapshot = marketDataService.getSnapshot(currentSymbol);

@@ -28,6 +28,7 @@ interface Props {
   onRefresh: () => void | Promise<void>;
   onKillSwitch: () => void | Promise<void>;
   onSwitchTab: (tab: DashboardMobileTab) => void;
+  isKilling?: boolean;
 }
 
 // 注释：移动端 App 总览专属资产卡片、快捷启停条与 AI 信号摘要组件
@@ -44,6 +45,7 @@ export function MobileOverviewSummary({
   onRefresh,
   onKillSwitch,
   onSwitchTab,
+  isKilling = false,
 }: Props) {
   const modal = useModal();
   const [togglingStrategy, setTogglingStrategy] = useState(false);
@@ -109,10 +111,11 @@ export function MobileOverviewSummary({
           <button
             type="button"
             onClick={onKillSwitch}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-crypto-red/15 hover:bg-crypto-red/25 active:scale-95 text-crypto-red border border-crypto-red/40 text-xs font-bold transition-all shrink-0"
+            disabled={isKilling}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-crypto-red/15 hover:bg-crypto-red/25 disabled:opacity-50 disabled:cursor-not-allowed active:scale-95 text-crypto-red border border-crypto-red/40 text-xs font-bold transition-all shrink-0"
           >
             <ShieldAlert className="w-3.5 h-3.5" />
-            <span>一键急停</span>
+            <span>{isKilling ? '平仓中...' : '一键急停'}</span>
           </button>
         </div>
 

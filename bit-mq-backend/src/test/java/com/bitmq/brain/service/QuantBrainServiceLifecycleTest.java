@@ -21,6 +21,7 @@ import com.bitmq.market.model.MultiTimeframeMarketContext;
 import com.bitmq.market.model.TimeframeSnapshot;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.risk.BlackSwanRiskGuard;
+import com.bitmq.strategy.rule.HardStopLossRule;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -78,6 +79,7 @@ class QuantBrainServiceLifecycleTest {
                 promptBuilder,
                 marketDataService,
                 riskGuard,
+                Mockito.mock(HardStopLossRule.class),
                 decisionLogMapper,
                 strategyConfigMapper,
                 new ObjectMapper()

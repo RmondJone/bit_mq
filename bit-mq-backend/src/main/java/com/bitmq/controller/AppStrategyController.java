@@ -221,6 +221,11 @@ public class AppStrategyController {
                         ? config.getHardStopLossPct()
                         : HardStopLossRule.DEFAULT_STOP_LOSS_PCT)
                 .circuitBreakerActive(config.getCircuitBreakerActive())
+                .closingInProgress(strategyEngine.isEmergencyClosing())
+                .closingRemaining(strategyEngine.getEmergencyClosingRemaining())
+                .closingSuccessCount(strategyEngine.getEmergencyClosingSuccessCount())
+                .closingFailedCount(strategyEngine.getEmergencyClosingFailedCount())
+                .closingResult(strategyEngine.getEmergencyClosingResult())
                 .build();
 
         return Result.success(dto);

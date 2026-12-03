@@ -17,4 +17,9 @@ export interface StrategyStatusResponse {
   minMarginAmount?: number;
   hardStopLossPct?: number;
   circuitBreakerActive: number;
+  closingInProgress?: boolean;
+  closingRemaining?: number;
+  closingSuccessCount?: number;
+  closingFailedCount?: number;
+  closingResult?: string;
 }

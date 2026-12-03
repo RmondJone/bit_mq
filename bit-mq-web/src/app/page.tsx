@@ -10,7 +10,7 @@ import { TradeHistoryTable } from '@/components/dashboard/TradeHistoryTable';
 import { SystemSettingsModal } from '@/components/dashboard/SystemSettingsModal';
 import { MobileBottomNav, DashboardMobileTab } from '@/components/dashboard/MobileBottomNav';
 import { MobileOverviewSummary } from '@/components/dashboard/MobileOverviewSummary';
-import { NetWorkController } from '@/lib/axios/NetWorkController';
+import { useKillSwitch } from '@/hooks/useKillSwitch';
 import { useModal } from '@/components/common/ModalContext';
 
 // 注释：量化控制面板主控制台页面
@@ -19,6 +19,7 @@ import { useModal } from '@/components/common/ModalContext';
 export default function DashboardPage() {
   const telemetry = useQuantTelemetry();
   const modal = useModal();
+  const killSwitch = useKillSwitch();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [mobileTab, setMobileTab] = useState<DashboardMobileTab>('overview');
@@ -35,6 +36,9 @@ export default function DashboardPage() {
   // 时间：2026/11/28
   // 作者：郭翰林
   async function handleKillSwitch() {
+    if (killSwitch.isKilling) {
+      return;
+    }
     const confirmed = await modal.confirm({
       title: '⚠️ 紧急急停确认',
       content: '确定要执行【紧急急停 (Kill Switch)】吗？这将以市价平掉全部活动仓位并立即终止量化策略！',
@@ -52,18 +56,34 @@ export default function DashboardPage() {
             strategyStatus: 'STOPPED',
             currentState: 'EMERGENCY_CLOSING',
             stateDescription: '紧急急停一键平仓中',
-            activePositionsCount: 0,
           }
         : null
     );
-    try {
-      await NetWorkController.killSwitch();
-      await modal.success('紧急急停指令已下发，持仓正在平仓清算！', '急停已执行');
-      await handleManualRefresh();
-    } catch (e: any) {
-      await modal.error('急停失败: ' + (e?.message || '未知错误'), '操作异常');
-      await handleManualRefresh();
+
+    const outcome = await killSwitch.execute();
+    // 结果确认后立即触发一次刷新，但不阻塞结果弹窗展示
+    void handleManualRefresh();
+
+    if (outcome.type === 'closed') {
+      if (outcome.failedCount > 0) {
+        await modal.warning(
+          outcome.message ||
+            `平仓成功 ${outcome.successCount} 笔，失败 ${outcome.failedCount} 笔，请人工确认。`,
+          '急停部分完成'
+        );
+        return;
+      }
+      await modal.success(outcome.message || '全部持仓已平仓，量化策略已停止。', '急停完成');
+      return;
     }
+    if (outcome.type === 'pending') {
+      await modal.info(
+        '急停指令已下发，平仓仍在处理中，请稍后在持仓列表确认最终结果。',
+        '平仓处理中'
+      );
+      return;
+    }
+    await modal.error('急停失败: ' + outcome.message, '操作异常');
   }
 
   // 注释：切换移动端 App 底部导航标签并回到页面顶部
@@ -101,6 +121,7 @@ export default function DashboardPage() {
         onOpenSettings={handleOpenSettings}
         onRefresh={handleManualRefresh}
         onKillSwitch={handleKillSwitch}
+        isKilling={killSwitch.isKilling}
       />
 
       {/* 主工作区 */}
@@ -114,6 +135,7 @@ export default function DashboardPage() {
             onRefresh={handleManualRefresh}
             onKillSwitch={handleKillSwitch}
             onSwitchTab={handleMobileTabChange}
+            isKilling={killSwitch.isKilling}
           />
         )}
 
@@ -140,6 +162,7 @@ export default function DashboardPage() {
             onRefresh={handleManualRefresh}
             onKillSwitch={handleKillSwitch}
             onSwitchTab={handleMobileTabChange}
+            isKilling={killSwitch.isKilling}
           />
         )}
 

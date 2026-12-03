@@ -19,6 +19,7 @@ import com.bitmq.strategy.risk.BlackSwanRiskGuard;
 import com.bitmq.strategy.rule.HardStopLossRule;
 import com.bitmq.strategy.rule.LadderRetraceProfitRule;
 import com.bitmq.strategy.scanner.CandidateCoinScanner;
+import com.bitmq.strategy.service.ExchangeOrderSyncService;
 import com.bitmq.strategy.service.LivePositionSyncService;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
@@ -90,7 +91,8 @@ class QuantStrategyEngineLlmControlTest {
                 quantBrainService,
                 pnlCalculator,
                 marketWebSocketClient,
-                livePositionSyncService
+                livePositionSyncService,
+                Mockito.mock(ExchangeOrderSyncService.class)
         );
     }
 

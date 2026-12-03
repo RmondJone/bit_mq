@@ -14,6 +14,7 @@ interface Props {
   onOpenSettings: () => void;
   onRefresh: () => void | Promise<void>;
   onKillSwitch?: () => void | Promise<void>;
+  isKilling?: boolean;
 }
 
 // 注释：顶部导航与核心账户资产概览
@@ -26,6 +27,7 @@ export function OverviewHeader({
   onOpenSettings,
   onRefresh,
   onKillSwitch,
+  isKilling = false,
 }: Props) {
   const modal = useModal();
   const { username, logout } = useAuth();
@@ -71,7 +73,6 @@ export function OverviewHeader({
               strategyStatus: 'STOPPED',
               currentState: 'EMERGENCY_CLOSING',
               stateDescription: '紧急急停一键平仓中',
-              activePositionsCount: 0,
             }
           : null
       );
@@ -81,7 +82,11 @@ export function OverviewHeader({
       await modal.success('紧急急停指令已下发，持仓正在平仓清算！', '急停已执行');
       await onRefresh();
     } catch (e: any) {
-      await modal.error('急停失败: ' + (e?.message || '未知错误'), '操作异常');
+      if (e?.isTimeout) {
+        await modal.info('急停指令已下发，正在确认平仓结果，请稍后查看持仓状态。', '平仓处理中');
+      } else {
+        await modal.error('急停失败: ' + (e?.message || '未知错误'), '操作异常');
+      }
       await onRefresh();
     }
   }
@@ -130,10 +135,11 @@ export function OverviewHeader({
 
         <button
           onClick={handleKillSwitch}
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-crypto-red hover:bg-red-600 text-white text-xs font-bold rounded shadow transition-all"
+          disabled={isKilling}
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-crypto-red hover:bg-red-600 disabled:bg-gray-700 disabled:cursor-not-allowed text-white text-xs font-bold rounded shadow transition-all"
         >
           <ShieldAlert className="w-4 h-4" />
-          一键急停 (Kill Switch)
+          {isKilling ? '平仓中...' : '一键急停 (Kill Switch)'}
         </button>
 
         <button

@@ -68,4 +68,19 @@ public class StrategyStatusResponseDto {
 
     @Schema(description = "黑天鹅熔断状态: 0-正常, 1-熔断防守中")
     private Integer circuitBreakerActive;
+
+    @Schema(description = "紧急急停平仓是否进行中")
+    private Boolean closingInProgress;
+
+    @Schema(description = "紧急急停待平仓剩余笔数")
+    private Integer closingRemaining;
+
+    @Schema(description = "最近一次紧急急停平仓成功笔数")
+    private Integer closingSuccessCount;
+
+    @Schema(description = "最近一次紧急急停平仓失败笔数")
+    private Integer closingFailedCount;
+
+    @Schema(description = "最近一次紧急急停平仓结果摘要")
+    private String closingResult;
 }

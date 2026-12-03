@@ -32,6 +32,7 @@ import com.bitmq.strategy.service.LivePositionSyncService;
 import com.bitmq.strategy.statemachine.StrategyState;
 import com.bitmq.market.client.MarketWebSocketClient;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -54,6 +55,10 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
@@ -88,6 +93,23 @@ public class QuantStrategyEngine {
     private volatile long lastTradeScanTime = 0L;
     private volatile long lastSuccessfulOpenTimeMs = 0L;
     private final ConcurrentHashMap<Long, Long> lastLadderSnapshotMs = new ConcurrentHashMap<>();
+
+    // 紧急急停后台平仓状态：用于幂等控制与前端进度展示
+    private final AtomicBoolean emergencyClosing = new AtomicBoolean(false);
+    private final AtomicInteger emergencyClosingRemaining = new AtomicInteger(0);
+    private final AtomicInteger emergencyClosingSuccessCount = new AtomicInteger(0);
+    private final AtomicInteger emergencyClosingFailedCount = new AtomicInteger(0);
+    private volatile String emergencyClosingResult = "尚未执行急停平仓";
+    private final ExecutorService emergencyCloseExecutor = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "emergency-kill-switch");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    @PreDestroy
+    public void shutdownEmergencyCloseExecutor() {
+        emergencyCloseExecutor.shutdownNow();
+    }
 
     @PostConstruct
     public void clearLegacyCircuitBreakerOnBoot() {
@@ -154,6 +176,9 @@ public class QuantStrategyEngine {
     }
 
     public synchronized void startStrategy() {
+        if (emergencyClosing.get()) {
+            throw new BusinessException("紧急平仓进行中，请等待平仓完成后再启动策略");
+        }
         getOrCreateConfig();
         strategyConfigMapper.update(null, new LambdaUpdateWrapper<StrategyConfig>()
                 .eq(StrategyConfig::getId, 1L)
@@ -177,6 +202,10 @@ public class QuantStrategyEngine {
         log.info("【策略引擎】BitQuant 合约量化策略已暂停/停止");
     }
 
+    /**
+     * 紧急急停：同步完成策略停止与受理，实际平仓交由后台线程逐笔执行。
+     * 这样前端无需等待交易所多轮 HTTP 往返，避免 10 秒超时误报失败。
+     */
     public synchronized void emergencyKillSwitch() {
         log.warn("【紧急急停 (Kill Switch)】触发全市场紧急一键清仓!");
         stopStrategy();
@@ -186,13 +215,147 @@ public class QuantStrategyEngine {
                 .eq(TradingPosition::getStatus, "OPEN");
         List<TradingPosition> activePositions = tradingPositionMapper.selectList(posWrapper);
 
-        for (TradingPosition pos : activePositions) {
-            closePosition(pos, "MANUAL_KILL_SWITCH");
+        if (activePositions == null || activePositions.isEmpty()) {
+            if (!emergencyClosing.get()) {
+                emergencyClosingResult = "当前无活动持仓，急停完成";
+                emergencyClosingRemaining.set(0);
+                emergencyClosingSuccessCount.set(0);
+                emergencyClosingFailedCount.set(0);
+                currentState.set(StrategyState.STOPPED);
+                log.info("【紧急急停】{}", emergencyClosingResult);
+            }
+            return;
         }
-        currentState.set(StrategyState.STOPPED);
+
+        if (!emergencyClosing.compareAndSet(false, true)) {
+            log.warn("【紧急急停】平仓任务已在进行中，忽略重复请求，剩余 {} 笔", emergencyClosingRemaining.get());
+            return;
+        }
+
+        emergencyClosingSuccessCount.set(0);
+        emergencyClosingFailedCount.set(0);
+        emergencyClosingRemaining.set(activePositions.size());
+        emergencyClosingResult = "平仓进行中";
+
+        List<TradingPosition> snapshots = new ArrayList<>(activePositions);
+        try {
+            emergencyCloseExecutor.execute(() -> executeEmergencyClose(snapshots));
+            log.info("【紧急急停】已受理 {} 笔持仓，后台平仓任务已提交", snapshots.size());
+        } catch (Exception e) {
+            emergencyClosing.set(false);
+            emergencyClosingRemaining.set(0);
+            emergencyClosingResult = "平仓任务提交失败: " + e.getMessage();
+            currentState.set(StrategyState.STOPPED);
+            log.error("【紧急急停】后台平仓任务提交失败", e);
+        }
+    }
+
+    /**
+     * 后台逐笔平仓：单笔异常只影响自身，绝不中断其余仓位。
+     */
+    private void executeEmergencyClose(List<TradingPosition> snapshots) {
+        int success = 0;
+        int failed = 0;
+        List<String> failedSymbols = new ArrayList<>();
+        try {
+            for (TradingPosition snapshot : snapshots) {
+                String symbol = snapshot != null ? snapshot.getSymbol() : null;
+                try {
+                    TradingPosition latest = snapshot;
+                    if (snapshot != null && snapshot.getId() != null) {
+                        TradingPosition reloaded = tradingPositionMapper.selectById(snapshot.getId());
+                        if (reloaded != null) {
+                            latest = reloaded;
+                        }
+                    }
+                    if (latest == null) {
+                        continue;
+                    }
+                    if (!"OPEN".equalsIgnoreCase(latest.getStatus())) {
+                        // 已被其他链路（如持仓巡检）平掉，按成功计入
+                        if ("CLOSED".equalsIgnoreCase(latest.getStatus())) {
+                            success++;
+                        }
+                        continue;
+                    }
+                    closePosition(latest, "MANUAL_KILL_SWITCH");
+                    if (isPositionPersistedClosed(latest)) {
+                        success++;
+                    } else {
+                        failed++;
+                        failedSymbols.add(symbol);
+                    }
+                } catch (Exception e) {
+                    log.error("【紧急急停】平仓异常: symbol={}", symbol, e);
+                    if (isPositionPersistedClosed(snapshot)) {
+                        success++;
+                    } else {
+                        failed++;
+                        failedSymbols.add(symbol);
+                    }
+                } finally {
+                    emergencyClosingRemaining.decrementAndGet();
+                }
+            }
+        } finally {
+            emergencyClosingSuccessCount.set(success);
+            emergencyClosingFailedCount.set(failed);
+            emergencyClosingRemaining.set(0);
+            emergencyClosingResult = failed == 0
+                    ? String.format("全部平仓成功，共 %d 笔", success)
+                    : String.format("平仓成功 %d 笔，失败 %d 笔（%s），请人工确认",
+                    success, failed, String.join("、", failedSymbols));
+            currentState.set(StrategyState.STOPPED);
+            emergencyClosing.set(false);
+            log.info("【紧急急停】后台平仓任务结束: 成功 {} 笔, 失败 {} 笔, 结果: {}",
+                    success, failed, emergencyClosingResult);
+        }
+    }
+
+    /**
+     * 以落库状态判定平仓是否真正成功，避免成交后对账异常被误判为失败。
+     */
+    private boolean isPositionPersistedClosed(TradingPosition position) {
+        if (position == null) {
+            return false;
+        }
+        if (position.getId() != null) {
+            try {
+                TradingPosition persisted = tradingPositionMapper.selectById(position.getId());
+                if (persisted != null) {
+                    return "CLOSED".equalsIgnoreCase(persisted.getStatus());
+                }
+            } catch (Exception e) {
+                log.warn("【紧急急停】查询持仓落库状态异常: positionId={}, {}", position.getId(), e.getMessage());
+            }
+        }
+        return "CLOSED".equalsIgnoreCase(position.getStatus());
+    }
+
+    public boolean isEmergencyClosing() {
+        return emergencyClosing.get();
+    }
+
+    public int getEmergencyClosingRemaining() {
+        return emergencyClosingRemaining.get();
+    }
+
+    public int getEmergencyClosingSuccessCount() {
+        return emergencyClosingSuccessCount.get();
+    }
+
+    public int getEmergencyClosingFailedCount() {
+        return emergencyClosingFailedCount.get();
+    }
+
+    public String getEmergencyClosingResult() {
+        return emergencyClosingResult;
     }
 
     public synchronized void closePositionManually(String symbol) {
+        if (emergencyClosing.get()) {
+            throw new BusinessException("紧急平仓进行中，请等待平仓完成后再手动平仓");
+        }
         LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
                 .eq(TradingPosition::getSymbol, symbol)
                 .eq(TradingPosition::getStatus, "OPEN");
@@ -987,9 +1150,14 @@ public class QuantStrategyEngine {
         tradeOrderMapper.insert(orderRecord);
 
         // 平仓成交后同步交易所结算明细（含资金费/手续费）并立即刷新今日累计盈亏缓存
-        exchangeOrderSyncService.syncOrdersIfNeeded(gateway, true);
-        BigDecimal balance = gateway.getAccountBalanceUsdt();
-        forceRefreshTodayPnl(balance);
+        // 对账失败不应影响平仓结果判定，也不应中断批量平仓流程，因此仅记录告警
+        try {
+            exchangeOrderSyncService.syncOrdersIfNeeded(gateway, true);
+            BigDecimal balance = gateway.getAccountBalanceUsdt();
+            forceRefreshTodayPnl(balance);
+        } catch (Exception e) {
+            log.warn("【平仓后对账】交易对 {} 结算明细同步异常，不影响平仓结果: {}", position.getSymbol(), e.getMessage());
+        }
 
         log.info("【平仓成功】交易对: {}, 原因: {}, 毛盈亏: {} USDT, 净盈亏: {} USDT, 净收益率: {}% (双边手续费: {} USDT, 累计资金费: {} USDT)",
                 position.getSymbol(), reason, grossRealizedPnl, netRealizedPnl,

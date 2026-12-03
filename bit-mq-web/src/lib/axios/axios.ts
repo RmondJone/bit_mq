@@ -91,7 +91,18 @@ instance.interceptors.response.use(
 
     const errorMsg = error.response?.data?.message || error.message || '网络请求失败';
     console.error('API Error:', errorMsg);
-    return Promise.reject(new Error(errorMsg));
+    const wrappedError = new Error(errorMsg) as Error & {
+      code?: string;
+      status?: number;
+      isTimeout?: boolean;
+    };
+    wrappedError.code = error.code;
+    wrappedError.status = status;
+    wrappedError.isTimeout =
+      error.code === 'ECONNABORTED' ||
+      error.code === 'ETIMEDOUT' ||
+      /timeout/i.test(errorMsg);
+    return Promise.reject(wrappedError);
   }
 );
 
