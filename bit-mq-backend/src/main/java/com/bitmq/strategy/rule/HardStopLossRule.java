@@ -23,7 +23,6 @@ public class HardStopLossRule {
     private static final BigDecimal MIN_ATR_PRICE_STOP_PCT = new BigDecimal("0.0100"); // 价格止损参考下限 1.0%
     private static final BigDecimal MAX_ATR_PRICE_STOP_PCT = new BigDecimal("0.0450"); // 价格止损参考上限 4.5%
     private static final BigDecimal ROUND_TRIP_TAKER_FEE_RATE = new BigDecimal("0.0010"); // 预估开+平双边手续费名义比例 0.10%
-    private static final BigDecimal PRICE_SL_FALLBACK_TOLERANCE = new BigDecimal("0.0015"); // 已同步交易所止损时的 0.15% 价格兜底容差
 
     public BigDecimal resolveHardStopLossPct(StrategyConfig config) {
         if (config != null && config.getHardStopLossPct() != null
@@ -140,8 +139,8 @@ public class HardStopLossRule {
 
     /**
      * 综合检查保证金净值硬止损与止损价格兜底：
-     * - 严格按保证金净亏损比例 (默认 -5.0%) 触发止损，不再拦截小价格波动下的高杠杆亏损；
-     * - 若交易所原生止损已同步：当标记价已击穿交易所止损价容差线，或净亏损已超过阈值 + 0.3% 缓冲仍未成交时，代码立即市价强平兜底；
+     * - 严格按面板配置的保证金净亏损比例 (默认 -5.0%) 触发止损，未到达止损线绝不提前平仓；
+     * - 若交易所原生止损已同步：仅在标记价真正触及/击穿止损价，或净亏损已超过阈值 + 0.3% 缓冲仍未成交时，代码才立即市价强平兜底；
      * - 若未同步交易所止损：净亏损达到阈值或标记价触及止损价时立即市价平仓。
      */
     public boolean shouldFallbackStopLoss(TradingPosition position, BigDecimal currentNetRoi, BigDecimal hardStopLossPct) {
@@ -159,8 +158,9 @@ public class HardStopLossRule {
                         emergencyThreshold.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP));
                 return true;
             }
-            if (isPriceStopLossBreached(position, PRICE_SL_FALLBACK_TOLERANCE)) {
-                log.error("【触发止损价格兜底】交易对: {}, 标记价 {} 已穿破止损价 {} 容差线且交易所条件单未成交，立即执行兜底平仓!",
+            // 只在标记价已真正触及止损价时兜底，不再使用提前容差，避免在止损线之前被代码提前平仓
+            if (isPriceStopLossBreached(position, BigDecimal.ZERO)) {
+                log.error("【触发止损价格兜底】交易对: {}, 标记价 {} 已触及止损价 {} 且交易所条件单未成交，立即执行兜底平仓!",
                         position.getSymbol(), position.getMarkPrice(), position.getStopLossPrice());
                 return true;
             }

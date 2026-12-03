@@ -21,7 +21,6 @@ import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.model.KlineTimeframe;
 import com.bitmq.market.model.MarketSnapshot;
 import com.bitmq.market.model.MultiTimeframeMarketContext;
-import com.bitmq.market.model.TimeframeSnapshot;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.calculator.PositionPnLCalculator;
 import com.bitmq.strategy.risk.BlackSwanRiskGuard;
@@ -44,7 +43,6 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -84,14 +82,11 @@ public class QuantStrategyEngine {
     private static final long STOP_LOSS_COOLDOWN_MS = 60 * 60 * 1000L; // 止损后冷却 60 分钟
     private static final long TAKE_PROFIT_COOLDOWN_MS = 15 * 60 * 1000L; // 止盈/保本后冷却 15 分钟
     private static final long HOLD_OR_INTERCEPT_COOLDOWN_MS = 60 * 1000L; // 观望/门禁拦截冷却 60 秒，维持快速轮巡
-    private static final long DYNAMIC_EXIT_COOLDOWN_MS = 30 * 60 * 1000L; // AI 趋势反转主动平仓冷却 30 分钟
-    private static final long EXIT_REVIEW_INTERVAL_MS = 15 * 60 * 1000L; // 持仓期动态退出检查间隔 15 分钟
-    private static final BigDecimal DYNAMIC_EXIT_MIN_LOSS = new BigDecimal("-0.03"); // AI 动态离场仅在净亏损超过 3% 时允许，避免 1%~2% 过早砍仓
+    // 亏损退出只允许由面板止损线驱动，禁止 AI 动态离场在止损线之前提前砍仓
 
     private final AtomicReference<StrategyState> currentState = new AtomicReference<>(StrategyState.IDLE);
     private volatile long lastTradeScanTime = 0L;
     private volatile long lastSuccessfulOpenTimeMs = 0L;
-    private final ConcurrentHashMap<Long, Long> lastPositionExitReviewMs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Long> lastLadderSnapshotMs = new ConcurrentHashMap<>();
 
     @PostConstruct
@@ -506,14 +501,6 @@ public class QuantStrategyEngine {
             }
         }
 
-        // 4. 持仓期动态离场巡检：结构周期反转或持仓久滞亏损时调用大模型复核是否提前离场
-        if (evaluateDynamicExitIfNeeded(position, currentPrice, currentNetRoi, config)) {
-            closePosition(position, "AI_DYNAMIC_EXIT");
-            coinScanner.putCooldown(symbol, DYNAMIC_EXIT_COOLDOWN_MS, "AI持仓复核趋势反转提前平仓(冷却30分钟)");
-            currentState.set(StrategyState.SCANNING);
-            return;
-        }
-
         boolean profitProtected = (position.getHighestLadderTier() != null && position.getHighestLadderTier().compareTo(BigDecimal.ZERO) > 0)
                 || (position.getPeakPnlPct() != null && position.getPeakPnlPct().compareTo(new BigDecimal("0.04")) >= 0);
         if (profitProtected) {
@@ -523,74 +510,6 @@ public class QuantStrategyEngine {
         }
 
         tradingPositionMapper.updateById(position);
-    }
-
-    private boolean evaluateDynamicExitIfNeeded(TradingPosition position, BigDecimal currentPrice,
-                                                BigDecimal currentNetRoi, StrategyConfig config) {
-        if (position.getId() == null || position.getOpenTime() == null) {
-            return false;
-        }
-        long heldMinutes = Duration.between(position.getOpenTime(), LocalDateTime.now()).toMinutes();
-        if (heldMinutes < 60) {
-            return false;
-        }
-        long now = System.currentTimeMillis();
-        long lastReview = lastPositionExitReviewMs.getOrDefault(position.getId(), 0L);
-        if (now - lastReview < EXIT_REVIEW_INTERVAL_MS) {
-            return false;
-        }
-
-        List<KlineTimeframe> tfs = KlineTimeframe.parseListOrDefault(config.getKlineTimeframes());
-        MultiTimeframeMarketContext mtf = marketDataService.getMultiTimeframeContext(position.getSymbol(), tfs);
-        if (mtf == null || mtf.getTimeframeSnapshots() == null || mtf.getTimeframeSnapshots().isEmpty()) {
-            return false;
-        }
-
-        List<TimeframeSnapshot> snapshots = mtf.getTimeframeSnapshots();
-        TimeframeSnapshot macroTf = snapshots.get(0);
-        TimeframeSnapshot structureTf = snapshots.size() >= 2 ? snapshots.get(1) : macroTf;
-
-        boolean isLong = "LONG".equalsIgnoreCase(position.getSide());
-        boolean structureReversed = isTimeframeReversed(structureTf, currentPrice, isLong)
-                && isTimeframeReversed(macroTf, currentPrice, isLong)
-                && currentNetRoi.compareTo(DYNAMIC_EXIT_MIN_LOSS) <= 0;
-
-        BigDecimal peakPct = position.getPeakPnlPct() != null ? position.getPeakPnlPct() : BigDecimal.ZERO;
-        boolean staleLosing = heldMinutes >= 240
-                && peakPct.compareTo(new BigDecimal("0.02")) < 0
-                && currentNetRoi.compareTo(new BigDecimal("-0.050")) < 0;
-
-        if (!structureReversed && !staleLosing) {
-            return false;
-        }
-
-        lastPositionExitReviewMs.put(position.getId(), now);
-        log.info("【持仓动态退出巡检】触发 {}({}) 复核: held={}m, netRoi={}%, structureReversed={}, staleLosing={}",
-                position.getSymbol(), position.getSide(), heldMinutes,
-                currentNetRoi.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP),
-                structureReversed, staleLosing);
-
-        LlmDecisionDto exitDecision = quantBrainService.evaluatePositionExit(position);
-        if (exitDecision != null && "CLOSE".equalsIgnoreCase(exitDecision.getDecision())
-                && exitDecision.getConfidence() >= QuantBrainService.EXIT_CONFIDENCE_THRESHOLD) {
-            log.warn("【AI 持仓复核确认离场】{}({}) 置信度 {}% >= {}%，原因: {}",
-                    position.getSymbol(), position.getSide(), exitDecision.getConfidence(),
-                    QuantBrainService.EXIT_CONFIDENCE_THRESHOLD, exitDecision.getReasoning());
-            return true;
-        }
-        return false;
-    }
-
-    private boolean isTimeframeReversed(TimeframeSnapshot tf, BigDecimal currentPrice, boolean isLong) {
-        if (tf == null || tf.getEma20() == null || tf.getMacdHist() == null) {
-            return false;
-        }
-        if (isLong) {
-            return currentPrice.compareTo(tf.getEma20()) < 0
-                    && tf.getMacdHist().compareTo(BigDecimal.ZERO) < 0;
-        }
-        return currentPrice.compareTo(tf.getEma20()) > 0
-                && tf.getMacdHist().compareTo(BigDecimal.ZERO) > 0;
     }
 
     private void scanAndExecuteNewTrade(ExchangeGateway gateway, StrategyConfig config, Set<String> holdingSymbols) {
@@ -975,7 +894,6 @@ public class QuantStrategyEngine {
     private void closePosition(TradingPosition position, String reason) {
         if (position.getId() != null) {
             lastLadderSnapshotMs.remove(position.getId());
-            lastPositionExitReviewMs.remove(position.getId());
         }
         String exchangeType = position.getExchangeType();
         ExchangeGateway gateway = exchangeType != null ? gatewayFactory.getGateway(exchangeType) : gatewayFactory.getLiveGateway();
@@ -1015,9 +933,6 @@ public class QuantStrategyEngine {
         position.setStatus("CLOSED");
         position.setCloseTime(LocalDateTime.now());
         tradingPositionMapper.updateById(position);
-        if (position.getId() != null) {
-            lastPositionExitReviewMs.remove(position.getId());
-        }
 
         BigDecimal closePrice = (result.getAvgPrice() != null && result.getAvgPrice().compareTo(BigDecimal.ZERO) > 0)
                 ? result.getAvgPrice()

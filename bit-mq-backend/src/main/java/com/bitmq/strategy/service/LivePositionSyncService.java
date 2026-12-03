@@ -677,11 +677,10 @@ public class LivePositionSyncService {
             BigDecimal netRealizedPnl = (exPosHist != null && exPosHist.getNetRealizedPnl() != null)
                     ? exPosHist.getNetRealizedPnl()
                     : grossPnl.subtract(totalFee).subtract(accumulatedFunding).setScale(4, RoundingMode.HALF_UP);
-            BigDecimal netRealizedPnlPct = (exPosHist != null && exPosHist.getPnlRatio() != null)
-                    ? exPosHist.getPnlRatio()
-                    : ((marginAmount != null && marginAmount.compareTo(BigDecimal.ZERO) > 0)
-                        ? netRealizedPnl.divide(marginAmount, 4, RoundingMode.HALF_UP)
-                        : BigDecimal.ZERO);
+            // 交易所 pnlRatio 为毛盈亏比例(未扣手续费/资金费)，净收益率必须按净盈亏/保证金计算，避免历史订单显示偏小
+            BigDecimal netRealizedPnlPct = (marginAmount != null && marginAmount.compareTo(BigDecimal.ZERO) > 0)
+                    ? netRealizedPnl.divide(marginAmount, 4, RoundingMode.HALF_UP)
+                    : BigDecimal.ZERO;
 
             String resolvedOrderId = (exCloseOrder != null && !isEmpty(exCloseOrder.getOrderId()))
                     ? exCloseOrder.getOrderId()

@@ -282,17 +282,26 @@ public class ExchangeOrderSyncService {
                 local.setNetRealizedPnl(netPnl);
                 changed = true;
             }
-            if (posHist.getPnlRatio() != null && !decimalsEqual(local.getNetRealizedPnlPct(), posHist.getPnlRatio())) {
-                local.setNetRealizedPnlPct(posHist.getPnlRatio());
-                changed = true;
-            }
+            // 交易所 pnlRatio 为毛盈亏比例(未扣手续费/资金费)，只能作为毛收益率参考，禁止覆盖净收益率
             BigDecimal margin = computeMarginFromPosHistory(posHist);
-            if (isPositive(margin) && grossPnl != null) {
-                BigDecimal grossPct = grossPnl.divide(margin, 4, RoundingMode.HALF_UP);
-                if (!decimalsEqual(local.getRealizedPnlPct(), grossPct)) {
-                    local.setRealizedPnlPct(grossPct);
-                    changed = true;
+            if (isPositive(margin)) {
+                if (grossPnl != null) {
+                    BigDecimal grossPct = grossPnl.divide(margin, 4, RoundingMode.HALF_UP);
+                    if (!decimalsEqual(local.getRealizedPnlPct(), grossPct)) {
+                        local.setRealizedPnlPct(grossPct);
+                        changed = true;
+                    }
                 }
+                if (netPnl != null) {
+                    BigDecimal netPct = netPnl.divide(margin, 4, RoundingMode.HALF_UP);
+                    if (!decimalsEqual(local.getNetRealizedPnlPct(), netPct)) {
+                        local.setNetRealizedPnlPct(netPct);
+                        changed = true;
+                    }
+                }
+            } else if (posHist.getPnlRatio() != null && !decimalsEqual(local.getRealizedPnlPct(), posHist.getPnlRatio())) {
+                local.setRealizedPnlPct(posHist.getPnlRatio());
+                changed = true;
             }
             return changed;
         }
@@ -376,9 +385,8 @@ public class ExchangeOrderSyncService {
                     : exOrder.getAvgPrice();
             BigDecimal margin = posHist != null ? computeMarginFromPosHistory(posHist) : BigDecimal.ZERO;
             BigDecimal grossPct = isPositive(margin) ? grossPnl.divide(margin, 4, RoundingMode.HALF_UP) : BigDecimal.ZERO;
-            BigDecimal netPct = posHist != null && posHist.getPnlRatio() != null
-                    ? posHist.getPnlRatio()
-                    : (isPositive(margin) ? netPnl.divide(margin, 4, RoundingMode.HALF_UP) : BigDecimal.ZERO);
+            // 净收益率统一按 净盈亏/保证金 计算，禁止用交易所毛口径 pnlRatio 冒充净收益率
+            BigDecimal netPct = isPositive(margin) ? netPnl.divide(margin, 4, RoundingMode.HALF_UP) : BigDecimal.ZERO;
 
             record.setEntryPrice(entryPrice);
             record.setFee(fee);
