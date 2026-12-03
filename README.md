@@ -13,7 +13,7 @@ flowchart TD
     Start(["定时调度 strategyTickLoop (每秒轮询)"]) --> CheckRunning{"策略状态是否为 RUNNING?"}
 
     CheckRunning -- 否 --> EndLoop(["结束本轮轮询"])
-    CheckRunning -- 是 --> MonitorOpen["同步交易所真实持仓并全量监控现有持仓<br/>(面板硬止损 / +5% 高阶保本 / +6% 阶梯止盈)"]
+    CheckRunning -- 是 --> MonitorOpen["同步交易所真实持仓并全量监控现有持仓<br/>(面板硬止损 / +5% 提前保本 / +10% 起阶梯双轨止盈)"]
     MonitorOpen --> CheckHoldingCount{"活动持仓数量 < 最大允许持仓数 maxActivePositions (默认2)?"}
     CheckHoldingCount -- 否 (仓位已满) --> EndLoop
     CheckHoldingCount -- 是 (存在空闲槽位) --> CheckGlobalInterval{"距上次成功开仓 >= 全局间隔 30秒?"}
@@ -91,52 +91,99 @@ flowchart TD
 
 ## 二、 持仓监控与止盈止损全流程
 
-当系统存在 `OPEN` 状态的活动持仓时，每秒轮询触发 `monitorActivePosition` 进入盯盘风控闭环，包含 **面板驱动的保证金净亏损硬止损**、**+5% 峰值锁 +4% 高阶保本** 与 **+6% 平滑阶梯锁盈** 三重防线，基于 `PositionPnLCalculator` 实时扣除双边手续费与累计资金费。**未到达面板止损线时，系统不会执行任何提前止损或 AI 动态离场。**
+当系统存在 `OPEN` 状态的活动持仓时，每秒轮询触发 `monitorActivePosition` 进入盯盘风控闭环，包含 **面板驱动的保证金净亏损硬止损**、**+5% 峰值锁 +4% 提前保本** 与 **+10% 起阶梯双轨锁盈** 三重防线，基于 `PositionPnLCalculator` 实时扣除双边手续费与累计资金费。**未到达面板止损线时，系统不会执行任何提前止损或 AI 动态离场。**
 
 ### 1. 止盈止损流转流程图
 
+**（1）引擎每 tick 的止盈止损主流程**
+
 ```mermaid
 flowchart TD
-    Tick(["定时调度 tick (发现 activePosition 存在)"]) --> FetchPrice["获取最新价格与资金费率，由 PositionPnLCalculator 计算毛利、双边手续费、累计资金费与真实净收益率 (currentNetRoi)"]
-    FetchPrice --> CheckFundingCycle{"是否距上次资金费结算达到 8 小时周期?"}
-    CheckFundingCycle -- 是 --> SettleFunding["执行资金费周期累计结算 (多头/空头对冲)<br/>更新 position.accumulatedFundingFee"] --> UpdatePeak
-    CheckFundingCycle -- 否 --> UpdatePeak["更新持仓峰值净收益率 peakPnlPct"]
+    Tick(["每 1s 轮询 OPEN 持仓"]) --> FetchPrice["获取最新价格与资金费率，<br/>PositionPnLCalculator 计算净收益率 currentNetRoi<br/>(毛利 - 双边手续费 - 累计资金费) / 保证金"]
+    FetchPrice --> CheckFundingCycle{"距上次资金费结算是否满 8 小时?"}
+    CheckFundingCycle -- 是 --> SettleFunding["执行资金费周期结算<br/>更新 accumulatedFundingFee"] --> UpdatePeak
+    CheckFundingCycle -- 否 --> UpdatePeak["更新峰值 peakPnlPct = max(历史峰值, currentNetRoi)"]
 
     %% 第一道防线：面板驱动的净亏损硬止损
-    UpdatePeak --> CheckHardStop{"HardStopLossRule.shouldFallbackStopLoss:<br/>净亏损是否达到面板止损线?<br/>或标记价是否已触及交易所止损价?"}
+    UpdatePeak --> CheckHardStop{"HardStopLossRule.shouldFallbackStopLoss:<br/>净亏损触及面板止损线?<br/>或标记价触及交易所止损价?"}
+    CheckHardStop -- 是 --> StopRun1{"策略运行中?"}
+    StopRun1 -- 否 --> ManualStopLoss([跳过自动止损，交还用户手动处理])
+    StopRun1 -- 是 --> ExecStopLoss["市价平仓 STOP_LOSS_ATR_OR_10PCT<br/>币种冷却 60 分钟<br/>状态重置为 SCANNING"]
 
-    CheckHardStop -- 是 (触发止损) --> ExecStopLoss["立即执行市价平仓 (STOP_LOSS_ATR_OR_10PCT)"]
-    ExecStopLoss --> CoolDownSL["币种加入冷却观察池: 冷却 60 分钟"]
-    CoolDownSL --> ResetScanSL["策略状态重置为 SCANNING，持仓更新为 CLOSED"]
-    ResetScanSL --> EndTick(["结束本轮轮询"])
+    %% 第二道防线：+5% 提前保本 & +10% 起阶梯双轨锁盈
+    CheckHardStop -- 否 --> CheckFreshSnap{"同一快照已评估过?<br/>(1.2s 缓存去重，防止重复累加回落计数)"}
+    CheckFreshSnap -- 是 --> SaveDb
+    CheckFreshSnap -- 否 --> EvalLadder["LadderRetraceProfitRule.evaluate()"]
 
-    %% 第二道防线：+5% 高阶保本 & +6% 阶梯锁盈（未到 +5% 峰值不做任何提前平仓）
-    CheckHardStop -- 否 --> CheckFreshSnap{"持仓快照时间戳是否已更新?<br/>(避免 1.2s 缓存内对同一快照重复计入回落次数)"}
-    CheckFreshSnap -- 否 (命中同批缓存) --> SaveDb
-    CheckFreshSnap -- 是 --> EvalLadder["LadderRetraceProfitRule.evaluate (传入 currentNetRoi 与 peakPnlPct)"]
+    EvalLadder --> ShouldClose{"shouldClose?"}
+    ShouldClose -- 否 --> State["更新策略状态:<br/>有锁定 → PROFIT_LADDER_LOCKED<br/>无锁定 → MONITORING_NORMAL"]
+    ShouldClose -- 是 --> StopRun2{"策略运行中?"}
+    StopRun2 -- 否 --> ManualTakeProfit([跳过自动止盈，交还用户手动处理])
+    StopRun2 -- 是 --> ExecTpBe["市价止盈/保本平仓<br/>币种冷却 15 分钟<br/>状态重置为 SCANNING"]
 
-    EvalLadder --> CheckImmediate{"峰值 peakPnlPct >= +5.0%<br/>且 currentNetRoi < +4.0%?"}
-    CheckImmediate -- 是 (1 次直平) --> ExecTpBe["执行市价保本/止盈平仓<br/>(BREAKEVEN_HIGH_PROTECT_CLOSE / LADDER_TAKE_PROFIT_x)"]
-    ExecTpBe --> CoolDownTP["币种冷却 15 分钟"] --> ResetScanTP["策略状态重置为 SCANNING，持仓更新为 CLOSED"] --> EndTick
-
-    CheckImmediate -- 否 --> CheckPromote{"currentNetRoi >= +6.0% 且突破新 5% 阶梯档位?"}
-    CheckPromote -- 是 (晋升新阶梯) --> LockTier["锁定更高档位 highestLadderTier (5%/10%/15%...)<br/>回落计数器 retraceCount 重置为 0"]
-    LockTier --> CheckGapDown
-    CheckPromote -- 否 --> CheckLocked{"是否已激活阶梯锁盈? (highestLadderTier >= 5%)"}
-    CheckLocked -- 否 (峰值未达 5%) --> SaveDb
-
-    %% 阶梯锁盈区：trailingFloor = max(档位 - 1%, 峰值 × 60%)；急跌 2% 直平，温和跌破连续 5 次平仓
-    CheckLocked -- 是 --> CheckGapDown{"极端跳空检测:<br/>currentNetRoi < trailingFloor - 2% ?"}
-    CheckGapDown -- 是 (1 次直平) --> ExecTpBe
-    CheckGapDown -- 否 --> CheckRetrace{"currentNetRoi < trailingFloor ?"}
-    CheckRetrace -- 否 --> ResetLadderCount["回落计数归零，维持 PROFIT_LADDER_LOCKED"] --> SaveDb
-    CheckRetrace -- 是 --> AddLadderCount["回落计数 +1"]
-    AddLadderCount --> LadderTrigger{"连续跌破达到 5 次?"}
-    LadderTrigger -- 是 --> ExecTpBe
-    LadderTrigger -- 否 --> SaveDb
-
-    SaveDb["持久化持仓状态到数据库<br/>(阶梯/峰值保护状态更新)"] --> EndTick
+    State --> SaveDb["持久化持仓状态<br/>(highestLadderTier / retraceCount / peakPnlPct)"]
+    SaveDb --> EndTick(["结束本轮轮询"])
+    ExecStopLoss --> EndTick
+    ExecTpBe --> EndTick
 ```
+
+**（2）阶梯规则内部判定顺序（严格按优先级短路返回）**
+
+```mermaid
+flowchart TD
+    In(["evaluate(position, currentNetRoi)"]) --> Init["读取并修正状态:<br/>highestTier（低于 10% 的旧档位归零）, confirmCount<br/>peakRoi = max(历史峰值, currentNetRoi)"]
+
+    Init --> S0{"① 峰值 ≥ +5.0%<br/>且 current < +4.0%?"}
+    S0 -- 是 --> C0["立即市价平仓 (1 次，不等确认)<br/>已进阶梯 → LADDER_TAKE_PROFIT_x<br/>未进阶梯 → BREAKEVEN_HIGH_PROTECT_CLOSE"]
+    C0 --> Out1([shouldClose = true])
+
+    S0 -- 否 --> S1{"② current ≥ +10.0%?"}
+    S1 -- 是 --> S1a["currentTier = floor(current / 5%) × 5%"]
+    S1a --> S1b{"currentTier > highestTier?"}
+    S1b -- 是 --> S1c["晋级: highestTier = currentTier<br/>confirmCount = 0"]
+    S1b -- 否 --> S2
+    S1c --> S2
+    S1 -- 否 --> S2{"③ highestTier ≥ 10%?<br/>(是否已进入阶梯锁盈区)"}
+
+    S2 -- 否 --> Out2(["不做阶梯止盈<br/>仅由步骤 ① 与面板硬止损兜底"])
+
+    S2 -- 是 --> Floor["双轨止盈线:<br/>profitFloor = max(highestTier - 1%, peakRoi - 2%)"]
+
+    Floor --> S3{"④ current < profitFloor?"}
+    S3 -- 否 --> Reset["confirmCount = 0"] --> Out3([shouldClose = false])
+    S3 -- 是 --> Add["confirmCount + 1"]
+    Add --> S4{"⑤ confirmCount ≥ 5?"}
+    S4 -- 是 --> C4["连续 5 个快照跌破 (约 8~10 秒)，市价止盈<br/>LADDER_TAKE_PROFIT_x"]
+    C4 --> Out4([shouldClose = true])
+    S4 -- 否 --> Out5([shouldClose = false<br/>保存确认计数])
+```
+
+**（3）关键阈值速查**
+
+| 项目 | 当前值 | 说明 |
+|---|---|---|
+| 提前保本触发 | 峰值 ≥ **+5.0%** 且 current < **+4.0%** | 最高优先级，1 次直接平仓 |
+| 阶梯激活 | current ≥ **+10.0%** | 6% ~ 9.99% 不进入阶梯锁盈 |
+| 阶梯步长 | **5%** | 10 / 15 / 20 / 25… 档 |
+| 双轨止盈线 | `max(锁定档位 - 1%, 历史峰值 - 2%)` | 两条线取更高者，只升不降 |
+| 跌破确认 | **连续 5 个快照**（约 8~10 秒） | 回到止盈线之上立即清零 |
+| 止盈/保本冷却 | **15 分钟** | 止损为 60 分钟 |
+| 未达 +10% 阶梯 | 不做阶梯止盈 | 由 +5%→+4% 提前保本与面板硬止损兜底 |
+
+**（4）数值算例**
+
+历史峰值 14%、已锁 10% 档 → 止盈线 = `max(10% - 1%, 14% - 2%) = 12%`（峰值线生效）
+
+| 当前净收益率 | 命中分支 | 结果 |
+|---|---|---|
+| 12.5% | ④ 不满足 | 确认计数保持 0 |
+| 11.9% | ④ 满足 | 确认计数 1 → 不平仓 |
+| 12.1% | ④ 不满足 | 回到线上，计数清零 |
+| 11.9% 连续 4 个快照 | ④ 满足 | 确认计数 1 → 4 → 不平仓 |
+| 11.8% | ④ 满足且计数达到 5 | `LADDER_TAKE_PROFIT_10PCT` 市价止盈 |
+| 3.9% | ① 峰值曾 ≥ 5%，current < 4% | 立即平仓（已进阶梯记 `LADDER_TAKE_PROFIT_10PCT`） |
+
+对照：若峰值只有 10.5%、锁 10% 档 → 止盈线 = `max(9%, 8.5%) = 9%`（档位线生效），保证至少落袋 9%。
 
 ### 2. 止盈止损机制核心规则说明
 
@@ -150,16 +197,17 @@ flowchart TD
     * **交易所止损未同步**：净亏损达到面板线，或标记价触及止损价时，立即市价全平（`STOP_LOSS_ATR_OR_10PCT`）；
   * **冷静期保护**：止损平仓后该币种强制冷却 **`60 分钟`**，同步对账发现交易所止损触发时同样冷却 `60 分钟`，见 [LivePositionSyncService.java](bit-mq-backend/src/main/java/com/bitmq/strategy/service/LivePositionSyncService.java)。
 
-#### (2) +5% 高阶移动保本与 +6% 平滑阶梯锁盈
+#### (2) +5% 提前保本与 +10% 起阶梯双轨锁盈
 * **源码位置**：[LadderRetraceProfitRule.java](bit-mq-backend/src/main/java/com/bitmq/strategy/rule/LadderRetraceProfitRule.java) 与 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java)
-* **快照防重计数**：引擎在调用规则前先校验持仓快照时间戳（`getLastSnapshotFetchedAtMs`），避免 `1.2s` 缓存期内对同一价格快照重复累加回落次数。
-* **高阶移动保本（`+5.0%` → `+4.0%`）**：当持仓峰值净收益率达到 **`+5.0%`** 后，一旦净收益率跌破 **`+4.0%`** 立即市价平仓（`BREAKEVEN_HIGH_PROTECT_CLOSE`；若已进入阶梯则记为 `LADDER_TAKE_PROFIT_x`），不再等待连续确认。**峰值不足 `+5.0%` 的盈利单不做任何保本平仓**，会继续持有直到触及面板止损线。
-* **阶梯锁盈 (`+6.0%` 起步，每 `5%` 晋级)**：
-  * 净收益率达到 **`+6.0%`** 激活第一档（锁定 `5%` 档），随后按 `10% / 15% / 20%...` 晋级；
-  * 动态保护线 `trailingFloor = max(highestTier - 1%, peakRoi × 60%)`；
-  * 连续 **`5` 次**跌破 `trailingFloor` 触发 `LADDER_TAKE_PROFIT` 平仓（若净值重回保护线之上则重置计数，防止毛刺误洗出）；单次闪崩跌破 `trailingFloor - 2%`（例如 5% 档位跌破 `+2.0%`）时立即 1 次触发 `LADDER_GAP_DOWN_FORCE_TP` 强平。
+* **快照防重计数**：引擎在调用规则前先校验持仓快照时间戳（`getLastSnapshotFetchedAtMs`），避免 `1.2s` 缓存期内对同一价格快照重复累加确认次数。
+* **提前保本（`+5.0%` → `+4.0%`）**：当持仓峰值净收益率达到 **`+5.0%`** 后，一旦净收益率跌破 **`+4.0%`** 立即市价平仓（`BREAKEVEN_HIGH_PROTECT_CLOSE`；若已进入阶梯则记为 `LADDER_TAKE_PROFIT_x`），不再等待连续确认。**峰值不足 `+5.0%` 的盈利单不做任何保本平仓**，会继续持有直到触及面板止损线。
+* **阶梯双轨锁盈（`+10.0%` 起步，每 `5%` 晋级）**：
+  * 净收益率达到 **`+10.0%`** 激活第一档（锁定 `10%` 档），随后按 `15% / 20% / 25%...` 晋级；6% ~ 9.99% 不进入阶梯锁盈；
+  * **双轨止盈线**：`profitFloor = max(highestTier - 1%, peakRoi - 2%)`，两条线取更高者且只升不降——峰值冲高后最多回吐峰值的 `2%`，档位锁定后至少落袋 `档位 - 1%`；
+  * **连续 `5` 个不同快照**（约 8~10 秒）跌破 `profitFloor` 触发 `LADDER_TAKE_PROFIT` 平仓；净收益率回到止盈线之上或晋级新阶梯时，确认计数立即清零；
+  * 低于 `10%` 的残留档位（旧版本数据）不再生效。
 * **止盈/保本冷静期**：平仓后冷却 **`15 分钟`**。
-* **已移除的旧逻辑**：原「峰值 `+4.0%` → 跌破 `+0.5%` 初级保本平仓」与「持仓期 AI 动态离场巡检（`AI_DYNAMIC_EXIT`）」均已删除，未到达面板止损线不会提前砍仓。
+* **已移除的旧逻辑**：原「峰值 `+4.0%` → 跌破 `+0.5%` 初级保本平仓」、「持仓期 AI 动态离场巡检（`AI_DYNAMIC_EXIT`）」「档位 - 1%/峰值 × 60% 动态线」「累计 3 次跌破」「跌破档位 2% 跳空强平」均已删除，未到达面板止损线不会提前砍仓。
 
 ### 3. 策略启停与自动托管边界
 

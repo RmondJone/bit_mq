@@ -167,29 +167,29 @@ export function LivePositionCard({
     );
   }
 
-  // 注释：绘制高阶保本 (+5%峰值锁4%) 与阶梯锁盈 (+6%起步/5%步长) 追踪进度条
+  // 注释：绘制提前保本 (+5%峰值锁4%) 与阶梯双轨止盈 (+10%起步，max(档位-1%, 峰值-2%)) 追踪进度条
   // 时间：2026/12/3
   // 作者：郭翰林
   function renderLadderIndicator(pos: LivePositionResponse) {
     const tier = (pos.highestLadderTier ?? 0) * 100;
     const peakPct = (pos.peakPnlPct ?? 0) * 100;
     const retrace = pos.retraceCount ?? 0;
-    const isLadderActive = tier >= 5;
+    const isLadderActive = tier >= 10;
     const isHighBreakevenActive = !isLadderActive && peakPct >= 5;
     const maxRetraceLimit = 5;
     const steps = [
-      { label: '5% 锁4%', reached: isLadderActive || peakPct >= 5 },
-      { label: '5% 档位', reached: tier >= 5 },
+      { label: '5% 保本线', reached: peakPct >= 5 },
       { label: '10% 档位', reached: tier >= 10 },
       { label: '15% 档位', reached: tier >= 15 },
-      { label: '20%+ 档位', reached: tier >= 20 },
+      { label: '20% 档位', reached: tier >= 20 },
+      { label: '25%+ 档位', reached: tier >= 25 },
     ];
 
     return (
       <div className="mt-4 p-3 rounded-xl md:rounded-lg bg-gray-900/60 border border-crypto-border">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs mb-2.5">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-semibold text-gray-300">高阶保本与阶梯止盈追踪 (5%锁4% / 5%阶梯)</span>
+            <span className="font-semibold text-gray-300">提前保本与阶梯双轨止盈追踪 (5%保本 / 10%起锁盈)</span>
             {isLadderActive ? (
               <span className="px-2 py-0.5 rounded bg-crypto-green/20 text-crypto-green font-bold text-[11px] border border-crypto-green/30">
                 已锁定 {tier.toFixed(0)}% 阶梯 (峰值 {peakPct.toFixed(1)}%)
@@ -203,7 +203,7 @@ export function LivePositionCard({
             )}
           </div>
           <div className="flex items-center justify-between sm:justify-end gap-1.5 font-mono text-xs shrink-0">
-            <span className="text-gray-400">连续跌破计数:</span>
+            <span className="text-gray-400">跌破确认次数:</span>
             <span
               className={`font-bold px-2 py-0.5 rounded ${
                 retrace > 0 && (isLadderActive || isHighBreakevenActive)
@@ -237,7 +237,7 @@ export function LivePositionCard({
             <span>
               {isHighBreakevenActive
                 ? `净收益率已回落跌破 +4.0% 保本线，立即市价平仓（峰值达 5% 后不再等待连续确认）！`
-                : `净收益率已回落跌破动态锁盈线 (${retrace}/5 次，急跌 2% 立即强平)，连续 5 次确认将市价止盈平仓！`}
+                : `净收益率已跌破双轨止盈线 (${retrace}/5 次确认)，连续 5 次将市价止盈平仓！`}
             </span>
           </div>
         )}

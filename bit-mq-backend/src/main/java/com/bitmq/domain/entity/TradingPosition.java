@@ -84,7 +84,7 @@ public class TradingPosition implements Serializable {
     @Schema(description = "当前已锁定的阶梯档位 (如 0.10, 0.20, 0.30)")
     private BigDecimal highestLadderTier;
 
-    @Schema(description = "连续跌破当前档位计数")
+    @Schema(description = "双轨止盈线连续跌破确认次数 (满5次触发平仓，回到线上清零)")
     private Integer retraceCount;
 
     @Schema(description = "状态: OPEN, CLOSING, CLOSED")

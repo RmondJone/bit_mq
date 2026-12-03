@@ -22,70 +22,172 @@ public class LadderRetraceProfitRuleTest {
         position.setSymbol("BTCUSDT");
         position.setHighestLadderTier(BigDecimal.ZERO);
         position.setRetraceCount(0);
+        position.setPeakPnlPct(BigDecimal.ZERO);
+    }
+
+    private void persist(LadderRetraceProfitRule.EvaluationResult result) {
+        position.setHighestLadderTier(result.newTier);
+        position.setRetraceCount(result.newRetraceCount);
+    }
+
+    private void updatePeak(String roi) {
+        BigDecimal current = new BigDecimal(roi);
+        if (position.getPeakPnlPct() == null || current.compareTo(position.getPeakPnlPct()) > 0) {
+            position.setPeakPnlPct(current);
+        }
+    }
+
+    private LadderRetraceProfitRule.EvaluationResult evaluate(String roi) {
+        updatePeak(roi);
+        LadderRetraceProfitRule.EvaluationResult result = ladderRule.evaluate(position, new BigDecimal(roi));
+        persist(result);
+        return result;
     }
 
     @Test
-    @DisplayName("测试首次突破10%档位并连续2次回落触发止盈")
-    public void testFirstTierRetraceTakeProfit() {
-        // 1. 冲高到 +12%
-        LadderRetraceProfitRule.EvaluationResult res1 = ladderRule.evaluate(position, new BigDecimal("0.1200"));
-        Assertions.assertFalse(res1.shouldClose);
-        Assertions.assertEquals(new BigDecimal("0.10"), res1.newTier);
-        Assertions.assertEquals(0, res1.newRetraceCount);
+    @DisplayName("测试阶梯仅在净收益率达到 +10% 时激活")
+    public void testLadderActivatesAtTenPercent() {
+        LadderRetraceProfitRule.EvaluationResult below = evaluate("0.0990");
+        Assertions.assertEquals(0, BigDecimal.ZERO.compareTo(below.newTier));
+        Assertions.assertFalse(below.shouldClose);
 
-        // 更新持仓状态
-        position.setHighestLadderTier(res1.newTier);
-        position.setRetraceCount(res1.newRetraceCount);
-
-        // 2. 回落到 +9.5% (第1次回退)
-        LadderRetraceProfitRule.EvaluationResult res2 = ladderRule.evaluate(position, new BigDecimal("0.0950"));
-        Assertions.assertFalse(res2.shouldClose);
-        Assertions.assertEquals(1, res2.newRetraceCount);
-
-        position.setRetraceCount(res2.newRetraceCount);
-
-        // 3. 再次回落或维持在 +9.2% (第2次回退)
-        LadderRetraceProfitRule.EvaluationResult res3 = ladderRule.evaluate(position, new BigDecimal("0.0920"));
-        Assertions.assertTrue(res3.shouldClose);
-        Assertions.assertEquals("LADDER_TAKE_PROFIT_10PCT", res3.triggerReason);
+        LadderRetraceProfitRule.EvaluationResult activated = evaluate("0.1050");
+        Assertions.assertEquals(new BigDecimal("0.10"), activated.newTier);
+        Assertions.assertFalse(activated.shouldClose);
+        Assertions.assertEquals(0, activated.newRetraceCount);
     }
 
     @Test
-    @DisplayName("测试阶梯晋级至20%并重置回落计数，随后回落20%以下止盈")
-    public void testSecondTierPromotionAndRetrace() {
-        // 1. 突破 10%
-        LadderRetraceProfitRule.EvaluationResult res1 = ladderRule.evaluate(position, new BigDecimal("0.1500"));
-        position.setHighestLadderTier(res1.newTier); // 10%
+    @DisplayName("测试档位线生效：锁 10% 档后止盈线为 9%，连续 5 次确认平仓")
+    public void testTierFloorLocksOnePercent() {
+        position.setHighestLadderTier(new BigDecimal("0.10"));
+        position.setPeakPnlPct(new BigDecimal("0.10"));
 
-        // 2. 发生过1次回落
-        LadderRetraceProfitRule.EvaluationResult res2 = ladderRule.evaluate(position, new BigDecimal("0.0950"));
-        position.setRetraceCount(res2.newRetraceCount); // 1
-        Assertions.assertEquals(1, position.getRetraceCount());
+        // 止盈线 = max(10% - 1%, 10% - 2%) = 9%
+        LadderRetraceProfitRule.EvaluationResult holding = evaluate("0.0910");
+        Assertions.assertFalse(holding.shouldClose);
+        Assertions.assertEquals(0, holding.newRetraceCount);
 
-        // 3. 强势上攻直接突破 20% (例如达到 23%) -> 应晋级至 20% 且清零回落计数
-        LadderRetraceProfitRule.EvaluationResult res3 = ladderRule.evaluate(position, new BigDecimal("0.2300"));
-        Assertions.assertFalse(res3.shouldClose);
-        Assertions.assertEquals(new BigDecimal("0.20"), res3.newTier);
-        Assertions.assertEquals(0, res3.newRetraceCount);
+        LadderRetraceProfitRule.EvaluationResult result = null;
+        for (int i = 0; i < 4; i++) {
+            result = evaluate("0.0890");
+            Assertions.assertFalse(result.shouldClose);
+        }
+        Assertions.assertEquals(4, result.newRetraceCount);
 
-        position.setHighestLadderTier(res3.newTier);
-        position.setRetraceCount(res3.newRetraceCount);
-
-        // 4. 从 20% 档位回落至 19.5% (第1次跌破 20%)
-        LadderRetraceProfitRule.EvaluationResult res4 = ladderRule.evaluate(position, new BigDecimal("0.1950"));
-        Assertions.assertFalse(res4.shouldClose);
-        Assertions.assertEquals(1, res4.newRetraceCount);
-        position.setRetraceCount(res4.newRetraceCount);
-
-        // 5. 再次回落至 19.0% (第2次跌破 20%) -> 必须触发止盈
-        LadderRetraceProfitRule.EvaluationResult res5 = ladderRule.evaluate(position, new BigDecimal("0.1900"));
-        Assertions.assertTrue(res5.shouldClose);
-        Assertions.assertEquals("LADDER_TAKE_PROFIT_20PCT", res5.triggerReason);
+        result = evaluate("0.0890");
+        Assertions.assertTrue(result.shouldClose);
+        Assertions.assertEquals("LADDER_TAKE_PROFIT_10PCT", result.triggerReason);
     }
 
     @Test
-    @DisplayName("测试结合PositionPnLCalculator：毛利10.2%但净利因手续费仅9.6%时，阻止虚假阶梯锁定")
-    public void testNetRoiPreventsFalseLadderLock() {
+    @DisplayName("测试峰值线生效：峰值 14% 时止盈线抬到 12%，连续 5 次确认平仓")
+    public void testPeakFloorTrailsHigherProfit() {
+        position.setHighestLadderTier(new BigDecimal("0.10"));
+        position.setPeakPnlPct(new BigDecimal("0.14"));
+
+        // 止盈线 = max(10% - 1%, 14% - 2%) = 12%
+        LadderRetraceProfitRule.EvaluationResult holding = evaluate("0.1210");
+        Assertions.assertFalse(holding.shouldClose);
+        Assertions.assertEquals(0, holding.newRetraceCount);
+
+        LadderRetraceProfitRule.EvaluationResult result = null;
+        for (int i = 0; i < 4; i++) {
+            result = evaluate("0.1190");
+            Assertions.assertFalse(result.shouldClose);
+        }
+        Assertions.assertEquals(4, result.newRetraceCount);
+
+        result = evaluate("0.1180");
+        Assertions.assertTrue(result.shouldClose);
+        Assertions.assertEquals("LADDER_TAKE_PROFIT_10PCT", result.triggerReason);
+    }
+
+    @Test
+    @DisplayName("测试确认计数在回到止盈线之上后清零，只统计连续 5 个快照")
+    public void testConfirmationResetsAfterRecovery() {
+        position.setHighestLadderTier(new BigDecimal("0.10"));
+        position.setPeakPnlPct(new BigDecimal("0.12"));
+
+        // 止盈线 = max(9%, 10%) = 10%
+        LadderRetraceProfitRule.EvaluationResult first = evaluate("0.0990");
+        Assertions.assertEquals(1, first.newRetraceCount);
+
+        LadderRetraceProfitRule.EvaluationResult recovered = evaluate("0.1000");
+        Assertions.assertFalse(recovered.shouldClose);
+        Assertions.assertEquals(0, recovered.newRetraceCount);
+
+        LadderRetraceProfitRule.EvaluationResult firstAgain = evaluate("0.0990");
+        Assertions.assertFalse(firstAgain.shouldClose);
+        Assertions.assertEquals(1, firstAgain.newRetraceCount);
+
+        LadderRetraceProfitRule.EvaluationResult result = null;
+        for (int i = 0; i < 3; i++) {
+            result = evaluate("0.0980");
+            Assertions.assertFalse(result.shouldClose);
+        }
+        Assertions.assertEquals(4, result.newRetraceCount);
+
+        result = evaluate("0.0980");
+        Assertions.assertTrue(result.shouldClose);
+        Assertions.assertEquals("LADDER_TAKE_PROFIT_10PCT", result.triggerReason);
+    }
+
+    @Test
+    @DisplayName("测试晋级新阶梯时确认计数重置，并按新档位计算止盈线")
+    public void testPromotionResetsConfirmation() {
+        position.setHighestLadderTier(new BigDecimal("0.10"));
+        position.setPeakPnlPct(new BigDecimal("0.10"));
+
+        LadderRetraceProfitRule.EvaluationResult first = evaluate("0.0890");
+        Assertions.assertEquals(1, first.newRetraceCount);
+
+        // 冲高到 16% -> 晋级 15% 档位，确认计数清零
+        LadderRetraceProfitRule.EvaluationResult promoted = evaluate("0.1600");
+        Assertions.assertFalse(promoted.shouldClose);
+        Assertions.assertEquals(new BigDecimal("0.15"), promoted.newTier);
+        Assertions.assertEquals(0, promoted.newRetraceCount);
+
+        // 止盈线 = max(15% - 1%, 16% - 2%) = 14%
+        LadderRetraceProfitRule.EvaluationResult holding = evaluate("0.1410");
+        Assertions.assertEquals(0, holding.newRetraceCount);
+
+        LadderRetraceProfitRule.EvaluationResult result = null;
+        for (int i = 0; i < 4; i++) {
+            result = evaluate("0.1390");
+            Assertions.assertFalse(result.shouldClose);
+        }
+        Assertions.assertEquals(4, result.newRetraceCount);
+
+        result = evaluate("0.1390");
+        Assertions.assertTrue(result.shouldClose);
+        Assertions.assertEquals("LADDER_TAKE_PROFIT_15PCT", result.triggerReason);
+    }
+
+    @Test
+    @DisplayName("测试阶梯激活前的 +5% 峰值 -> +4% 提前保本仍然生效")
+    public void testEarlyBreakevenBeforeLadder() {
+        position.setPeakPnlPct(new BigDecimal("0.0600"));
+
+        LadderRetraceProfitRule.EvaluationResult result = evaluate("0.0390");
+        Assertions.assertTrue(result.shouldClose);
+        Assertions.assertEquals("BREAKEVEN_HIGH_PROTECT_CLOSE", result.triggerReason);
+    }
+
+    @Test
+    @DisplayName("测试旧版本残留的 5% 档位不再生效")
+    public void testLegacyFivePercentTierIgnored() {
+        position.setHighestLadderTier(new BigDecimal("0.05"));
+        position.setPeakPnlPct(new BigDecimal("0.0600"));
+
+        LadderRetraceProfitRule.EvaluationResult result = evaluate("0.0550");
+        Assertions.assertFalse(result.shouldClose);
+        Assertions.assertEquals(BigDecimal.ZERO, result.newTier);
+    }
+
+    @Test
+    @DisplayName("测试结合PositionPnLCalculator：毛利10.2%但净利因手续费仅9.6%时不激活阶梯")
+    public void testNetRoiPreventsFalseLadderActivation() {
         PositionPnLCalculator calculator = new PositionPnLCalculator();
         position.setSide("LONG");
         position.setEntryPrice(new BigDecimal("50000.00"));
@@ -98,14 +200,12 @@ public class LadderRetraceProfitRuleTest {
         BigDecimal currentPrice = new BigDecimal("51020.00");
         PositionPnLCalculator.EvaluationResult eval = calculator.evaluatePosition(position, currentPrice, BigDecimal.ZERO);
 
-        // 如果按毛收益率评估，会错误判定晋升为 10% 阶梯档位
+        // 按毛收益率评估会激活 10% 档位
         LadderRetraceProfitRule.EvaluationResult grossEval = ladderRule.evaluate(position, eval.getGrossPnlPct());
         Assertions.assertEquals(new BigDecimal("0.10"), grossEval.newTier);
 
-        // 但真实净利润为 102 - 2.5 - 2.551 - 1.0 = 95.949 USDT (净收益率 9.59%)
+        // 真实净利润为 102 - 2.5 - 2.551 - 1.0 = 95.949 USDT (净收益率 9.59%)，不足以激活阶梯
         Assertions.assertTrue(eval.getNetPnlPct().compareTo(new BigDecimal("0.1000")) < 0);
-
-        // 按真实净收益率评估，不应虚假锁盈，保护真实利润
         LadderRetraceProfitRule.EvaluationResult netEval = ladderRule.evaluate(position, eval.getNetPnlPct());
         Assertions.assertEquals(BigDecimal.ZERO, netEval.newTier);
         Assertions.assertFalse(netEval.shouldClose);
