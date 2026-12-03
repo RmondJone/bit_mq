@@ -402,6 +402,41 @@ public class BinanceFuturesGateway implements ExchangeGateway {
         return cancelOpenAlgoOrders(acc, symbol);
     }
 
+    /**
+     * 重挂币安止损条件单（策略停止后重新启动时恢复托管）
+     */
+    @Override
+    public ExchangeOrderResult replaceStopLossOrder(String symbol, String positionSide, BigDecimal quantity, BigDecimal stopLossPrice) {
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey())) {
+            return ExchangeOrderResult.builder().success(false).errorMessage("币安账户凭证未配置").build();
+        }
+        if (isEmpty(symbol) || stopLossPrice == null || stopLossPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            return ExchangeOrderResult.builder().success(false).errorMessage("止损触发价格无效").build();
+        }
+        // 先清理旧条件单，避免同一仓位存在多笔止损触发
+        cancelOpenAlgoOrders(acc, symbol);
+        ExchangeOrderParam param = ExchangeOrderParam.builder()
+                .symbol(symbol)
+                .positionSide(positionSide)
+                .side("LONG".equalsIgnoreCase(positionSide) ? "SELL" : "BUY")
+                .stopLossPrice(stopLossPrice)
+                .build();
+        StopLossSyncResult syncResult = syncStopLossAfterOpen(acc, param, null);
+        if (syncResult.synced()) {
+            log.info("【币安实盘】重挂止损条件单成功: symbol={}, triggerPrice={}",
+                    symbol, syncResult.stopLossPrice());
+            return ExchangeOrderResult.builder()
+                    .symbol(symbol)
+                    .stopLossPrice(syncResult.stopLossPrice())
+                    .stopLossOrderId(syncResult.algoOrderId())
+                    .stopLossSynced(true)
+                    .success(true)
+                    .build();
+        }
+        return ExchangeOrderResult.builder().success(false).errorMessage("币安止损条件单重挂失败").build();
+    }
+
     private record StopLossSyncResult(boolean synced, BigDecimal stopLossPrice, String algoOrderId) {
     }
 

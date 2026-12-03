@@ -57,9 +57,30 @@ export function MobileOverviewSummary({
   const isProfit = pnl >= 0;
   const isRunning = status?.strategyStatus === 'RUNNING';
 
+  // 注释：停止策略前确认是否将现存仓位交还用户自主管理
+  // 时间：2026/12/03
+  // 作者：郭翰林
+  async function confirmStopWithPositions(): Promise<boolean> {
+    const activeCount = status?.activePositionsCount ?? 0;
+    if (!isRunning || activeCount <= 0) {
+      return true;
+    }
+    return modal.confirm({
+      title: '停止量化策略',
+      type: 'warning',
+      content: `当前仍有 ${activeCount} 笔活动持仓。停止后系统将撤销交易所止盈止损条件单，并停止自动开仓、自动止盈与自动止损，现有仓位需您自行手动管理。`,
+      confirmText: '停止并自主管理',
+      cancelText: '继续运行',
+    });
+  }
+
   // 注释：处理移动端快捷启停策略切换
   async function handleQuickToggleStrategy() {
     const nextRunning = !isRunning;
+    // 停止且仍有持仓时，必须让用户明确知晓自动托管将被关闭
+    if (!(await confirmStopWithPositions())) {
+      return;
+    }
     const targetStatus = nextRunning ? 'RUNNING' : 'STOPPED';
     const targetState = nextRunning ? 'SCANNING' : 'STOPPED';
     const targetDesc = nextRunning ? '动量与大模型多币种巡检中' : '策略已暂停/停止';

@@ -190,16 +190,215 @@ public class QuantStrategyEngine {
         if (config.getTargetSymbols() != null && !config.getTargetSymbols().trim().isEmpty()) {
             marketWebSocketClient.registerSymbols(Arrays.asList(config.getTargetSymbols().split(",")));
         }
-        log.info("【策略引擎】BitQuant 合约量化策略已成功启动!");
+        // 恢复对存量持仓的交易所止损条件单托管（停止期间曾被撤销）；失败不阻断策略启动
+        try {
+            rearmExchangeStopLossOrders(config);
+        } catch (Exception e) {
+            log.warn("【策略启动】恢复交易所止损托管异常，策略仍将运行并由代码级止损兜底: {}", e.getMessage());
+        }
+        log.info("【策略引擎】BitQuant 合约量化策略已成功启动，自动开仓与止盈止损托管已恢复!");
     }
 
     public synchronized void stopStrategy() {
+        stopStrategy(true);
+    }
+
+    /**
+     * @param cancelAutoExitOrders 是否同步撤销交易所止损条件单。
+     *                             用户手动停止时传 true，彻底关闭自动托管；
+     *                             一键急停传 false，由平仓成交后的清理逻辑逐笔撤单，
+     *                             避免平仓失败时仓位失去交易所止损保护。
+     */
+    public synchronized void stopStrategy(boolean cancelAutoExitOrders) {
         getOrCreateConfig();
         strategyConfigMapper.update(null, new LambdaUpdateWrapper<StrategyConfig>()
                 .eq(StrategyConfig::getId, 1L)
                 .set(StrategyConfig::getStatus, "STOPPED"));
         currentState.set(StrategyState.STOPPED);
-        log.info("【策略引擎】BitQuant 合约量化策略已暂停/停止");
+        if (cancelAutoExitOrders) {
+            // 停止即彻底停用自动托管：撤销交易所侧止损条件单，仓位完全交还用户手动管理
+            cancelExchangeStopLossOrders();
+            log.info("【策略引擎】BitQuant 合约量化策略已暂停/停止，自动开仓与止盈止损托管已全部停用");
+        } else {
+            log.info("【策略引擎】BitQuant 合约量化策略已停止，已交由紧急平仓流程逐笔清理止损条件单");
+        }
+    }
+
+    /**
+     * 撤销全部活动持仓在交易所侧的止损条件单（策略停止时调用）
+     */
+    private void cancelExchangeStopLossOrders() {
+        List<TradingPosition> activePositions;
+        try {
+            activePositions = tradingPositionMapper.selectList(
+                    new LambdaQueryWrapper<TradingPosition>().eq(TradingPosition::getStatus, "OPEN"));
+        } catch (Exception e) {
+            log.warn("【策略停止】查询活动持仓异常，跳过交易所止损撤单: {}", e.getMessage());
+            return;
+        }
+        if (activePositions == null || activePositions.isEmpty()) {
+            return;
+        }
+        for (TradingPosition pos : activePositions) {
+            cancelExchangeStopLossOrder(pos);
+        }
+    }
+
+    /**
+     * 撤销单笔持仓在交易所侧的止损条件单；失败只告警，绝不阻断策略停止流程
+     */
+    private void cancelExchangeStopLossOrder(TradingPosition pos) {
+        if (pos == null || pos.getSymbol() == null || pos.getSymbol().trim().isEmpty()) {
+            return;
+        }
+        try {
+            ExchangeGateway posGateway = pos.getExchangeType() != null
+                    ? gatewayFactory.getGateway(pos.getExchangeType())
+                    : gatewayFactory.getLiveGateway();
+            if (posGateway == null) {
+                return;
+            }
+            boolean canceled = posGateway.cancelStopLossOrders(pos.getSymbol());
+            if (!canceled) {
+                log.warn("【策略停止】撤销 {} ({}) 交易所止损条件单返回失败，后台对账将继续重试",
+                        pos.getSymbol(), pos.getSide());
+                return;
+            }
+            if (pos.getId() != null) {
+                // updateById 会忽略 null 字段，必须使用 UpdateWrapper 才能真正清空止损单ID
+                tradingPositionMapper.update(null, new LambdaUpdateWrapper<TradingPosition>()
+                        .eq(TradingPosition::getId, pos.getId())
+                        .set(TradingPosition::getExchangeSlSynced, 0)
+                        .set(TradingPosition::getStopLossOrderId, null));
+            }
+            pos.setExchangeSlSynced(0);
+            pos.setStopLossOrderId(null);
+            livePositionSyncService.invalidateCache(posGateway.getExchangeType());
+            log.info("【策略停止】已撤销 {} ({}) 交易所止损条件单，该仓位自动止损保护已停用",
+                    pos.getSymbol(), pos.getSide());
+        } catch (Exception e) {
+            log.warn("【策略停止】撤销 {} ({}) 交易所止损条件单异常: {}",
+                    pos.getSymbol(), pos.getSide(), e.getMessage());
+        }
+    }
+
+    /**
+     * 策略启动后重新托管存量持仓：为全部 OPEN 持仓重挂交易所止损条件单
+     */
+    private void rearmExchangeStopLossOrders(StrategyConfig config) {
+        List<TradingPosition> activePositions;
+        try {
+            activePositions = new ArrayList<>(tradingPositionMapper.selectList(
+                    new LambdaQueryWrapper<TradingPosition>().eq(TradingPosition::getStatus, "OPEN")));
+        } catch (Exception e) {
+            log.warn("【策略启动】查询活动持仓异常，跳过止损重挂: {}", e.getMessage());
+            return;
+        }
+        if (activePositions.isEmpty()) {
+            return;
+        }
+
+        ExchangeGateway liveGateway = gatewayFactory.getLiveGateway();
+        try {
+            livePositionSyncService.syncPositions(liveGateway, activePositions, true);
+        } catch (Exception e) {
+            log.warn("【策略启动】同步交易所持仓异常，将按本地快照重挂止损: {}", e.getMessage());
+        }
+
+        BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
+        if (hardStopLossPct == null || hardStopLossPct.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+
+        int restored = 0;
+        for (TradingPosition pos : activePositions) {
+            if (pos == null || !"OPEN".equalsIgnoreCase(pos.getStatus())) {
+                continue;
+            }
+            if (rearmExchangeStopLossOrder(pos, hardStopLossPct)) {
+                restored++;
+            }
+        }
+        if (restored > 0) {
+            log.info("【策略启动】已恢复 {} 笔持仓的交易所止损条件单托管", restored);
+        }
+    }
+
+    /**
+     * 重挂单笔持仓的交易所止损条件单；失败时保留本地止损价，运行期由代码级止损兜底
+     */
+    private boolean rearmExchangeStopLossOrder(TradingPosition pos, BigDecimal hardStopLossPct) {
+        if (pos.getEntryPrice() == null || pos.getEntryPrice().compareTo(BigDecimal.ZERO) <= 0) {
+            return false;
+        }
+        int lev = (pos.getLeverage() != null && pos.getLeverage() > 0) ? pos.getLeverage() : 5;
+        BigDecimal adjustedPct = hardStopLossRule.adjustForRoundTripFee(hardStopLossPct, lev);
+        BigDecimal slPrice = hardStopLossRule.calculateStopLossPrice(
+                pos.getSide(), pos.getEntryPrice(), lev, adjustedPct
+        );
+        if (slPrice == null || slPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            return false;
+        }
+
+        ExchangeGateway posGateway;
+        ExchangeOrderResult result;
+        try {
+            posGateway = pos.getExchangeType() != null
+                    ? gatewayFactory.getGateway(pos.getExchangeType())
+                    : gatewayFactory.getLiveGateway();
+            if (posGateway == null) {
+                return false;
+            }
+            result = posGateway.replaceStopLossOrder(pos.getSymbol(), pos.getSide(), pos.getQuantity(), slPrice);
+        } catch (Exception e) {
+            log.warn("【策略启动】重挂 {} ({}) 止损异常: {}", pos.getSymbol(), pos.getSide(), e.getMessage());
+            return false;
+        }
+
+        if (result != null && result.isSuccess()) {
+            pos.setStopLossPrice(result.getStopLossPrice() != null ? result.getStopLossPrice() : slPrice);
+            pos.setStopLossOrderId(result.getStopLossOrderId());
+            pos.setExchangeSlSynced(1);
+            persistPositionQuietly(pos);
+            livePositionSyncService.invalidateCache(posGateway.getExchangeType());
+            log.info("【策略启动】已重挂 {} ({}) 交易所止损条件单，触发价 {}",
+                    pos.getSymbol(), pos.getSide(), pos.getStopLossPrice());
+            return true;
+        }
+
+        pos.setStopLossPrice(slPrice);
+        pos.setExchangeSlSynced(0);
+        persistPositionQuietly(pos);
+        log.warn("【策略启动】{} ({}) 交易所止损重挂失败，运行期由代码级止损兜底 (止损价 {})",
+                pos.getSymbol(), pos.getSide(), slPrice);
+        return false;
+    }
+
+    /**
+     * 静默持久化持仓，查询/更新异常不得影响主流程
+     */
+    private void persistPositionQuietly(TradingPosition pos) {
+        if (pos == null || pos.getId() == null) {
+            return;
+        }
+        try {
+            tradingPositionMapper.updateById(pos);
+        } catch (Exception e) {
+            log.warn("【持仓持久化】更新持仓 {} 异常: {}", pos.getSymbol(), e.getMessage());
+        }
+    }
+
+    /**
+     * 实时校验策略是否仍处于 RUNNING，用于关闭「停止瞬间」的自动平仓竞态窗口
+     */
+    private boolean isStrategyRunning() {
+        try {
+            StrategyConfig latest = strategyConfigMapper.selectById(1L);
+            return latest != null && "RUNNING".equalsIgnoreCase(latest.getStatus());
+        } catch (Exception e) {
+            log.warn("【策略状态校验】读取策略状态异常: {}", e.getMessage());
+            return false;
+        }
     }
 
     /**
@@ -208,7 +407,7 @@ public class QuantStrategyEngine {
      */
     public synchronized void emergencyKillSwitch() {
         log.warn("【紧急急停 (Kill Switch)】触发全市场紧急一键清仓!");
-        stopStrategy();
+        stopStrategy(false);
         currentState.set(StrategyState.EMERGENCY_CLOSING);
 
         LambdaQueryWrapper<TradingPosition> posWrapper = new LambdaQueryWrapper<TradingPosition>()
@@ -393,25 +592,24 @@ public class QuantStrategyEngine {
                 continue;
             }
 
+            // 策略停止期间：仅更新本地参考止损价，绝不向交易所提交任何委托，仓位由用户自主管理
+            if (!isRunning) {
+                pos.setStopLossPrice(newSlPrice);
+                persistPositionQuietly(pos);
+                log.info("【修改止损】{} 策略已停止，仅更新本地参考止损价为 {}，不向交易所提交任何委托",
+                        pos.getSymbol(), newSlPrice);
+                continue;
+            }
+
             PositionPnLCalculator.EvaluationResult eval = pnlCalculator.evaluateLivePosition(pos);
-            BigDecimal netRoi = eval.getNetPnlPct();
+            BigDecimal netRoi = eval != null ? eval.getNetPnlPct() : null;
             boolean alreadyBreached = netRoi != null && netRoi.compareTo(newHardStopLossPct.negate()) <= 0;
             if (alreadyBreached) {
-                if (isRunning) {
-                    log.warn("【修改止损立即平仓】{} 当前净收益率 {}% 已达新止损线 -{}%，立即执行市价止损",
-                            pos.getSymbol(),
-                            netRoi.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP),
-                            newHardStopLossPct.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP));
-                    closePosition(pos, "STOP_LOSS_CONFIG_UPDATED");
-                } else {
-                    log.warn("【修改止损预警】{} 当前净收益率 {}% 已超新止损线 -{}%（策略暂停中），已切换代码兜底状态，启动策略后将立即止损",
-                            pos.getSymbol(),
-                            netRoi.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP),
-                            newHardStopLossPct.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP));
-                    pos.setStopLossPrice(newSlPrice);
-                    pos.setExchangeSlSynced(0);
-                    tradingPositionMapper.updateById(pos);
-                }
+                log.warn("【修改止损立即平仓】{} 当前净收益率 {}% 已达新止损线 -{}%，立即执行市价止损",
+                        pos.getSymbol(),
+                        netRoi.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP),
+                        newHardStopLossPct.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP));
+                closePosition(pos, "STOP_LOSS_CONFIG_UPDATED");
                 continue;
             }
 
@@ -451,11 +649,16 @@ public class QuantStrategyEngine {
                 forceRefreshTodayPnl(gateway.getAccountBalanceUsdt());
 
                 StrategyConfig config = getOrCreateConfig();
-                BigDecimal targetHardSl = hardStopLossRule.resolveHardStopLossPct(config);
-                tightenLooserStopLossOrders(gateway, activePositions, targetHardSl);
-                log.info("【启动实盘对账完成】当前活动持仓 {} 笔，硬止损配置 -{}%",
-                        activePositions.stream().filter(p -> "OPEN".equalsIgnoreCase(p.getStatus())).count(),
-                        targetHardSl.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP));
+                if ("RUNNING".equalsIgnoreCase(config.getStatus())) {
+                    BigDecimal targetHardSl = hardStopLossRule.resolveHardStopLossPct(config);
+                    tightenLooserStopLossOrders(gateway, activePositions, targetHardSl);
+                    log.info("【启动实盘对账完成】当前活动持仓 {} 笔，硬止损配置 -{}%",
+                            activePositions.stream().filter(p -> "OPEN".equalsIgnoreCase(p.getStatus())).count(),
+                            targetHardSl.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP));
+                } else {
+                    // 策略处于停止状态：不向交易所提交任何委托，避免误删用户停机期间手动挂出的止损单
+                    log.info("【启动实盘对账完成】策略处于 STOPPED，自动开仓与止盈止损保持关闭，仓位由用户自主管理");
+                }
             } catch (Exception e) {
                 log.warn("【启动实盘对账异常】: {}", e.getMessage());
             }
@@ -638,6 +841,12 @@ public class QuantStrategyEngine {
         BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
         boolean triggerCodeStopLoss = hardStopLossRule.shouldFallbackStopLoss(position, currentNetRoi, hardStopLossPct);
         if (triggerCodeStopLoss) {
+            // 停止瞬间可能正好处在 tick 执行中，落库状态已变为 STOPPED 时绝不继续自动平仓
+            if (!isStrategyRunning()) {
+                log.info("【持仓监控】{} ({}) 已触发止损条件，但策略已停止，跳过自动止损并交还用户手动处理",
+                        symbol, position.getSide());
+                return;
+            }
             closePosition(position, "STOP_LOSS_ATR_OR_10PCT");
             coinScanner.putCooldown(symbol, STOP_LOSS_COOLDOWN_MS, "触发止损平仓(冷却60分钟)");
             currentState.set(StrategyState.SCANNING);
@@ -657,6 +866,11 @@ public class QuantStrategyEngine {
             position.setRetraceCount(ladderResult.newRetraceCount);
 
             if (ladderResult.shouldClose) {
+                if (!isStrategyRunning()) {
+                    log.info("【持仓监控】{} ({}) 已触发移动止盈条件，但策略已停止，跳过自动止盈并交还用户手动处理",
+                            symbol, position.getSide());
+                    return;
+                }
                 closePosition(position, ladderResult.triggerReason);
                 coinScanner.putCooldown(symbol, TAKE_PROFIT_COOLDOWN_MS, "触发移动止盈/保本平仓(冷却15分钟)");
                 currentState.set(StrategyState.SCANNING);
@@ -1024,6 +1238,26 @@ public class QuantStrategyEngine {
             orderRecord.setStatus("FILLED");
             orderRecord.setCreateTime(LocalDateTime.now());
             tradeOrderMapper.insert(orderRecord);
+
+            // 开仓成交瞬间用户可能已点击停止：立即撤销刚同步的交易所止损，仓位交还用户手动管理
+            if (!isStrategyRunning()) {
+                if (slSynced) {
+                    try {
+                        gateway.cancelStopLossOrders(symbol);
+                    } catch (Exception e) {
+                        log.warn("【开仓完成】撤销 {} 交易所止损条件单异常: {}", symbol, e.getMessage());
+                    }
+                }
+                if (newPos.getId() != null) {
+                    tradingPositionMapper.update(null, new LambdaUpdateWrapper<TradingPosition>()
+                            .eq(TradingPosition::getId, newPos.getId())
+                            .set(TradingPosition::getExchangeSlSynced, 0)
+                            .set(TradingPosition::getStopLossOrderId, null));
+                }
+                currentState.set(StrategyState.STOPPED);
+                log.info("【开仓完成】{} 开仓期间策略已被停止，已撤销交易所止损条件单，仓位交还用户手动管理", symbol);
+                return;
+            }
 
             currentState.set(StrategyState.MONITORING_NORMAL);
             lastSuccessfulOpenTimeMs = System.currentTimeMillis();

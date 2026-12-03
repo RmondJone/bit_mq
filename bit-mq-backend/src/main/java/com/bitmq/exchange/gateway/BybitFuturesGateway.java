@@ -373,6 +373,93 @@ public class BybitFuturesGateway implements ExchangeGateway {
         return false;
     }
 
+    /**
+     * 清除 Bybit 仓位自带的止损设置（策略停止时调用），"0" 表示取消止损
+     */
+    @Override
+    public boolean cancelStopLossOrders(String symbol) {
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey()) || isEmpty(symbol)) {
+            return false;
+        }
+        JsonNode node = executeTradingStop(acc, symbol, null);
+        if (node == null) {
+            return false;
+        }
+        int retCode = node.path("retCode").asInt(-1);
+        if (retCode == 0) {
+            log.info("【Bybit 实盘】已清除 {} 仓位止损设置", symbol);
+            return true;
+        }
+        // 34040: 未修改（止损本就为空）；110017: 当前无持仓
+        if (retCode == 34040 || retCode == 110017) {
+            log.debug("【Bybit 实盘】{} 无需清除止损: retCode={}", symbol, retCode);
+            return true;
+        }
+        log.warn("【Bybit 实盘】清除止损设置失败: symbol={}, retCode={}, retMsg={}",
+                symbol, retCode, node.path("retMsg").asText());
+        return false;
+    }
+
+    /**
+     * 重挂 Bybit 仓位止损设置（策略启动时调用）
+     */
+    @Override
+    public ExchangeOrderResult replaceStopLossOrder(String symbol, String positionSide, BigDecimal quantity, BigDecimal stopLossPrice) {
+        ExchangeAccount acc = getAccount();
+        if (acc == null || isEmpty(acc.getApiKey())) {
+            return ExchangeOrderResult.builder().success(false).errorMessage("Bybit 账户凭证未配置").build();
+        }
+        if (isEmpty(symbol) || stopLossPrice == null || stopLossPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            return ExchangeOrderResult.builder().success(false).errorMessage("止损触发价格无效").build();
+        }
+        BigDecimal tickSize = resolveTickSize(acc, symbol);
+        BigDecimal alignedSlPrice = ExchangePriceUtils.alignStopLossPrice(stopLossPrice, tickSize, positionSide);
+        if (alignedSlPrice == null || alignedSlPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            return ExchangeOrderResult.builder().success(false).errorMessage("止损价精度对齐失败").build();
+        }
+        JsonNode node = executeTradingStop(acc, symbol, alignedSlPrice);
+        if (node == null) {
+            return ExchangeOrderResult.builder().success(false).errorMessage("Bybit 止损重挂请求失败").build();
+        }
+        int retCode = node.path("retCode").asInt(-1);
+        if (retCode == 0 || retCode == 34040) {
+            log.info("【Bybit 实盘】重挂仓位止损设置成功: symbol={}, stopLoss={}",
+                    symbol, alignedSlPrice.toPlainString());
+            return ExchangeOrderResult.builder()
+                    .symbol(symbol)
+                    .stopLossPrice(alignedSlPrice)
+                    .stopLossSynced(true)
+                    .success(true)
+                    .build();
+        }
+        String err = node.path("retMsg").asText("Bybit 止损重挂被拒");
+        log.warn("【Bybit 实盘】重挂仓位止损设置失败: symbol={}, retCode={}, retMsg={}", symbol, retCode, err);
+        return ExchangeOrderResult.builder().success(false).errorMessage(err).build();
+    }
+
+    /**
+     * 调用 Bybit 统一持仓止盈止损接口；stopLossPrice 为空时传 "0" 表示清除止损
+     */
+    private JsonNode executeTradingStop(ExchangeAccount acc, String symbol, BigDecimal stopLossPrice) {
+        try {
+            ObjectNode payload = objectMapper.createObjectNode();
+            payload.put("category", "linear");
+            payload.put("symbol", symbol.toUpperCase());
+            payload.put("tpslMode", "Full");
+            boolean hasStopLoss = stopLossPrice != null && stopLossPrice.compareTo(BigDecimal.ZERO) > 0;
+            payload.put("stopLoss", hasStopLoss ? stopLossPrice.toPlainString() : "0");
+            if (hasStopLoss) {
+                payload.put("slTriggerBy", "MarkPrice");
+                payload.put("slOrderType", "Market");
+            }
+            return executeBybitPost(acc, "/v5/position/trading-stop", objectMapper.writeValueAsString(payload));
+        } catch (Exception e) {
+            log.warn("Bybit 更新持仓止损异常: symbol={}, err={}", symbol, e.getMessage());
+            return null;
+        }
+    }
+
     private JsonNode executeBybitPost(ExchangeAccount acc, String path, String jsonBody) throws Exception {
         String baseUrl = resolveBaseUrl(acc);
         long timestamp = System.currentTimeMillis();

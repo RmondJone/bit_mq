@@ -23,6 +23,7 @@ interface Props {
   position?: LivePositionResponse | null;
   positions?: LivePositionResponse[];
   maxPositions?: number;
+  strategyRunning?: boolean;
   onRefresh: () => void;
 }
 
@@ -33,6 +34,7 @@ export function LivePositionCard({
   position,
   positions,
   maxPositions = 3,
+  strategyRunning = true,
   onRefresh,
 }: Props) {
   const modal = useModal();
@@ -325,6 +327,20 @@ export function LivePositionCard({
   // 注释：渲染持仓关键指标网格（移动端 App 英雄盈亏卡 + 2x2 指标 / 桌面端 5 列）
   // 时间：2026/11/28
   // 作者：郭翰林
+  // 注释：渲染止损托管状态标签（策略停止后自动止损与交易所条件单均已停用）
+  // 时间：2026/12/03
+  // 作者：郭翰林
+  function renderStopLossBadge(pos: LivePositionResponse) {
+    if (!strategyRunning) {
+      return <span className="text-gray-500">(已停用)</span>;
+    }
+    return (
+      <span className={pos.exchangeSlSynced ? 'text-emerald-400' : 'text-amber-400'}>
+        ({pos.exchangeSlSynced ? '已同步' : '兜底'})
+      </span>
+    );
+  }
+
   function renderMetricsGrid(pos: LivePositionResponse) {
     const isProfit = pos.unrealizedPnl >= 0;
     const pnlPct = (pos.unrealizedPnlPct ?? 0) * 100;
@@ -360,10 +376,7 @@ export function LivePositionCard({
           </div>
           <div className="bg-gray-900/50 md:bg-transparent border border-gray-800/70 md:border-0 rounded-xl md:rounded-none p-2.5 md:p-0">
             <div className="text-[11px] md:text-xs text-gray-400 font-sans">
-              止损触发价{' '}
-              <span className={pos.exchangeSlSynced ? 'text-emerald-400' : 'text-amber-400'}>
-                ({pos.exchangeSlSynced ? '已同步' : '兜底'})
-              </span>
+              止损触发价 {renderStopLossBadge(pos)}
             </div>
             <div className="text-sm font-bold text-red-400 mt-0.5">{formatPrice(pos.stopLossPrice)}</div>
           </div>

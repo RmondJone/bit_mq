@@ -145,6 +145,7 @@ export default function DashboardPage() {
             position={telemetry.position}
             positions={telemetry.positions}
             maxPositions={telemetry.status?.maxActivePositions}
+            strategyRunning={telemetry.status?.strategyStatus === 'RUNNING'}
             onRefresh={handleManualRefresh}
           />
         </div>
