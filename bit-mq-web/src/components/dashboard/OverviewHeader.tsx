@@ -223,7 +223,7 @@ export function OverviewHeader({
                 <span className="text-gray-400">{isConnected ? '实时流在线' : '重连中'}</span>
               </div>
             </div>
-            <div className="text-xs text-gray-400">抗黑天鹅 · 阶梯移动止盈 · 大模型决策中枢</div>
+            <div className="text-xs text-gray-400">抗黑天鹅 · 高阶锁盈止盈 · 大模型决策中枢</div>
           </div>
         </div>
 

@@ -408,7 +408,7 @@ public class QuantStrategyEngine {
         } else {
             boolean anyLocked = activePositions.stream()
                     .anyMatch(p -> (p.getHighestLadderTier() != null && p.getHighestLadderTier().compareTo(BigDecimal.ZERO) > 0)
-                            || (p.getPeakPnlPct() != null && p.getPeakPnlPct().compareTo(new BigDecimal("0.04")) >= 0));
+                            || (p.getPeakPnlPct() != null && p.getPeakPnlPct().compareTo(new BigDecimal("0.05")) >= 0));
             currentState.set(anyLocked ? StrategyState.PROFIT_LADDER_LOCKED : StrategyState.MONITORING_NORMAL);
         }
 
@@ -481,7 +481,7 @@ public class QuantStrategyEngine {
             return;
         }
 
-        // 3. 检查移动保本 (+4%初级->+0.5% / +5.5%高阶->+4%锁盈，急跌直平) 与阶梯移动止盈 (+6%起步按5%阶梯锁盈)
+        // 3. 检查高阶移动保本 (+5%峰值->+4%锁盈，急跌直平) 与阶梯移动止盈 (+6%起步按5%阶梯锁盈)
         long snapshotFetchedAtMs = livePositionSyncService.getLastSnapshotFetchedAtMs(gateway);
         boolean isDuplicateCachedSnapshot = position.getId() != null && snapshotFetchedAtMs > 0L
                 && Objects.equals(lastLadderSnapshotMs.get(position.getId()), snapshotFetchedAtMs);
@@ -502,7 +502,7 @@ public class QuantStrategyEngine {
         }
 
         boolean profitProtected = (position.getHighestLadderTier() != null && position.getHighestLadderTier().compareTo(BigDecimal.ZERO) > 0)
-                || (position.getPeakPnlPct() != null && position.getPeakPnlPct().compareTo(new BigDecimal("0.04")) >= 0);
+                || (position.getPeakPnlPct() != null && position.getPeakPnlPct().compareTo(new BigDecimal("0.05")) >= 0);
         if (profitProtected) {
             currentState.set(StrategyState.PROFIT_LADDER_LOCKED);
         } else {

@@ -436,9 +436,9 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
       <div className="py-4 border-b border-crypto-border text-xs">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
           <div>
-            <span className="font-medium text-gray-300 block sm:inline">保证金硬止损阈值 (净亏损触发线)</span>
+            <span className="font-medium text-gray-300 block sm:inline">保证金硬止损阈值 (唯一亏损退出线)</span>
             <span className="text-[11px] text-gray-500 font-mono block sm:inline sm:ml-2">
-              (默认 5%，到达即触发市价止损与交易所条件单)
+              (默认 5%，仅在净亏损到达该线时触发市价止损与交易所条件单，未到线不提前平仓)
             </span>
           </div>
 

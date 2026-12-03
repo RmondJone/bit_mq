@@ -117,7 +117,7 @@ export default function DashboardPage() {
           />
         )}
 
-        {/* 实时持仓卡片 (重点展示阶梯保盈与跌破计数，支持多持仓切换) */}
+        {/* 实时持仓卡片 (重点展示高阶锁盈与跌破计数，支持多持仓切换) */}
         <div className={mobileTab === 'overview' ? 'block' : 'hidden md:block'}>
           <LivePositionCard
             position={telemetry.position}

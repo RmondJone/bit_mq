@@ -13,9 +13,6 @@ public class LadderRetraceProfitRule {
 
     private static final BigDecimal STEP = new BigDecimal("0.05"); // 5% 阶梯步长
     private static final BigDecimal FIRST_LADDER_TRIGGER = new BigDecimal("0.06"); // +6% 净收益率激活阶梯锁盈
-    private static final BigDecimal BREAKEVEN_TRIGGER_PEAK = new BigDecimal("0.04"); // +4% 峰值净收益率激活初级移动保本
-    private static final BigDecimal BREAKEVEN_FLOOR = new BigDecimal("0.005"); // +0.5% 初级保本底线(覆盖双边手续费)
-    private static final BigDecimal BREAKEVEN_FORCE_CLOSE_FLOOR = BigDecimal.ZERO; // 初级保本急跌强平线 0.0% (防止盈利单转为亏损)
     private static final BigDecimal IMMEDIATE_PROTECT_PEAK = new BigDecimal("0.05"); // +5% 峰值净收益率即开启 4% 立即保本
     private static final BigDecimal IMMEDIATE_PROTECT_FLOOR = new BigDecimal("0.04"); // 峰值达 5% 后跌破 4% 立即市价平仓
     private static final BigDecimal HIGH_BREAKEVEN_TRIGGER_PEAK = IMMEDIATE_PROTECT_PEAK; // +5% 峰值净收益率激活高阶锁盈保本
@@ -108,20 +105,12 @@ public class LadderRetraceProfitRule {
         }
 
         // 3. 尚未突破 +6% 阶梯但峰值已达 +5% 以上：4% 保本线已由步骤 0 立即强平，此处维持高阶保本状态
+        // 注：已移除「峰值 +4% → 跌破 +0.5% 初级保本」逻辑，未达 +5% 的盈利回撤不在止损线之前提前平仓
         if (peakRoi.compareTo(HIGH_BREAKEVEN_TRIGGER_PEAK) >= 0) {
             return evaluateBreakevenZone(
                     position, currentRoi, peakRoi, highestTier, retraceCount,
                     HIGH_BREAKEVEN_FLOOR, HIGH_BREAKEVEN_FORCE_CLOSE_FLOOR,
                     "+4.0% 高阶保本线", "BREAKEVEN_HIGH_GAP_DOWN_FORCE_CLOSE", "BREAKEVEN_HIGH_PROTECT_CLOSE"
-            );
-        }
-
-        // 4. 峰值已达 +4.0% ~ +5.5%：激活初级移动保本底线 (+0.5% 净收益)，急跌破 0% 立即强平，杜绝“赚钱单变亏单”
-        if (peakRoi.compareTo(BREAKEVEN_TRIGGER_PEAK) >= 0) {
-            return evaluateBreakevenZone(
-                    position, currentRoi, peakRoi, highestTier, retraceCount,
-                    BREAKEVEN_FLOOR, BREAKEVEN_FORCE_CLOSE_FLOOR,
-                    "+0.5% 初级保本线", "BREAKEVEN_GAP_DOWN_FORCE_CLOSE", "BREAKEVEN_PROTECT_CLOSE"
             );
         }
 

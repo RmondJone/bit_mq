@@ -5,7 +5,7 @@ import { AuthProvider } from "@/components/auth/AuthProvider";
 
 export const metadata: Metadata = {
   title: "BitQuant Brain - 比特币合约智能量化终端",
-  description: "抗黑天鹅事件、阶梯保盈移动止盈、多交易所与大模型量化决策系统",
+  description: "抗黑天鹅事件、高阶锁盈移动止盈、多交易所与大模型量化决策系统",
 };
 
 export default function RootLayout({
