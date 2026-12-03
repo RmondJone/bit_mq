@@ -39,6 +39,9 @@ export class NetWorkController {
   /// 注释：策略启停与急停可能涉及交易所撤单/挂单等慢操作，单独放宽超时，避免误判失败
   private static readonly STRATEGY_ACTION_TIMEOUT_MS = 60000;
 
+  /// 注释：手动市价平仓需依次完成下单、撤销止损单与结算对账，单独放宽超时，避免前端提前误判失败
+  private static readonly MANUAL_CLOSE_TIMEOUT_MS = 60000;
+
   /// 注释：启动量化策略
   static async startStrategy(): Promise<ApiResponse<void>> {
     return post<void>('/api/strategy/start', undefined, {
@@ -82,7 +85,9 @@ export class NetWorkController {
 
   /// 注释：手动平仓指定持仓
   static async closePosition(request: ClosePositionRequest): Promise<ApiResponse<void>> {
-    return post<void>('/api/position/close', request);
+    return post<void>('/api/position/close', request, {
+      timeout: NetWorkController.MANUAL_CLOSE_TIMEOUT_MS,
+    });
   }
 
   /// 注释：查询指定持仓开仓时的 LLM 提示词与分析返回内容

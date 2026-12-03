@@ -12,10 +12,11 @@ import {
   AlertOctagon,
   Layers,
   FileText,
+  RefreshCw,
 } from 'lucide-react';
 import { LivePositionResponse } from '@/lib/modules/quant/models/response/livePosition.response';
-import { NetWorkController } from '@/lib/axios/NetWorkController';
 import { useModal } from '@/components/common/ModalContext';
+import { useManualClose } from '@/hooks/useManualClose';
 import { PositionLlmTraceModal } from '@/components/dashboard/PositionLlmTraceModal';
 import { CopyButton } from '@/components/common/CopyButton';
 
@@ -41,6 +42,7 @@ export function LivePositionCard({
   onRefresh,
 }: Props) {
   const modal = useModal();
+  const manualClose = useManualClose();
   const [selectedSymbol, setSelectedSymbol] = useState<string>('');
   const [tracePosition, setTracePosition] = useState<LivePositionResponse | null>(null);
   const openReasonRef = useRef<HTMLDivElement>(null);
@@ -53,6 +55,9 @@ export function LivePositionCard({
   // 时间：2026/11/23
   // 作者：郭翰林
   async function handleManualClose(symbol: string) {
+    if (manualClose.isClosing) {
+      return;
+    }
     const confirmed = await modal.confirm({
       title: '市价平仓确认',
       content: `确认要市价全平当前【实盘】 ${symbol} 持仓吗？`,
@@ -63,13 +68,23 @@ export function LivePositionCard({
     if (!confirmed) {
       return;
     }
-    try {
-      await NetWorkController.closePosition({ symbol });
-      await modal.success(`已成功下发 ${symbol} 市价平仓指令`, '平仓指令下发');
-      onRefresh();
-    } catch (e: any) {
-      await modal.error('平仓失败: ' + (e?.message || '未知错误'), '平仓异常');
+
+    const outcome = await manualClose.closePosition(symbol);
+    // 无论结果如何都刷新一次，避免面板停留在陈旧持仓上
+    onRefresh();
+
+    if (outcome.type === 'closed') {
+      await modal.success(`已成功市价平仓 ${symbol}`, '平仓完成');
+      return;
     }
+    if (outcome.type === 'pending') {
+      await modal.info(
+        `平仓指令已下发，交易所成交确认仍在处理中，请稍后查看持仓列表，请勿重复操作。`,
+        '平仓处理中'
+      );
+      return;
+    }
+    await modal.error('平仓失败: ' + outcome.message, '平仓异常');
   }
 
   // 注释：切换选中的持仓币种
@@ -437,6 +452,7 @@ export function LivePositionCard({
   // 作者：郭翰林
   function renderPositionHeader(currentPos: LivePositionResponse) {
     const isLong = currentPos.side === 'LONG';
+    const isClosingThisSymbol = manualClose.closingSymbol === currentPos.symbol;
 
     return (
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-crypto-border">
@@ -475,12 +491,35 @@ export function LivePositionCard({
           <button
             type="button"
             onClick={() => handleManualClose(currentPos.symbol)}
-            className="flex items-center justify-center gap-1 px-3 py-2 md:py-1 bg-gray-800 hover:bg-gray-700 text-gray-200 hover:text-white text-xs rounded-xl md:rounded border border-gray-700 transition-all font-medium"
+            disabled={manualClose.isClosing}
+            className="flex items-center justify-center gap-1 px-3 py-2 md:py-1 bg-gray-800 hover:bg-gray-700 text-gray-200 hover:text-white text-xs rounded-xl md:rounded border border-gray-700 transition-all font-medium disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:bg-gray-800"
           >
-            <XCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>市价平仓</span>
+            {isClosingThisSymbol ? (
+              <RefreshCw className="w-3.5 h-3.5 shrink-0 animate-spin" />
+            ) : (
+              <XCircle className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>{isClosingThisSymbol ? '平仓中...' : '市价平仓'}</span>
           </button>
         </div>
+      </div>
+    );
+  }
+
+  // 注释：渲染市价平仓处理中提示条（等待交易所成交确认）
+  // 时间：2026/12/03
+  // 作者：郭翰林
+  function renderClosingBanner() {
+    if (!manualClose.closingSymbol) {
+      return null;
+    }
+
+    return (
+      <div className="mt-3 flex items-center gap-2 px-3 py-2 rounded-xl md:rounded-lg bg-amber-900/20 border border-amber-700/50 text-xs text-amber-300">
+        <RefreshCw className="w-3.5 h-3.5 shrink-0 animate-spin" />
+        <span className="font-medium">
+          正在对 {manualClose.closingSymbol} 执行市价平仓，等待交易所成交确认，请勿重复操作...
+        </span>
       </div>
     );
   }
@@ -495,6 +534,7 @@ export function LivePositionCard({
     <div className="bg-crypto-card border border-crypto-border rounded-2xl md:rounded-xl p-4 md:p-5 shadow-lg">
       {renderPositionTabs(currentPos.symbol)}
       {renderPositionHeader(currentPos)}
+      {renderClosingBanner()}
       {renderMetricsGrid(currentPos)}
       {renderOpenReasonSection(currentPos)}
       {renderLadderIndicator(currentPos)}

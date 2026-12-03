@@ -559,8 +559,12 @@ public class QuantStrategyEngine {
                 .eq(TradingPosition::getSymbol, symbol)
                 .eq(TradingPosition::getStatus, "OPEN");
         TradingPosition pos = tradingPositionMapper.selectOne(posWrapper.last("LIMIT 1"));
-        if (pos != null) {
-            closePosition(pos, "MANUAL_CLOSE");
+        if (pos == null) {
+            // 仓位可能已被止盈止损平掉，手动平仓按幂等成功处理
+            return;
+        }
+        if (!closePosition(pos, "MANUAL_CLOSE")) {
+            throw new BusinessException("市价平仓失败，交易所未接受平仓委托，请稍后重试或检查交易所连接");
         }
     }
 
@@ -1315,7 +1319,7 @@ public class QuantStrategyEngine {
                 || lower.contains("不支持");
     }
 
-    private void closePosition(TradingPosition position, String reason) {
+    private boolean closePosition(TradingPosition position, String reason) {
         if (position.getId() != null) {
             lastLadderSnapshotMs.remove(position.getId());
         }
@@ -1345,7 +1349,7 @@ public class QuantStrategyEngine {
             String errMsg = result != null ? result.getErrorMessage() : "未知异常";
             log.error("【平仓失败】交易所网关平仓下单失败: symbol={}, reason={}, error={}",
                     position.getSymbol(), reason, errMsg);
-            return;
+            return false;
         }
         livePositionSyncService.invalidateCache(exchangeType);
         try {
@@ -1424,6 +1428,7 @@ public class QuantStrategyEngine {
                 position.getSymbol(), reason, grossRealizedPnl, netRealizedPnl,
                 netRealizedPnlPct.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP),
                 totalFee, accumulatedFunding);
+        return true;
     }
 
     private ExchangePositionInfo fetchLivePositionAfterOpen(ExchangeGateway gateway, String symbol) {
