@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { Play, Pause, RefreshCw, Sliders, Plus, X, AlertTriangle, ShieldCheck, Check } from 'lucide-react';
 import { StrategyStatusResponse } from '@/lib/modules/quant/models/response/strategyStatus.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
+import { useStrategyToggle } from '@/hooks/useStrategyToggle';
 import { AddCoinModal } from './AddCoinModal';
 import { useModal } from '@/components/common/ModalContext';
 
@@ -45,6 +46,7 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
   const [loading, setLoading] = useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const modal = useModal();
+  const strategyToggle = useStrategyToggle({ status, onUpdateStatus, onRefresh });
 
   // 杠杆本地拖动状态
   const serverLeverage = status?.leverage ?? 5;
@@ -81,7 +83,6 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
   // 候选币种池（持久化在 localStorage）
   const [candidateCoins, setCandidateCoins] = useState<string[]>(DEFAULT_COINS);
 
-  const isRunning = status?.strategyStatus === 'RUNNING';
   const selectedCoins = (status?.targetSymbols || 'BTCUSDT,ETHUSDT,SOLUSDT')
     .split(',')
     .map((s) => s.trim())
@@ -136,66 +137,6 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
       localStorage.setItem(CANDIDATE_STORAGE_KEY, JSON.stringify(newList));
     } catch (e) {
       console.error('Failed to save candidate coins', e);
-    }
-  }
-
-  // 注释：停止策略前确认是否将现存仓位交还用户自主管理
-  // 时间：2026/12/03
-  // 作者：郭翰林
-  async function confirmStopWithPositions(): Promise<boolean> {
-    const activeCount = status?.activePositionsCount ?? 0;
-    if (!isRunning || activeCount <= 0) {
-      return true;
-    }
-    return modal.confirm({
-      title: '停止量化策略',
-      type: 'warning',
-      content: `当前仍有 ${activeCount} 笔活动持仓。停止后系统将撤销交易所止盈止损条件单，并停止自动开仓、自动止盈与自动止损，现有仓位需您自行手动管理。`,
-      confirmText: '停止并自主管理',
-      cancelText: '继续运行',
-    });
-  }
-
-  // 注释：切换策略启停状态
-  // 时间：2026/11/23
-  // 作者：郭翰林
-  async function handleToggleStatus() {
-    const nextRunning = !isRunning;
-    // 停止且仍有持仓时，必须让用户明确知晓自动托管将被关闭
-    if (!(await confirmStopWithPositions())) {
-      return;
-    }
-    const targetStatus = nextRunning ? 'RUNNING' : 'STOPPED';
-    const targetState = nextRunning ? 'SCANNING' : 'STOPPED';
-    const targetDesc = nextRunning ? '动量与大模型多币种巡检中' : '策略已暂停/停止';
-
-    // 1. 立即乐观更新 UI 状态，杜绝任何迟钝或假死
-    if (onUpdateStatus) {
-      onUpdateStatus((prev) =>
-        prev
-          ? {
-              ...prev,
-              strategyStatus: targetStatus,
-              currentState: targetState,
-              stateDescription: targetDesc,
-            }
-          : null
-      );
-    }
-
-    setLoading(true);
-    try {
-      if (isRunning) {
-        await NetWorkController.stopStrategy();
-      } else {
-        await NetWorkController.startStrategy();
-      }
-      await onRefresh();
-    } catch (e: any) {
-      await modal.error('操作失败: ' + (e?.message || '未知错误'), '策略状态切换异常');
-      await onRefresh();
-    } finally {
-      setLoading(false);
     }
   }
 
@@ -521,7 +462,24 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
   }
 
   // 注释：渲染主开关
+  // 时间：2026/11/23
+  // 作者：郭翰林
   function renderMainToggle() {
+    const isRunning = strategyToggle.displayRunning;
+    const isSyncing = !strategyToggle.isStatusReady;
+    const isDisabled = strategyToggle.isPending || isSyncing;
+    const showSpinner = strategyToggle.isToggling || isSyncing;
+    // 切换过程中按钮配色跟随本次操作（启动绿 / 停止红），完成后回归真实状态
+    const isDangerAction = strategyToggle.isToggling
+      ? strategyToggle.pendingTarget === 'STOPPED'
+      : isRunning;
+    let toggleLabel = isRunning ? '暂停量化策略' : '立即启动策略';
+    if (isSyncing) {
+      toggleLabel = '状态同步中...';
+    } else if (strategyToggle.isToggling) {
+      toggleLabel = strategyToggle.pendingTarget === 'RUNNING' ? '启动中...' : '停止中...';
+    }
+
     return (
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-crypto-border">
         <div>
@@ -532,20 +490,20 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
         </div>
 
         <button
-          onClick={handleToggleStatus}
-          disabled={loading}
-          className={`w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 sm:py-2 rounded-xl sm:rounded-lg text-sm font-bold text-white shadow-md transition-all active:scale-[0.99] ${
-            isRunning ? 'bg-crypto-red hover:bg-red-600' : 'bg-crypto-green hover:bg-emerald-600'
+          onClick={strategyToggle.handleToggle}
+          disabled={isDisabled}
+          className={`w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 sm:py-2 rounded-xl sm:rounded-lg text-sm font-bold text-white shadow-md transition-all active:scale-[0.99] disabled:opacity-70 disabled:cursor-not-allowed ${
+            isDangerAction ? 'bg-crypto-red hover:bg-red-600' : 'bg-crypto-green hover:bg-emerald-600'
           }`}
         >
-          {loading ? (
+          {showSpinner ? (
             <RefreshCw className="w-4 h-4 animate-spin" />
           ) : isRunning ? (
             <Pause className="w-4 h-4" />
           ) : (
             <Play className="w-4 h-4" />
           )}
-          {isRunning ? '暂停量化策略' : '立即启动策略'}
+          {toggleLabel}
         </button>
       </div>
     );

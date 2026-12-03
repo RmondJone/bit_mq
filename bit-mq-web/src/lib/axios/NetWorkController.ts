@@ -36,19 +36,28 @@ import { PositionLlmTraceResponse } from '../modules/quant/models/response/posit
 
 export class NetWorkController {
 
+  /// 注释：策略启停与急停可能涉及交易所撤单/挂单等慢操作，单独放宽超时，避免误判失败
+  private static readonly STRATEGY_ACTION_TIMEOUT_MS = 60000;
+
   /// 注释：启动量化策略
   static async startStrategy(): Promise<ApiResponse<void>> {
-    return post<void>('/api/strategy/start');
+    return post<void>('/api/strategy/start', undefined, {
+      timeout: NetWorkController.STRATEGY_ACTION_TIMEOUT_MS,
+    });
   }
 
   /// 注释：停止量化策略
   static async stopStrategy(): Promise<ApiResponse<void>> {
-    return post<void>('/api/strategy/stop');
+    return post<void>('/api/strategy/stop', undefined, {
+      timeout: NetWorkController.STRATEGY_ACTION_TIMEOUT_MS,
+    });
   }
 
   /// 注释：紧急急停 (Kill Switch) 一键全平持仓
   static async killSwitch(): Promise<ApiResponse<void>> {
-    return post<void>('/api/strategy/killSwitch');
+    return post<void>('/api/strategy/killSwitch', undefined, {
+      timeout: NetWorkController.STRATEGY_ACTION_TIMEOUT_MS,
+    });
   }
 
   /// 注释：更新策略参数配置

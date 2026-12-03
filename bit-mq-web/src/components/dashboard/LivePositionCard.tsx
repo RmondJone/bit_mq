@@ -24,6 +24,8 @@ interface Props {
   positions?: LivePositionResponse[];
   maxPositions?: number;
   strategyRunning?: boolean;
+  /** 首次持仓数据尚未就绪时展示骨架屏，避免误显示"当前无持仓" */
+  isLoading?: boolean;
   onRefresh: () => void;
 }
 
@@ -35,6 +37,7 @@ export function LivePositionCard({
   positions,
   maxPositions = 3,
   strategyRunning = true,
+  isLoading = false,
   onRefresh,
 }: Props) {
   const modal = useModal();
@@ -88,6 +91,40 @@ export function LivePositionCard({
   // 作者：郭翰林
   function handleCloseLlmTrace() {
     setTracePosition(null);
+  }
+
+  // 注释：绘制持仓数据同步中的骨架屏（避免首屏误报空仓）
+  // 时间：2026/12/03
+  // 作者：郭翰林
+  function renderLoadingSkeleton() {
+    return (
+      <div className="bg-crypto-card border border-crypto-border rounded-2xl md:rounded-xl p-4 md:p-5 shadow-lg animate-pulse">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-crypto-border">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="h-6 w-24 rounded bg-gray-800" />
+            <div className="h-5 w-16 rounded bg-gray-800" />
+            <div className="h-5 w-20 rounded bg-gray-800" />
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="h-7 w-24 rounded bg-gray-800" />
+            <div className="h-7 w-20 rounded bg-gray-800" />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5 md:gap-4 mt-3.5 md:mt-4">
+          {[0, 1, 2, 3, 4, 5].map((idx) => (
+            <div key={idx} className="h-12 rounded-xl md:rounded bg-gray-900/60 border border-gray-800/70" />
+          ))}
+        </div>
+
+        <div className="mt-4 h-24 rounded-xl md:rounded-lg bg-gray-900/60 border border-crypto-border" />
+
+        <div className="mt-3 flex items-center justify-center gap-2 text-xs text-gray-500">
+          <span className="w-1.5 h-1.5 rounded-full bg-crypto-green animate-ping" />
+          正在同步实盘持仓数据...
+        </div>
+      </div>
+    );
   }
 
   // 注释：绘制空仓等待状态
@@ -449,7 +486,7 @@ export function LivePositionCard({
   }
 
   if (activeList.length === 0) {
-    return renderNoPosition();
+    return isLoading ? renderLoadingSkeleton() : renderNoPosition();
   }
 
   const currentPos = activeList.find((p) => p.symbol === selectedSymbol) || activeList[0];

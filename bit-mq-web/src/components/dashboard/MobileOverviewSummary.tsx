@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Wallet,
   ShieldAlert,
@@ -12,8 +12,7 @@ import {
   Sliders,
 } from 'lucide-react';
 import { StrategyStatusResponse } from '@/lib/modules/quant/models/response/strategyStatus.response';
-import { NetWorkController } from '@/lib/axios/NetWorkController';
-import { useModal } from '@/components/common/ModalContext';
+import { useStrategyToggle } from '@/hooks/useStrategyToggle';
 import { CopyButton } from '@/components/common/CopyButton';
 import type { DashboardMobileTab } from './MobileBottomNav';
 
@@ -47,72 +46,27 @@ export function MobileOverviewSummary({
   onSwitchTab,
   isKilling = false,
 }: Props) {
-  const modal = useModal();
-  const [togglingStrategy, setTogglingStrategy] = useState(false);
+  const strategyToggle = useStrategyToggle({ status, onUpdateStatus, onRefresh });
 
   const total = status?.totalBalance ?? 0.0;
   const available = status?.availableBalance ?? 0.0;
   const pnl = status?.todayPnl ?? 0.0;
   const pnlPct = (status?.todayPnlPct ?? 0.0) * 100;
   const isProfit = pnl >= 0;
-  const isRunning = status?.strategyStatus === 'RUNNING';
-
-  // 注释：停止策略前确认是否将现存仓位交还用户自主管理
-  // 时间：2026/12/03
-  // 作者：郭翰林
-  async function confirmStopWithPositions(): Promise<boolean> {
-    const activeCount = status?.activePositionsCount ?? 0;
-    if (!isRunning || activeCount <= 0) {
-      return true;
-    }
-    return modal.confirm({
-      title: '停止量化策略',
-      type: 'warning',
-      content: `当前仍有 ${activeCount} 笔活动持仓。停止后系统将撤销交易所止盈止损条件单，并停止自动开仓、自动止盈与自动止损，现有仓位需您自行手动管理。`,
-      confirmText: '停止并自主管理',
-      cancelText: '继续运行',
-    });
-  }
-
-  // 注释：处理移动端快捷启停策略切换
-  async function handleQuickToggleStrategy() {
-    const nextRunning = !isRunning;
-    // 停止且仍有持仓时，必须让用户明确知晓自动托管将被关闭
-    if (!(await confirmStopWithPositions())) {
-      return;
-    }
-    const targetStatus = nextRunning ? 'RUNNING' : 'STOPPED';
-    const targetState = nextRunning ? 'SCANNING' : 'STOPPED';
-    const targetDesc = nextRunning ? '动量与大模型多币种巡检中' : '策略已暂停/停止';
-
-    if (onUpdateStatus) {
-      onUpdateStatus((prev) =>
-        prev
-          ? {
-              ...prev,
-              strategyStatus: targetStatus,
-              currentState: targetState,
-              stateDescription: targetDesc,
-            }
-          : null
-      );
-    }
-
-    setTogglingStrategy(true);
-    try {
-      if (isRunning) {
-        await NetWorkController.stopStrategy();
-      } else {
-        await NetWorkController.startStrategy();
-      }
-      await onRefresh();
-    } catch (e: any) {
-      await modal.error('操作失败: ' + (e?.message || '未知错误'), '策略状态切换异常');
-      await onRefresh();
-    } finally {
-      setTogglingStrategy(false);
-    }
-  }
+  const isRunning = strategyToggle.displayRunning;
+  const isToggleDisabled = strategyToggle.isPending || !strategyToggle.isStatusReady;
+  const isToggleSpinning = strategyToggle.isToggling || !strategyToggle.isStatusReady;
+  // 切换过程中按钮配色跟随本次操作（启动绿 / 停止红），完成后回归真实状态
+  const isDangerAction = strategyToggle.isToggling
+    ? strategyToggle.pendingTarget === 'STOPPED'
+    : isRunning;
+  const toggleText = strategyToggle.isToggling
+    ? strategyToggle.pendingTarget === 'RUNNING'
+      ? '启动中'
+      : '停止中'
+    : isRunning
+    ? '暂停'
+    : '启动';
 
   // 注释：渲染 App 钱包总览英雄卡片
   function renderAssetHeroCard() {
@@ -200,20 +154,20 @@ export function MobileOverviewSummary({
 
         <button
           type="button"
-          onClick={handleQuickToggleStrategy}
-          disabled={togglingStrategy}
-          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white shadow transition-all shrink-0 active:scale-95 ${
-            isRunning ? 'bg-crypto-red hover:bg-red-600' : 'bg-crypto-green hover:bg-emerald-600'
+          onClick={strategyToggle.handleToggle}
+          disabled={isToggleDisabled}
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white shadow transition-all shrink-0 active:scale-95 disabled:opacity-70 disabled:cursor-not-allowed ${
+            isDangerAction ? 'bg-crypto-red hover:bg-red-600' : 'bg-crypto-green hover:bg-emerald-600'
           }`}
         >
-          {togglingStrategy ? (
+          {isToggleSpinning ? (
             <RefreshCw className="w-3.5 h-3.5 animate-spin" />
           ) : isRunning ? (
             <Pause className="w-3.5 h-3.5" />
           ) : (
             <Play className="w-3.5 h-3.5" />
           )}
-          <span>{isRunning ? '暂停' : '启动'}</span>
+          <span>{toggleText}</span>
         </button>
       </section>
     );
