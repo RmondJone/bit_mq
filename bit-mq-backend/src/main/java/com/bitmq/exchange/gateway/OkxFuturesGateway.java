@@ -240,6 +240,7 @@ public class OkxFuturesGateway implements ExchangeGateway {
                                 .liquidationPrice(parseDecimal(item.path("liqPx").asText("0")))
                                 .unrealizedPnl(parseDecimal(item.path("upl").asText("0")))
                                 .unrealizedPnlPct(parseDecimal(item.path("uplRatio").asText("0")))
+                                .openTime(parseOkxMillis(item.path("cTime").asText("")))
                                 .build());
                     }
                 }
@@ -1064,9 +1065,21 @@ public class OkxFuturesGateway implements ExchangeGateway {
             }
         }
 
+        // 单笔订单查询全程失败（API 超时/限流/网络异常）：绝不能据此判定未成交，也不能贸然撤单，
+        // 必须改用历史订单与成交流水做交叉确认，避免交易所已成交而本地误判失败形成孤儿仓
+        if (latestItem == null) {
+            OrderExecutionDetail crossConfirmed = crossConfirmOrderFilled(acc, instId, ordId, isSimulated);
+            if (crossConfirmed != null) {
+                return crossConfirmed;
+            }
+            log.warn("OKX 订单状态持续查询失败，判定为状态未知并交由对账确认: instId={}, ordId={}", instId, ordId);
+            return new OrderExecutionDetail(false, "UNKNOWN", null, BigDecimal.ZERO, null, null, null, null,
+                    "订单状态查询失败，暂无法确认是否成交");
+        }
+
         // 若 2 秒轮询结束仍处于 live / partially_filled，先撤单再做最终成交确认，避免卡单长期挂起冻结资金或延后成交
-        String currentState = latestItem != null ? latestItem.path("state").asText("") : "";
-        if ("live".equalsIgnoreCase(currentState) || "partially_filled".equalsIgnoreCase(currentState) || latestItem == null) {
+        String currentState = latestItem.path("state").asText("");
+        if ("live".equalsIgnoreCase(currentState) || "partially_filled".equalsIgnoreCase(currentState)) {
             cancelOrder(symbol, ordId);
             try {
                 Thread.sleep(150L);
@@ -1079,19 +1092,112 @@ public class OkxFuturesGateway implements ExchangeGateway {
             }
         }
 
-        if (latestItem != null) {
-            BigDecimal accFillSz = parseDecimal(latestItem.path("accFillSz").asText("0"));
-            BigDecimal avgPx = parseDecimal(latestItem.path("avgPx").asText("0"));
-            if (accFillSz.compareTo(BigDecimal.ZERO) > 0 && avgPx.compareTo(BigDecimal.ZERO) > 0) {
-                return buildFilledDetail(meta, latestItem);
-            }
-            String finalState = latestItem.path("state").asText("canceled");
-            return new OrderExecutionDetail(false, finalState, null, BigDecimal.ZERO, null, null, null, null,
-                    "市价单在等待窗口内未成交，已自动撤单 (state=" + finalState + ")");
+        BigDecimal accFillSz = parseDecimal(latestItem.path("accFillSz").asText("0"));
+        BigDecimal avgPx = parseDecimal(latestItem.path("avgPx").asText("0"));
+        if (accFillSz.compareTo(BigDecimal.ZERO) > 0 && avgPx.compareTo(BigDecimal.ZERO) > 0) {
+            return buildFilledDetail(meta, latestItem);
         }
 
-        return new OrderExecutionDetail(false, "UNKNOWN", null, BigDecimal.ZERO, null, null, null, null,
-                "未查询到 OKX 订单成交状态，判定未成交");
+        // 撤单/判定未成交前再做一次交叉确认，覆盖「撤单瞬间已成交」与「查询结果滞后」两种竞态
+        OrderExecutionDetail crossConfirmed = crossConfirmOrderFilled(acc, instId, ordId, isSimulated);
+        if (crossConfirmed != null) {
+            return crossConfirmed;
+        }
+
+        String finalState = latestItem.path("state").asText("canceled");
+        return new OrderExecutionDetail(false, finalState, null, BigDecimal.ZERO, null, null, null, null,
+                "市价单在等待窗口内未成交，已自动撤单 (state=" + finalState + ")");
+    }
+
+    /**
+     * 单笔订单查询不可用时，通过历史订单与成交流水交叉确认是否已成交。
+     * 返回 null 表示仍无法确认，调用方必须按「状态未知」处理，绝不能按「未成交」处理。
+     */
+    private OrderExecutionDetail crossConfirmOrderFilled(
+            ExchangeAccount acc,
+            String instId,
+            String ordId,
+            boolean isSimulated
+    ) {
+        InstrumentMeta meta = resolveInstrumentMeta(instId, isSimulated);
+        JsonNode historyItem = queryOrderNodeFromPath(acc,
+                "/api/v5/trade/orders-history?instType=SWAP&instId=" + instId + "&ordId=" + ordId);
+        if (historyItem != null) {
+            BigDecimal accFillSz = parseDecimal(historyItem.path("accFillSz").asText("0"));
+            BigDecimal avgPx = parseDecimal(historyItem.path("avgPx").asText("0"));
+            if (accFillSz.compareTo(BigDecimal.ZERO) > 0 && avgPx.compareTo(BigDecimal.ZERO) > 0) {
+                log.info("OKX 订单经历史订单交叉确认已成交: instId={}, ordId={}, avgPx={}", instId, ordId, avgPx);
+                return buildFilledDetail(meta, historyItem);
+            }
+        }
+        return buildDetailFromFills(acc, instId, ordId, meta);
+    }
+
+    private JsonNode queryOrderNodeFromPath(ExchangeAccount acc, String path) {
+        try {
+            Request req = buildSignedRequest(acc, "GET", path, null);
+            try (Response resp = httpClient.newCall(req).execute()) {
+                if (resp.isSuccessful() && resp.body() != null) {
+                    JsonNode root = objectMapper.readTree(resp.body().string());
+                    if ("0".equals(root.path("code").asText()) && root.path("data").isArray() && !root.path("data").isEmpty()) {
+                        return root.path("data").get(0);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("OKX 交叉确认订单查询失败: path={}, err={}", path, e.getMessage());
+        }
+        return null;
+    }
+
+    /**
+     * 以成交流水（/trade/fills）汇总成交均价、数量与手续费，作为订单状态查询失败时的兜底确认
+     */
+    private OrderExecutionDetail buildDetailFromFills(
+            ExchangeAccount acc,
+            String instId,
+            String ordId,
+            InstrumentMeta meta
+    ) {
+        String path = "/api/v5/trade/fills?instType=SWAP&instId=" + instId + "&ordId=" + ordId;
+        try {
+            Request req = buildSignedRequest(acc, "GET", path, null);
+            try (Response resp = httpClient.newCall(req).execute()) {
+                if (!resp.isSuccessful() || resp.body() == null) {
+                    return null;
+                }
+                JsonNode root = objectMapper.readTree(resp.body().string());
+                if (!"0".equals(root.path("code").asText()) || !root.path("data").isArray()) {
+                    return null;
+                }
+                BigDecimal totalContracts = BigDecimal.ZERO;
+                BigDecimal notional = BigDecimal.ZERO;
+                BigDecimal totalFee = BigDecimal.ZERO;
+                for (JsonNode fill : root.path("data")) {
+                    BigDecimal fillSz = parseDecimal(fill.path("fillSz").asText("0"));
+                    BigDecimal fillPx = parseDecimal(fill.path("fillPx").asText("0"));
+                    if (fillSz.compareTo(BigDecimal.ZERO) <= 0 || fillPx.compareTo(BigDecimal.ZERO) <= 0) {
+                        continue;
+                    }
+                    totalContracts = totalContracts.add(fillSz);
+                    notional = notional.add(fillSz.multiply(fillPx));
+                    totalFee = totalFee.add(parseDecimal(fill.path("fee").asText("0")).abs());
+                }
+                if (totalContracts.compareTo(BigDecimal.ZERO) <= 0) {
+                    return null;
+                }
+                BigDecimal avgPx = notional.divide(totalContracts, 8, RoundingMode.HALF_UP);
+                BigDecimal executedQty = contractsToCoinQty(meta, totalContracts);
+                BigDecimal cumQuote = avgPx.multiply(executedQty).setScale(4, RoundingMode.HALF_UP);
+                BigDecimal validFee = totalFee.compareTo(BigDecimal.ZERO) > 0 ? totalFee : null;
+                log.info("OKX 订单经成交流水交叉确认已成交: instId={}, ordId={}, avgPx={}, qty={}",
+                        instId, ordId, avgPx, executedQty);
+                return new OrderExecutionDetail(true, "filled", avgPx, executedQty, cumQuote, validFee, null, null, null);
+            }
+        } catch (Exception e) {
+            log.debug("OKX 成交流水交叉确认失败: instId={}, ordId={}, err={}", instId, ordId, e.getMessage());
+            return null;
+        }
     }
 
     private JsonNode querySingleOrderNode(ExchangeAccount acc, String instId, String ordId) {

@@ -42,6 +42,8 @@ public class LivePositionSyncService {
     private static final long FAILURE_COOLDOWN_MS = 5000L;
     private static final long EXTERNAL_CLOSE_GRACE_SECONDS = 5L;
     private static final int EXTERNAL_CLOSE_MISS_THRESHOLD = 2;
+    // 本地记录与交易所持仓开仓时间相差在此范围内才认定为「同一笔仓位被误关」，否则按新仓建档
+    private static final long SAME_POSITION_MAX_OPEN_TIME_DIFF_SECONDS = 120L;
 
     private final TradingPositionMapper tradingPositionMapper;
     private final PositionPnLCalculator pnlCalculator;
@@ -485,16 +487,26 @@ public class LivePositionSyncService {
         );
 
         TradingPosition target;
-        if (recentClosed != null && isRecentFalseClose(recentClosed, gatewayExchange)) {
+        boolean canRestoreClosed = recentClosed != null
+                && isSameExchangePosition(recentClosed, live)
+                && isRecentFalseClose(recentClosed, gatewayExchange);
+        if (canRestoreClosed) {
             recentClosed.setStatus("OPEN");
             recentClosed.setCloseTime(null);
+            // 仅当确认为同一笔仓位被误关时才恢复记录，且必须重置峰值/阶梯等风控状态，
+            // 否则旧仓位的历史峰值会让提前保本规则在新仓位上立刻误触发平仓
+            resetRiskStateForRestoredPosition(recentClosed);
             applyExchangeSnapshot(recentClosed, live);
+            if (isPositive(recentClosed.getEntryPrice()) && isPositive(recentClosed.getQuantity())) {
+                recentClosed.setOpenFee(pnlCalculator.calculateTakerFee(
+                        recentClosed.getEntryPrice(), recentClosed.getQuantity()));
+            }
             if (activeSlOrders != null) {
                 applyExchangeStopLossSnapshot(recentClosed, activeSlOrders);
             }
             tradingPositionMapper.updateById(recentClosed);
             target = recentClosed;
-            log.warn("【实盘双向对账】检测到交易所 {} {} ({}) 仍处于真实持仓，已自动恢复本地误关持仓 id={}",
+            log.warn("【实盘双向对账】检测到交易所 {} {} ({}) 仍处于真实持仓，已自动恢复本地误关持仓 id={} 并重置峰值风控状态",
                     gatewayExchange, normSymbol, side, recentClosed.getId());
         } else {
             TradingPosition newPos = new TradingPosition();
@@ -529,8 +541,40 @@ public class LivePositionSyncService {
         return target;
     }
 
+    /**
+     * 仅当本地记录与交易所持仓的开仓时间足够接近时，才认定为「同一笔仓位被本地误关」。
+     * 时间不一致说明是本地漏记的新开仓，必须新建记录，绝不能复用旧仓位的峰值/阶梯状态。
+     */
+    private boolean isSameExchangePosition(TradingPosition local, ExchangePositionInfo live) {
+        if (local == null || live == null || local.getOpenTime() == null || live.getOpenTime() == null) {
+            return false;
+        }
+        long diffSeconds = Math.abs(Duration.between(local.getOpenTime(), live.getOpenTime()).getSeconds());
+        return diffSeconds <= SAME_POSITION_MAX_OPEN_TIME_DIFF_SECONDS;
+    }
+
+    /**
+     * 恢复被误关持仓时重置全部峰值/阶梯风控状态，避免旧仓位历史峰值污染新持仓
+     */
+    private void resetRiskStateForRestoredPosition(TradingPosition pos) {
+        pos.setPeakPnlPct(BigDecimal.ZERO);
+        pos.setHighestLadderTier(BigDecimal.ZERO);
+        pos.setRetraceCount(0);
+        pos.setUnrealizedPnl(BigDecimal.ZERO);
+        pos.setUnrealizedPnlPct(BigDecimal.ZERO);
+        pos.setNetUnrealizedPnl(BigDecimal.ZERO);
+        pos.setNetUnrealizedPnlPct(BigDecimal.ZERO);
+    }
+
     private boolean isRecentFalseClose(TradingPosition closedPos, String exchangeType) {
-        if (tradeOrderMapper == null || closedPos.getCloseTime() == null) {
+        if (closedPos.getCloseTime() == null) {
+            return true;
+        }
+        // 平仓时间超过 24 小时的历史记录不再具备恢复价值
+        if (Duration.between(closedPos.getCloseTime(), LocalDateTime.now()).abs().toHours() > 24) {
+            return false;
+        }
+        if (tradeOrderMapper == null) {
             return true;
         }
         TradeOrder latestCloseOrder = tradeOrderMapper.selectOne(
@@ -542,16 +586,12 @@ public class LivePositionSyncService {
                         .orderByDesc(TradeOrder::getId)
                         .last("LIMIT 1")
         );
-        if (latestCloseOrder != null && "CANCELED".equalsIgnoreCase(latestCloseOrder.getStatus())) {
+        // 只有平仓单被撤单/未成交才属于误关；存在真实成交的平仓单说明交易所持仓是之后重新开的，
+        // 不能再把这条历史平仓单改写为 CANCELED，更不能复用它承载新仓位的风控状态
+        if (latestCloseOrder == null) {
             return true;
         }
-        // 即便本地还没来得及跑订单对账，只要交易所还有仓位就必须恢复；若有误记为 FILLED 的近时平仓单也顺手标为 CANCELED
-        if (latestCloseOrder != null && Duration.between(closedPos.getCloseTime(), LocalDateTime.now()).abs().toHours() <= 24) {
-            latestCloseOrder.setStatus("CANCELED");
-            tradeOrderMapper.updateById(latestCloseOrder);
-            return true;
-        }
-        return true;
+        return "CANCELED".equalsIgnoreCase(latestCloseOrder.getStatus());
     }
 
     private void handleMissingExchangePosition(ExchangeGateway gateway, TradingPosition pos) {

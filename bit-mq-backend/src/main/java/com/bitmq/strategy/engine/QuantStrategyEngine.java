@@ -1271,10 +1271,37 @@ public class QuantStrategyEngine {
                     ? result.getErrorMessage()
                     : "未知下单拒绝原因";
             log.warn("开仓下单未成功: symbol={}, error={}", symbol, errMsg);
+            if (isOrderStateUnknown(result)) {
+                // 查询失败不等于未成交：立即触发一次双向对账，确认交易所是否已真实成交并纳入风控托管，
+                // 避免出现「交易所有仓、本地无记录」的孤儿仓被后续同步逻辑误恢复
+                log.warn("【开仓状态未知】{} 交易所订单状态无法确认，立即触发双向对账确认仓位", symbol);
+                triggerImmediatePositionReconcile(gateway);
+                coinScanner.putCooldown(symbol, 15 * 1000L, "开仓状态未知，等待对账确认");
+                quantBrainService.markExecutionFailure(symbol, errMsg);
+                currentState.set(StrategyState.SCANNING);
+                return;
+            }
             long cooldownMs = isUnsupportedInstrumentError(errMsg) ? 10 * 60 * 1000L : 2 * 60 * 1000L;
             coinScanner.putCooldown(symbol, cooldownMs, "开仓下单失败: " + errMsg);
             quantBrainService.markExecutionFailure(symbol, errMsg);
             currentState.set(StrategyState.SCANNING);
+        }
+    }
+
+    private boolean isOrderStateUnknown(ExchangeOrderResult result) {
+        return result != null && "UNKNOWN".equalsIgnoreCase(result.getStatus());
+    }
+
+    /**
+     * 开仓结果无法确认时立即执行一次双向持仓对账，让交易所真实成交的仓位尽快纳入本地风控托管
+     */
+    private void triggerImmediatePositionReconcile(ExchangeGateway gateway) {
+        try {
+            List<TradingPosition> activePositions = new ArrayList<>(
+                    tradingPositionMapper.selectList(new LambdaQueryWrapper<TradingPosition>().eq(TradingPosition::getStatus, "OPEN")));
+            livePositionSyncService.syncPositions(gateway, activePositions, true);
+        } catch (Exception e) {
+            log.warn("【开仓状态未知】立即对账异常: {}", e.getMessage());
         }
     }
 

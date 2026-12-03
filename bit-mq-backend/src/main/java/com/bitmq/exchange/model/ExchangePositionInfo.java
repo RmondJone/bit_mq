@@ -7,6 +7,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 
 @Data
 @Builder
@@ -50,4 +51,7 @@ public class ExchangePositionInfo {
 
     @Schema(description = "未实现盈亏率 (如 0.12 表示 12%)")
     private BigDecimal unrealizedPnlPct;
+
+    @Schema(description = "交易所侧仓位开仓时间，用于区分是否为同一笔持仓")
+    private LocalDateTime openTime;
 }
