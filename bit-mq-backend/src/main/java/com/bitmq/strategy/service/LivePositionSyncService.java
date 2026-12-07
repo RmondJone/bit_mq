@@ -24,6 +24,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -520,7 +521,7 @@ public class LivePositionSyncService {
             BigDecimal estOpenFee = pnlCalculator.calculateTakerFee(newPos.getEntryPrice(), newPos.getQuantity());
             newPos.setOpenFee(estOpenFee);
             newPos.setAccumulatedFundingFee(BigDecimal.ZERO);
-            newPos.setLastFundingTime(LocalDateTime.now());
+            newPos.setLastFundingTime(LocalDateTime.now(ZoneOffset.UTC));
             newPos.setLeverage(live.getLeverage() != null && live.getLeverage() > 0 ? live.getLeverage() : 5);
             newPos.setPeakPnlPct(BigDecimal.ZERO);
             newPos.setHighestLadderTier(BigDecimal.ZERO);

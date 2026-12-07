@@ -407,6 +407,10 @@
 | 2026-12-07 | P0-1 | 取消「峰值 +5% → 跌破 +4% 提前保本」；阶梯激活由 +10% 改为 +5%；5% 首档止盈线为 5%（不减 1% 缓冲），10%+ 档位保持 `max(档位-1%, 峰值-2%)` | 已改，`compileJava` 通过 |
 | 2026-12-07 | P0-2 | 开仓空间门槛由固定 0.5% 改为 `max(0.5%, 止损价距 × 1.2)`；prompt 同步输出动态最小空间；下单前用最终杠杆再做一次空间二次校验 | 已改，`compileJava` 通过 |
 | 2026-12-07 | P0-3 | 新增 `t_llm_shadow_decision` 影子决策表；录制 LLM 原始信号、新旧门禁明细、prompt/原始返回；定时回填 1h/4h/24h 方向收益；新增 `GET /api/shadow/summary` 统计新旧门槛拦截效果与方向准确率 | 已改，`compileJava` 通过；启动时由 Flyway V17 建表 |
+| 2026-12-07 | P0-4 / B1 | 曾将冷却延长到 240/60/180 秒；用户反馈过于激进、会错过行情，**已回退到止损 60 分钟 / 止盈 15 分钟 / HOLD 60 秒**，仅保留 B3/D/E | 已回退，`compileJava` 通过 |
+| 2026-12-07 | P0-4 / B3 | 连续 3 笔自动亏损暂停开仓 2 小时；策略状态接口新增 `consecutiveLosses / lossPaused / lossPauseRemainingSeconds`，面板显示「连亏暂停 / 连亏 N 笔」 | 已改，前后端编译通过 |
+| 2026-12-07 | P0-4 / D | 资金费结算点由“开仓时间 +8h”改为 UTC 00/08/16；开仓前 30 分钟若费率不利直接拦截 | 已改，`compileJava` 通过 |
+| 2026-12-07 | P0-4 / E | 新增 `GET /api/order/cost-summary` 与前端「成本与换手」面板，统计手续费、资金费、净盈亏、成本占比、每笔成本、胜率、盈亏因子 | 已改，前后端编译通过 |
 
 > 注意：`LadderRetraceProfitRuleTest` 仍断言旧的 +10% 激活和 `BREAKEVEN_HIGH_PROTECT_CLOSE`，按 AGENT.md 未修改测试文件；运行 `./gradlew test` 会失败。
 

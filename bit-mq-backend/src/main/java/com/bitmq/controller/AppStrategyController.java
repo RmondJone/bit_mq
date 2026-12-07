@@ -238,6 +238,9 @@ public class AppStrategyController {
                 .closingSuccessCount(strategyEngine.getEmergencyClosingSuccessCount())
                 .closingFailedCount(strategyEngine.getEmergencyClosingFailedCount())
                 .closingResult(strategyEngine.getEmergencyClosingResult())
+                .consecutiveLosses(strategyEngine.getConsecutiveLosses())
+                .lossPaused(strategyEngine.isLossPaused())
+                .lossPauseRemainingSeconds(strategyEngine.getLossPauseRemainingSeconds())
                 .build();
 
         return Result.success(dto);

@@ -83,4 +83,13 @@ public class StrategyStatusResponseDto {
 
     @Schema(description = "最近一次紧急急停平仓结果摘要")
     private String closingResult;
+
+    @Schema(description = "当前连续自动亏损笔数")
+    private Integer consecutiveLosses;
+
+    @Schema(description = "是否处于连亏暂停开仓状态")
+    private Boolean lossPaused;
+
+    @Schema(description = "连亏暂停剩余秒数，0 表示未暂停")
+    private Long lossPauseRemainingSeconds;
 }

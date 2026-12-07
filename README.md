@@ -71,19 +71,21 @@ flowchart TD
    * 提示词严禁 `CHOPPY` 震荡市追单，取消旧版“放量突破豁免空间限制”漏洞，明确要求开仓方向距下一 `[强]` 阻击位空间 **`>= max(0.5%, 止损价距 × 1.2)`**（按最终杠杆动态计算），且拒绝中周期 `RSI > 72` 追高 / `RSI < 28` 地板追空。
 3. **多周期选币、节流与分级冷却**：
    * 依据最小选中周期动态节流（`1m→15s`、`5m→20s`、`15m→30s`、`1h→45s`、`4h/1d→60s`）；
-   * 分级冷却保护：**止损冷却 `60 分钟`**、**止盈/保本冷却 `15 分钟`**、**观望 `HOLD`/风控拦截冷却 `60 秒`**，见 [CandidateCoinScanner.java](bit-mq-backend/src/main/java/com/bitmq/strategy/scanner/CandidateCoinScanner.java)。
+   * 分级冷却保护：**止损冷却 `60 分钟`**、**止盈/保本冷却 `15 分钟`**、**观望 `HOLD`/风控拦截冷却 `60 秒`**，见 [CandidateCoinScanner.java](bit-mq-backend/src/main/java/com/bitmq/strategy/scanner/CandidateCoinScanner.java)；
+   * **资金费黑名单窗口**：UTC `00:00 / 08:00 / 16:00` 结算前 `30` 分钟内，若资金费率绝对值 `>= 0.01%` 且对开仓方向不利（做多遇正费率、做空遇负费率），代码门禁直接拦截开仓；
+   * **连亏暂停**：连续 `3` 笔自动平仓亏损后暂停新开仓 `2 小时`，任意一笔盈利后计数清零；状态面板会显示「连亏暂停」或「连亏 N 笔」。
 4. **代码层硬风控门禁（不轻信 LLM 主观打分）**：
    * 即使大模型给出 `>= 80%` 置信度，仍由 [QuantBrainService.java](bit-mq-backend/src/main/java/com/bitmq/brain/service/QuantBrainService.java#L496-L580) 的 `validateHardEntryRiskGates` 执行代码级硬校验：
      * 双模型模式需方向 100% 一致且各自与均值均 `>= 80%`；
      * `BlackSwanRiskGuard` 点差 `<= 0.3%`、杠杆 `1x~10x`；
      * `marketRegime` 为 `CHOPPY` 或 `EXTREME_VOLATILE` 直接拦截；
      * 大周期明确多/空排列时直接拦截逆势反向开单；
-     * 结构周期 `RSI > 70` 拦截追多、`RSI < 32` 拦截追空；
+     * 结构周期 `RSI > 72` 拦截追多、`RSI < 28` 拦截追空；
      * 通过 `findNearestStrongObstacleDistancePct` 实算距最近 `[强]` 支撑/阻力距离 `< max(0.5%, 止损价距 × 1.2)` 直接拦截；下单前还会用最终杠杆再做一次空间二次校验。
 5. **杠杆上限控制与面板驱动的硬止损（24 小时持续运行无日熔断阻断）**：
    * **杠杆双重约束**：面板配置的 `leverage` 作为最大杠杆上限（且系统风控封顶 `10x`），大模型给出的 `suggestedLeverage` 不可超过面板上限，同时受 [HardStopLossRule.java](bit-mq-backend/src/main/java/com/bitmq/strategy/rule/HardStopLossRule.java) 的 `resolveMaxSafeLeverageForAtr` 按 ATR 波动率二次收紧；
    * 止损严格按面板 `hardStopLossPct`（保证金净亏损，默认 `5%`）执行：`resolveExchangeStopLossPct` 预扣双边 Taker 手续费后换算为交易所止损触发价，**不再按 ATR 收紧止损**，确保面板设置 5% 就在净亏损 5% 附近触发；
-   * 策略引擎不设单日净回撤或连亏停机熔断，保持 24 小时全天候扫描捕捉市场机会（仅在黑天鹅点差/杠杆异常与单币种分级冷却期间跳过）。
+   * 策略引擎不设单日净回撤熔断，保持 24 小时全天候扫描捕捉市场机会（仅在黑天鹅点差/杠杆异常、单币种分级冷却与连亏暂停期间跳过）；**连续 3 笔自动平仓亏损会暂停新开仓 2 小时**。
 6. **动态槽位资金分配与 15% 安全垫**：
    * 自动扣除 **$15\%$ 或最低 $5\text{ USDT}$** 作为安全缓冲垫，剩余预算由可用槽位均分，单仓最低保证不低于 `minMarginAmount`（默认 `10 USDT`），见 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java)。
 
@@ -100,7 +102,7 @@ flowchart TD
 ```mermaid
 flowchart TD
     Tick(["每 1s 轮询 OPEN 持仓"]) --> FetchPrice["获取最新价格与资金费率，<br/>PositionPnLCalculator 计算净收益率 currentNetRoi<br/>(毛利 - 双边手续费 - 累计资金费) / 保证金"]
-    FetchPrice --> CheckFundingCycle{"距上次资金费结算是否满 8 小时?"}
+    FetchPrice --> CheckFundingCycle{"是否已跨过 UTC 00/08/16 资金费结算点?"}
     CheckFundingCycle -- 是 --> SettleFunding["执行资金费周期结算<br/>更新 accumulatedFundingFee"] --> UpdatePeak
     CheckFundingCycle -- 否 --> UpdatePeak["更新峰值 peakPnlPct = max(历史峰值, currentNetRoi)"]
 
@@ -232,8 +234,10 @@ flowchart TD
    * **预估平仓手续费**：盯盘期间按最新标记价动态预估平仓摩擦成本；
    * **实际平仓手续费**：平仓成交时确认，开平双边总手续费记入 `t_trade_order.fee`。
 2. **资金费率结算 (Funding Fee)**：
-   * 永续合约每 8 小时周期（UTC 00:00, 08:00, 16:00）自动对活动持仓执行资金费核算；
-   * 多头在正资金费率下扣款，空头获得补贴；累计值记入 `t_trading_position.accumulated_funding_fee`。
+   * 永续合约每 8 小时周期（UTC 00:00, 08:00, 16:00）自动对活动持仓执行资金费核算；结算点已对齐 UTC 边界，不再按“开仓时间 +8h”；
+   * 多头在正资金费率下扣款，空头获得补贴；累计值记入 `t_trading_position.accumulated_funding_fee`；
+   * 开仓前 30 分钟内若资金费率对开仓方向不利（做多正费率/做空负费率），代码门禁直接拦截；
+   * 前端仪表盘「订单」页新增 **「成本与换手」** 面板，汇总手续费、资金费、净盈亏、手续费/毛、资金费/毛与净/毛。
 3. **真实净收益核算公式**：
    $$\text{净收益 (Net PnL)} = \text{买卖价差毛盈亏} - \text{开仓手续费} - \text{预估平仓手续费} - \text{累计资金费用}$$
    $$\text{净收益率 (Net ROI)} = \frac{\text{净收益}}{\text{占用保证金 (marginAmount)}}$$

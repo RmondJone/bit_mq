@@ -3,6 +3,7 @@ package com.bitmq.controller;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.bitmq.common.response.Result;
+import com.bitmq.domain.dto.CostSummaryResponseDto;
 import com.bitmq.domain.dto.OrderHistoryParamDto;
 import com.bitmq.domain.dto.OrderHistoryResponseDto;
 import com.bitmq.domain.entity.TradeOrder;
@@ -14,15 +15,20 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.function.Function;
 
 @Tag(name = "历史开仓与平仓流水接口")
 @RestController
@@ -93,6 +99,85 @@ public class AppTradeHistoryController {
                 .build();
 
         return Result.success(dto);
+    }
+
+    @Operation(summary = "查询交易成本与换手汇总（只统计已平仓订单）")
+    @GetMapping("/cost-summary")
+    public Result<CostSummaryResponseDto> costSummary(@RequestParam(defaultValue = "5000") int limit) {
+        int size = Math.max(1, Math.min(10000, limit));
+        List<TradeOrder> orders = tradeOrderMapper.selectList(new LambdaQueryWrapper<TradeOrder>()
+                .eq(TradeOrder::getAction, "CLOSE")
+                .eq(TradeOrder::getStatus, "FILLED")
+                .orderByDesc(TradeOrder::getCreateTime)
+                .last("LIMIT " + size));
+        return Result.success(buildCostSummary(orders));
+    }
+
+    private CostSummaryResponseDto buildCostSummary(List<TradeOrder> orders) {
+        List<TradeOrder> rows = orders != null ? orders : List.of();
+        int n = rows.size();
+        BigDecimal gross = sumField(rows, TradeOrder::getRealizedPnl);
+        BigDecimal fee = sumField(rows, TradeOrder::getFee);
+        BigDecimal funding = sumField(rows, TradeOrder::getFundingFee);
+        BigDecimal net = sumField(rows, TradeOrder::getNetRealizedPnl);
+        BigDecimal absGross = gross.abs();
+
+        long winCount = 0;
+        BigDecimal winSum = BigDecimal.ZERO;
+        BigDecimal lossSum = BigDecimal.ZERO;
+        for (TradeOrder order : rows) {
+            BigDecimal pnl = order.getNetRealizedPnl();
+            if (pnl == null) {
+                continue;
+            }
+            if (pnl.compareTo(BigDecimal.ZERO) > 0) {
+                winCount++;
+                winSum = winSum.add(pnl);
+            } else {
+                lossSum = lossSum.add(pnl.abs());
+            }
+        }
+
+        BigDecimal avgFee = n > 0 ? fee.divide(BigDecimal.valueOf(n), 4, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+        BigDecimal avgFunding = n > 0 ? funding.divide(BigDecimal.valueOf(n), 4, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+        BigDecimal avgNet = n > 0 ? net.divide(BigDecimal.valueOf(n), 4, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+        Double winRate = n > 0 ? (double) winCount / n * 100.0 : null;
+        Double profitFactor = lossSum.compareTo(BigDecimal.ZERO) > 0
+                ? winSum.divide(lossSum, 4, RoundingMode.HALF_UP).doubleValue() : null;
+
+        return CostSummaryResponseDto.builder()
+                .totalClosedTrades((long) n)
+                .totalGrossPnl(gross)
+                .totalFee(fee)
+                .totalFundingFee(funding)
+                .totalNetPnl(net)
+                .feeToGrossPct(percentage(fee, absGross))
+                .fundingToGrossPct(percentage(funding, absGross))
+                .netToGrossPct(percentage(net, absGross))
+                .avgFeePerTrade(avgFee)
+                .avgFundingPerTrade(avgFunding)
+                .avgNetPnlPerTrade(avgNet)
+                .winRatePct(winRate)
+                .profitFactor(profitFactor)
+                .build();
+    }
+
+    private BigDecimal sumField(List<TradeOrder> rows, Function<TradeOrder, BigDecimal> getter) {
+        BigDecimal sum = BigDecimal.ZERO;
+        for (TradeOrder order : rows) {
+            BigDecimal value = getter.apply(order);
+            if (value != null) {
+                sum = sum.add(value);
+            }
+        }
+        return sum;
+    }
+
+    private Double percentage(BigDecimal numerator, BigDecimal denominator) {
+        if (denominator == null || denominator.compareTo(BigDecimal.ZERO) <= 0) {
+            return null;
+        }
+        return numerator.divide(denominator, 6, RoundingMode.HALF_UP).doubleValue() * 100.0;
     }
 
     private void fillMissingEntryPrices(List<TradeOrder> records) {

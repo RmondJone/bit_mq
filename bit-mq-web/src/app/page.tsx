@@ -8,6 +8,7 @@ import { StrategyControlPanel } from '@/components/dashboard/StrategyControlPane
 import { LlmBrainTerminal } from '@/components/dashboard/LlmBrainTerminal';
 import { ShadowEvaluationPanel } from '@/components/dashboard/ShadowEvaluationPanel';
 import { TradeHistoryTable } from '@/components/dashboard/TradeHistoryTable';
+import { CostSummaryPanel } from '@/components/dashboard/CostSummaryPanel';
 import { SystemSettingsModal } from '@/components/dashboard/SystemSettingsModal';
 import { MobileBottomNav, DashboardMobileTab } from '@/components/dashboard/MobileBottomNav';
 import { MobileOverviewSummary } from '@/components/dashboard/MobileOverviewSummary';
@@ -206,9 +207,12 @@ export default function DashboardPage() {
           <ShadowEvaluationPanel refreshTrigger={refreshTrigger} />
         </div>
 
-        {/* 历史开仓交易记录表格 */}
+        {/* 成本与换手汇总 + 历史开仓交易记录 */}
         <div className={mobileTab === 'orders' ? 'block' : 'hidden md:block'}>
-          <TradeHistoryTable key={refreshTrigger} />
+          <div className="space-y-4 md:space-y-6">
+            <CostSummaryPanel refreshTrigger={refreshTrigger} />
+            <TradeHistoryTable key={refreshTrigger} />
+          </div>
         </div>
       </main>
 

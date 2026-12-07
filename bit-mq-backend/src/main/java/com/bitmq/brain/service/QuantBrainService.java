@@ -34,7 +34,9 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
@@ -51,6 +53,8 @@ public class QuantBrainService {
     public static final int CONFIDENCE_THRESHOLD = 80;
     public static final int EXIT_CONFIDENCE_THRESHOLD = 75;
     private static final double ENTRY_MIN_SPACE_RR = 1.2; // 开仓空间至少为止损价距的 1.2 倍
+    private static final int FUNDING_ENTRY_BLACKOUT_MINUTES = 30; // 资金费结算前 30 分钟禁止向不利方向开仓
+    private static final BigDecimal FUNDING_ADVERSE_MIN_RATE = new BigDecimal("0.0001"); // 费率绝对值低于 0.01% 视为影响可忽略
     private static final BigDecimal LONG_RSI_OVERBOUGHT_LIMIT = new BigDecimal("72.0");
     private static final BigDecimal SHORT_RSI_OVERSOLD_LIMIT = new BigDecimal("28.0");
 
@@ -595,7 +599,12 @@ public class QuantBrainService {
                 }
             }
 
-            // 3. 近端 [强] 支撑/阻力空间硬校验: 要求 >= max(0.5%, 止损价距 × 1.2)
+            // 3. 临近资金费结算且费率对开仓方向不利时，拦截开仓
+            if (isNearAdverseFunding(snapshot, isLong)) {
+                return "临近 UTC 资金费结算且资金费率对开仓方向不利，硬风控拦截开仓";
+            }
+
+            // 4. 近端 [强] 支撑/阻力空间硬校验: 要求 >= max(0.5%, 止损价距 × 1.2)
             if (currentPrice.compareTo(BigDecimal.ZERO) > 0) {
                 double nearestStrongDist = promptBuilder.findNearestStrongObstacleDistancePct(mtfContext, currentPrice, isLong);
                 double requiredSpace = resolveRequiredEntrySpace(leverage, hardStopLossPct);
@@ -684,6 +693,43 @@ public class QuantBrainService {
                 .confidencePass(isConfidenceQualified(minConfidence))
                 .regimePass(regimePass)
                 .build();
+    }
+
+    /**
+     * 是否处于"资金费结算前 30 分钟 + 费率对开仓方向不利"的窗口。
+     * 做多在正费率下付款、做空在负费率下付款，这两种情况视为不利。
+     */
+    private boolean isNearAdverseFunding(MarketSnapshot snapshot, boolean isLong) {
+        if (snapshot == null || snapshot.getFundingRate() == null) {
+            return false;
+        }
+        BigDecimal rate = snapshot.getFundingRate();
+        if (rate.abs().compareTo(FUNDING_ADVERSE_MIN_RATE) < 0) {
+            return false;
+        }
+        boolean adverse = isLong
+                ? rate.compareTo(BigDecimal.ZERO) > 0
+                : rate.compareTo(BigDecimal.ZERO) < 0;
+        if (!adverse) {
+            return false;
+        }
+        LocalDateTime nowUtc = LocalDateTime.now(ZoneOffset.UTC);
+        LocalDateTime next = resolveNextFundingBoundaryUtc(nowUtc);
+        return Duration.between(nowUtc, next).toMinutes() <= FUNDING_ENTRY_BLACKOUT_MINUTES;
+    }
+
+    private LocalDateTime resolveNextFundingBoundaryUtc(LocalDateTime nowUtc) {
+        LocalDateTime dayStart = nowUtc.toLocalDate().atStartOfDay();
+        LocalDateTime next8 = dayStart.plusHours(8);
+        LocalDateTime next16 = dayStart.plusHours(16);
+        LocalDateTime next24 = dayStart.plusHours(24);
+        if (nowUtc.isBefore(next8)) {
+            return next8;
+        }
+        if (nowUtc.isBefore(next16)) {
+            return next16;
+        }
+        return next24;
     }
 
     private String resolveCombinedRegime(String regimeA, String regimeB) {

@@ -910,6 +910,15 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
       <div className="flex items-center gap-2 mb-4 text-sm font-bold text-gray-200">
         <Sliders className="w-4 h-4 text-yellow-500" />
         量化运行与风控参数
+        {status?.lossPaused ? (
+          <span className="ml-auto rounded-full border border-yellow-800/60 bg-yellow-950/30 px-2 py-0.5 text-[10px] font-mono font-normal text-yellow-400">
+            连亏暂停 {Math.max(1, Math.ceil((status.lossPauseRemainingSeconds ?? 0) / 60))}m
+          </span>
+        ) : (status?.consecutiveLosses ?? 0) > 0 ? (
+          <span className="ml-auto rounded-full border border-gray-700 bg-gray-800/60 px-2 py-0.5 text-[10px] font-mono font-normal text-gray-400">
+            连亏 {status?.consecutiveLosses} 笔
+          </span>
+        ) : null}
       </div>
 
       {renderMainToggle()}

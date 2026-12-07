@@ -47,6 +47,7 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -87,12 +88,17 @@ public class QuantStrategyEngine {
     private static final long STOP_LOSS_COOLDOWN_MS = 60 * 60 * 1000L; // 止损后冷却 60 分钟
     private static final long TAKE_PROFIT_COOLDOWN_MS = 15 * 60 * 1000L; // 止盈/保本后冷却 15 分钟
     private static final long HOLD_OR_INTERCEPT_COOLDOWN_MS = 60 * 1000L; // 观望/门禁拦截冷却 60 秒，维持快速轮巡
+    private static final int MAX_CONSECUTIVE_LOSSES = 3; // 连续自动亏损达到该笔数后暂停开仓
+    private static final long LOSS_PAUSE_MS = 2 * 60 * 60 * 1000L; // 连亏暂停 2 小时
     // 亏损退出只允许由面板止损线驱动，禁止 AI 动态离场在止损线之前提前砍仓
 
     private final AtomicReference<StrategyState> currentState = new AtomicReference<>(StrategyState.IDLE);
     private volatile long lastTradeScanTime = 0L;
     private volatile long lastSuccessfulOpenTimeMs = 0L;
     private final ConcurrentHashMap<Long, Long> lastLadderSnapshotMs = new ConcurrentHashMap<>();
+    // 连亏保护：连续自动平仓亏损达到阈值后暂停新开仓
+    private final AtomicInteger consecutiveLosses = new AtomicInteger(0);
+    private volatile long lossPauseUntilMs = 0L;
 
     // 紧急急停后台平仓状态：用于幂等控制与前端进度展示
     private final AtomicBoolean emergencyClosing = new AtomicBoolean(false);
@@ -175,6 +181,18 @@ public class QuantStrategyEngine {
         return currentState.get();
     }
 
+    public int getConsecutiveLosses() {
+        return consecutiveLosses.get();
+    }
+
+    public boolean isLossPaused() {
+        return lossPauseUntilMs > System.currentTimeMillis();
+    }
+
+    public long getLossPauseRemainingSeconds() {
+        return Math.max(0L, (lossPauseUntilMs - System.currentTimeMillis()) / 1000L);
+    }
+
     public synchronized void startStrategy() {
         if (emergencyClosing.get()) {
             throw new BusinessException("紧急平仓进行中，请等待平仓完成后再启动策略");
@@ -186,6 +204,8 @@ public class QuantStrategyEngine {
                 .set(StrategyConfig::getCircuitBreakerActive, 0));
         StrategyConfig config = getOrCreateConfig();
         lastTradeScanTime = 0L;
+        consecutiveLosses.set(0);
+        lossPauseUntilMs = 0L;
         currentState.set(StrategyState.SCANNING);
         if (config.getTargetSymbols() != null && !config.getTargetSymbols().trim().isEmpty()) {
             marketWebSocketClient.registerSymbols(Arrays.asList(config.getTargetSymbols().split(",")));
@@ -813,19 +833,23 @@ public class QuantStrategyEngine {
         MarketSnapshot snapshot = marketDataService.getSnapshot(symbol);
         BigDecimal fundingRate = (snapshot != null && snapshot.getFundingRate() != null) ? snapshot.getFundingRate() : BigDecimal.ZERO;
 
-        // 资金费率 8 小时周期性结算检查
-        LocalDateTime now = LocalDateTime.now();
+        // 资金费率按 UTC 00:00 / 08:00 / 16:00 周期性结算（而不是"开仓时间 + 8h"）
+        LocalDateTime nowUtc = LocalDateTime.now(ZoneOffset.UTC);
+        LocalDateTime lastFundingBoundary = resolveLastFundingBoundaryUtc(nowUtc);
         if (position.getLastFundingTime() == null) {
-            position.setLastFundingTime(position.getOpenTime() != null ? position.getOpenTime() : now);
-        } else if (position.getLastFundingTime().plusHours(8).isBefore(now)) {
+            position.setLastFundingTime(nowUtc);
+        } else if (position.getLastFundingTime().isAfter(nowUtc)) {
+            // 兼容旧数据：历史版本按系统时区写入，可能比 UTC "超前"，先归一到当前 UTC
+            position.setLastFundingTime(nowUtc);
+        } else if (position.getLastFundingTime().isBefore(lastFundingBoundary)) {
             BigDecimal singleFundingFee = pnlCalculator.calculateSingleFundingSettlement(
                     position.getSide(), currentPrice, position.getQuantity(), fundingRate
             );
             BigDecimal currentAccumulated = position.getAccumulatedFundingFee() != null ? position.getAccumulatedFundingFee() : BigDecimal.ZERO;
             position.setAccumulatedFundingFee(currentAccumulated.add(singleFundingFee));
-            position.setLastFundingTime(now);
-            log.info("【资金费率周期结算】交易对: {}, 费率: {}%, 本次结算金额: {} USDT, 累计资金费: {} USDT",
-                    symbol, fundingRate.multiply(BigDecimal.valueOf(100)), singleFundingFee, position.getAccumulatedFundingFee());
+            position.setLastFundingTime(lastFundingBoundary);
+            log.info("【资金费率周期结算】交易对: {}, 结算点: {} UTC, 费率: {}%, 本次结算金额: {} USDT, 累计资金费: {} USDT",
+                    symbol, lastFundingBoundary, fundingRate.multiply(BigDecimal.valueOf(100)), singleFundingFee, position.getAccumulatedFundingFee());
         }
 
         // 计算毛利、预估平仓手续费、累计资金费及真实净收益率（直接使用交易所同步回来的真实未实现盈亏）
@@ -893,11 +917,30 @@ public class QuantStrategyEngine {
         tradingPositionMapper.updateById(position);
     }
 
+    private LocalDateTime resolveLastFundingBoundaryUtc(LocalDateTime nowUtc) {
+        LocalDateTime dayStart = nowUtc.toLocalDate().atStartOfDay();
+        LocalDateTime last = dayStart.minusHours(8);
+        if (!dayStart.isAfter(nowUtc)) {
+            last = dayStart;
+        }
+        if (!dayStart.plusHours(8).isAfter(nowUtc)) {
+            last = dayStart.plusHours(8);
+        }
+        if (!dayStart.plusHours(16).isAfter(nowUtc)) {
+            last = dayStart.plusHours(16);
+        }
+        return last;
+    }
+
     private void scanAndExecuteNewTrade(ExchangeGateway gateway, StrategyConfig config, Set<String> holdingSymbols) {
         if (config.getTargetSymbols() == null || config.getTargetSymbols().trim().isEmpty()) {
             return;
         }
         long now = System.currentTimeMillis();
+        if (lossPauseUntilMs > now) {
+            log.debug("【连亏暂停】连续亏损保护生效中，暂停新开仓，剩余 {} 秒", (lossPauseUntilMs - now) / 1000);
+            return;
+        }
         if (lastSuccessfulOpenTimeMs > 0 && (now - lastSuccessfulOpenTimeMs) < GLOBAL_OPEN_MIN_INTERVAL_MS) {
             return;
         }
@@ -1188,7 +1231,7 @@ public class QuantStrategyEngine {
             newPos.setMarginAmount(actualMargin);
             newPos.setOpenFee(openFee);
             newPos.setAccumulatedFundingFee(BigDecimal.ZERO);
-            newPos.setLastFundingTime(LocalDateTime.now());
+            newPos.setLastFundingTime(LocalDateTime.now(ZoneOffset.UTC));
             newPos.setLeverage(actualLeverage);
             newPos.setLiquidationPrice(actualLiqPrice);
             newPos.setUnrealizedPnl(actualUpl);
@@ -1398,6 +1441,7 @@ public class QuantStrategyEngine {
                 : (position.getUnrealizedPnlPct() != null ? position.getUnrealizedPnlPct() : BigDecimal.ZERO);
 
         BigDecimal netRealizedPnl = grossRealizedPnl.subtract(totalFee).subtract(accumulatedFunding).setScale(4, RoundingMode.HALF_UP);
+        updateLossStreak(reason, netRealizedPnl);
         BigDecimal netRealizedPnlPct = (position.getMarginAmount() != null && position.getMarginAmount().compareTo(BigDecimal.ZERO) > 0)
                 ? netRealizedPnl.divide(position.getMarginAmount(), 4, RoundingMode.HALF_UP)
                 : BigDecimal.ZERO;
@@ -1440,6 +1484,38 @@ public class QuantStrategyEngine {
                 netRealizedPnlPct.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP),
                 totalFee, accumulatedFunding);
         return true;
+    }
+
+    /**
+     * 更新连续亏损计数；连续自动亏损达到阈值后暂停新开仓。
+     * 只统计自动止损/止盈平仓，手动平仓与急停不计入。
+     */
+    private void updateLossStreak(String reason, BigDecimal netPnl) {
+        if (!isAutoExitReason(reason) || netPnl == null) {
+            return;
+        }
+        if (netPnl.compareTo(BigDecimal.ZERO) < 0) {
+            int losses = consecutiveLosses.incrementAndGet();
+            if (losses >= MAX_CONSECUTIVE_LOSSES) {
+                lossPauseUntilMs = System.currentTimeMillis() + LOSS_PAUSE_MS;
+                consecutiveLosses.set(0);
+                log.warn("【连亏暂停】连续 {} 笔自动平仓亏损，暂停新开仓 {} 分钟",
+                        MAX_CONSECUTIVE_LOSSES, LOSS_PAUSE_MS / 60_000);
+            } else {
+                log.info("【连亏计数】当前连续亏损 {} 笔，达到 {} 笔将暂停开仓", losses, MAX_CONSECUTIVE_LOSSES);
+            }
+        } else {
+            consecutiveLosses.set(0);
+        }
+    }
+
+    private boolean isAutoExitReason(String reason) {
+        if (reason == null) {
+            return false;
+        }
+        return reason.startsWith("STOP_LOSS")
+                || reason.startsWith("LADDER_TAKE_PROFIT")
+                || reason.startsWith("BREAKEVEN");
     }
 
     private ExchangePositionInfo fetchLivePositionAfterOpen(ExchangeGateway gateway, String symbol) {

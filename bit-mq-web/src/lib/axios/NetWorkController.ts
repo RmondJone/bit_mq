@@ -26,6 +26,7 @@ import { StrategyStatusResponse } from '../modules/quant/models/response/strateg
 import { LivePositionResponse } from '../modules/quant/models/response/livePosition.response';
 import { ExchangeAccountResponse } from '../modules/quant/models/response/exchangeAccount.response';
 import { OrderHistoryResponse } from '../modules/quant/models/response/orderHistory.response';
+import type { CostSummaryResponse } from '../modules/quant/models/response/costSummary.response';
 import { SystemConfigListResponse } from '../modules/quant/models/response/systemConfig.response';
 import { LlmDecisionResponse, LlmDecisionLogListResponse } from '../modules/quant/models/response/llmDecision.response';
 import { LlmDecisionPageResponse } from '../modules/quant/models/response/llmDecisionPage.response';
@@ -147,6 +148,11 @@ export class NetWorkController {
   /// 注释：获取大模型思考日志
   static async getLlmDecisionHistory(): Promise<ApiResponse<LlmDecisionLogListResponse>> {
     return get<LlmDecisionLogListResponse>('/api/brain/history');
+  }
+
+  /// 注释：查询交易成本与换手汇总（只统计已平仓订单）
+  static async getCostSummary(limit = 5000): Promise<ApiResponse<CostSummaryResponse>> {
+    return get<CostSummaryResponse>('/api/order/cost-summary', { params: { limit } });
   }
 
   /// 注释：获取影子决策汇总统计（真实 LLM 信号的方向收益与新旧门禁对比）

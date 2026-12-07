@@ -22,4 +22,7 @@ export interface StrategyStatusResponse {
   closingSuccessCount?: number;
   closingFailedCount?: number;
   closingResult?: string;
+  consecutiveLosses?: number;
+  lossPaused?: boolean;
+  lossPauseRemainingSeconds?: number;
 }
