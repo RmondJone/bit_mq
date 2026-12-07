@@ -1,6 +1,7 @@
 package com.bitmq.domain.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -100,21 +101,27 @@ public class LlmShadowDecision implements Serializable {
     private Long latencyMs;
 
     @Schema(description = "1h 后方向收益 (比例, 空头已取正)")
+    @TableField("forward_1h_pct")
     private BigDecimal forward1hPct;
 
     @Schema(description = "4h 后方向收益")
+    @TableField("forward_4h_pct")
     private BigDecimal forward4hPct;
 
     @Schema(description = "24h 后方向收益")
+    @TableField("forward_24h_pct")
     private BigDecimal forward24hPct;
 
     @Schema(description = "1h 方向是否正确: 1-是, 0-否")
+    @TableField("correct_1h")
     private Integer correct1h;
 
     @Schema(description = "4h 方向是否正确: 1-是, 0-否")
+    @TableField("correct_4h")
     private Integer correct4h;
 
     @Schema(description = "24h 方向是否正确: 1-是, 0-否")
+    @TableField("correct_24h")
     private Integer correct24h;
 
     @Schema(description = "影子评估完成时间")
