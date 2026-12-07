@@ -6,6 +6,7 @@ import { OverviewHeader } from '@/components/dashboard/OverviewHeader';
 import { LivePositionCard } from '@/components/dashboard/LivePositionCard';
 import { StrategyControlPanel } from '@/components/dashboard/StrategyControlPanel';
 import { LlmBrainTerminal } from '@/components/dashboard/LlmBrainTerminal';
+import { ShadowEvaluationPanel } from '@/components/dashboard/ShadowEvaluationPanel';
 import { TradeHistoryTable } from '@/components/dashboard/TradeHistoryTable';
 import { SystemSettingsModal } from '@/components/dashboard/SystemSettingsModal';
 import { MobileBottomNav, DashboardMobileTab } from '@/components/dashboard/MobileBottomNav';
@@ -198,6 +199,11 @@ export default function DashboardPage() {
               />
             </div>
           </div>
+        </div>
+
+        {/* LLM 影子评估：真实决策的方向收益与新旧门禁对比（桌面端常驻，移动端在 AI 大脑标签下） */}
+        <div className={mobileTab === 'brain' ? 'block' : 'hidden md:block'}>
+          <ShadowEvaluationPanel refreshTrigger={refreshTrigger} />
         </div>
 
         {/* 历史开仓交易记录表格 */}

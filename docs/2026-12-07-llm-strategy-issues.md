@@ -406,5 +406,58 @@
 |---|---|---|---|
 | 2026-12-07 | P0-1 | 取消「峰值 +5% → 跌破 +4% 提前保本」；阶梯激活由 +10% 改为 +5%；5% 首档止盈线为 5%（不减 1% 缓冲），10%+ 档位保持 `max(档位-1%, 峰值-2%)` | 已改，`compileJava` 通过 |
 | 2026-12-07 | P0-2 | 开仓空间门槛由固定 0.5% 改为 `max(0.5%, 止损价距 × 1.2)`；prompt 同步输出动态最小空间；下单前用最终杠杆再做一次空间二次校验 | 已改，`compileJava` 通过 |
+| 2026-12-07 | P0-3 | 新增 `t_llm_shadow_decision` 影子决策表；录制 LLM 原始信号、新旧门禁明细、prompt/原始返回；定时回填 1h/4h/24h 方向收益；新增 `GET /api/shadow/summary` 统计新旧门槛拦截效果与方向准确率 | 已改，`compileJava` 通过；启动时由 Flyway V17 建表 |
 
 > 注意：`LadderRetraceProfitRuleTest` 仍断言旧的 +10% 激活和 `BREAKEVEN_HIGH_PROTECT_CLOSE`，按 AGENT.md 未修改测试文件；运行 `./gradlew test` 会失败。
+
+---
+
+## 11. 影子评估使用说明
+
+### 11.1 数据表
+
+`t_llm_shadow_decision` 由 Flyway `V17__add_llm_shadow_decision.sql` 创建。关键字段：
+
+| 字段 | 含义 |
+|---|---|
+| `decision` | **LLM 原始信号**（BUY_LONG / SELL_SHORT / HOLD / CLOSE），不是被门禁降级后的最终动作 |
+| `overall_pass` | 该信号是否被综合门禁放行：1-放行，0-拦截 |
+| `old_space_pass` | 旧 0.5% 空间门槛是否放行 |
+| `new_space_pass` | 新动态门槛是否放行 |
+| `nearest_strong_dist_pct` | 距最近 [强] 阻击位距离，-1 表示 8% 内无强位 |
+| `stop_price_pct` | 按最终杠杆换算的止损价距 |
+| `forward_1h/4h/24h_pct` | 后续方向收益（比例，空头已取正） |
+| `correct_1h/4h/24h` | 方向是否正确，HOLD 为空 |
+| `prompt` / `raw_response` / `market_context_json` | 仅方向性决策保存完整内容，HOLD 只存最小字段以控制表体积 |
+
+### 11.2 接口
+
+| 接口 | 用途 |
+|---|---|
+| `GET /api/shadow/list?limit=50&directionalOnly=true` | 最近 N 条影子决策；默认只返回 BUY_LONG/SELL_SHORT，传 `directionalOnly=false` 可包含 HOLD |
+| `GET /api/shadow/summary?limit=2000` | 汇总：旧/新门槛放行数、被新门槛额外拦截数、拦截样本与放行样本的 1h/4h/24h 平均方向收益、方向准确率 |
+
+### 11.3 怎么读
+
+- `blockedByNewGateCount`：旧门槛放行、新门槛拦掉的信号数量；
+- `blockedAvgForward*Pct`：被新门槛拦掉的信号，后续平均方向收益；**如果显著低于 `allowedAvgForward*Pct`，说明新门槛拦得对**；
+- `accuracy*Pct`：方向性决策在 1h/4h/24h 的方向准确率；
+- `evaluatedCount`：已完成 1h/4h/24h 回填的样本数。
+
+### 11.4 局限
+
+- 影子评估只记录**方向收益**，不模拟具体止盈止损；P0-1 的新旧离场规则对比，需要用录制的 `decision_time/decision_price` + 历史 K 线离线回放。
+- 1h/4h/24h 收益按"目标时间点之前最后一根已收盘 1h K 线收盘价"近似，不是精确到秒的成交价。
+- 评估任务每 5 分钟运行一次，回看最近 7 天；24h 收益要等决策满 24 小时才会回填。
+- 方向性决策才保存完整 `prompt` / `raw_response` / `market_context_json`；HOLD 只存最小字段，避免表体积失控。
+- 需要先在线上/模拟盘跑一段时间积累样本，样本量足够后再看汇总，不要用前几天的少量数据下结论。
+
+### 11.5 前端面板
+
+仪表盘新增「LLM 影子评估」卡片（`src/components/dashboard/ShadowEvaluationPanel.tsx`）：
+
+- 桌面端常驻在「策略 / AI 大脑」下方，移动端在「AI 大脑」标签下展示；
+- 顶部 4 个指标：样本进度、24h 方向准确率、新门槛额外拦截数、拦截 vs 放行 24h 平均收益；
+- 中部对比条：1h / 4h / 24h 三个维度的拦截样本与放行样本平均方向收益；
+- 底部明细表：最近 50 条方向性决策，含旧/新门槛、综合门禁、1h/4h/24h 收益、24h 方向、强位距离、拦截原因；
+- 60 秒静默轮询，支持手动刷新；全局手动刷新也会触发重新拉取。

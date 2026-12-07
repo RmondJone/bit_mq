@@ -33,6 +33,8 @@ import { CheckLlmResponse, CodePlanQuotaInfo } from '../modules/quant/models/res
 import { CheckExchangeResponse, ExchangeAccountInfo } from '../modules/quant/models/response/checkExchange.response';
 import { MarketSymbolResponse } from '../modules/quant/models/response/marketSymbol.response';
 import { PositionLlmTraceResponse } from '../modules/quant/models/response/positionLlmTrace.response';
+import type { ShadowSummaryResponse } from '../modules/shadow/models/response/shadowSummary.response';
+import type { ShadowDecisionListResponse } from '../modules/shadow/models/response/shadowDecision.response';
 
 export class NetWorkController {
 
@@ -145,6 +147,16 @@ export class NetWorkController {
   /// 注释：获取大模型思考日志
   static async getLlmDecisionHistory(): Promise<ApiResponse<LlmDecisionLogListResponse>> {
     return get<LlmDecisionLogListResponse>('/api/brain/history');
+  }
+
+  /// 注释：获取影子决策汇总统计（真实 LLM 信号的方向收益与新旧门禁对比）
+  static async getShadowSummary(limit = 2000): Promise<ApiResponse<ShadowSummaryResponse>> {
+    return get<ShadowSummaryResponse>('/api/shadow/summary', { params: { limit } });
+  }
+
+  /// 注释：获取最近的影子决策明细
+  static async getShadowList(limit = 50): Promise<ApiResponse<ShadowDecisionListResponse>> {
+    return get<ShadowDecisionListResponse>('/api/shadow/list', { params: { limit } });
   }
 
   /// 注释：检测大模型是否可用及查询Code Plan额度

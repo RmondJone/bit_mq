@@ -14,6 +14,7 @@ import com.bitmq.brain.prompt.QuantPromptBuilder;
 import com.bitmq.brain.util.LlmModelUtil;
 import com.bitmq.common.exception.BusinessException;
 import com.bitmq.common.response.ResultCode;
+import com.bitmq.domain.dto.ShadowGateDetailDto;
 import com.bitmq.domain.entity.LlmDecisionLog;
 import com.bitmq.domain.entity.StrategyConfig;
 import com.bitmq.mapper.LlmDecisionLogMapper;
@@ -81,6 +82,7 @@ public class QuantBrainService {
     private final LlmDecisionLogMapper decisionLogMapper;
     private final StrategyConfigMapper strategyConfigMapper;
     private final ObjectMapper objectMapper;
+    private final LlmShadowDecisionService shadowDecisionService;
 
     // 内存中缓存最新一次推演结果，供 WebSocket 实时遥测流毫秒级获取
     private final AtomicReference<LlmDecisionDto> latestDecisionCache = new AtomicReference<>();
@@ -268,6 +270,11 @@ public class QuantBrainService {
 
         Object logContext = mtfContext != null ? mtfContext : snapshot;
         saveDecisionLog(provider, provider, symbol, logContext, decision, passed, interceptReason, latency);
+        ShadowGateDetailDto shadowGate = buildShadowGateDetail(originalDecision, decision, snapshot, mtfContext,
+                guardedLeverage, hardStopLossRule.resolveHardStopLossPct(config), decision.getConfidence());
+        shadowDecisionService.record(provider, symbol, originalDecision, decision, snapshot, mtfContext,
+                guardedLeverage, decision.getConfidence(), hardStopLossRule.resolveHardStopLossPct(config),
+                passed, interceptReason, latency, shadowGate);
         return decision;
     }
 
@@ -375,6 +382,12 @@ public class QuantBrainService {
         Object logContext = mtfContext != null ? mtfContext : snapshot;
         saveDecisionLog(providerLabel, "Dual-CrossValidate(" + providerA + "," + providerB + ")",
                 symbol, logContext, finalResult, passed, interceptReason, latency);
+        String shadowSignal = directionAgreed ? decisionA.getDecision() : "HOLD";
+        ShadowGateDetailDto shadowGate = buildShadowGateDetail(shadowSignal, finalResult, snapshot, mtfContext,
+                suggestedLeverage, hardStopLossRule.resolveHardStopLossPct(config), minConfidence);
+        shadowDecisionService.record(providerLabel, symbol, shadowSignal, finalResult, snapshot, mtfContext,
+                suggestedLeverage, minConfidence, hardStopLossRule.resolveHardStopLossPct(config),
+                passed, interceptReason, latency, shadowGate);
 
         return finalResult;
     }
@@ -633,6 +646,44 @@ public class QuantBrainService {
                     nearest * 100.0, required * 100.0);
         }
         return null;
+    }
+
+    /**
+     * 构建影子评估门禁明细：同时计算旧 0.5% 门槛与新动态门槛的放行结果，
+     * 便于后续统计"新门槛拦掉的单是否真的更差"。
+     */
+    private ShadowGateDetailDto buildShadowGateDetail(String signalDecision, LlmDecisionDto decision,
+                                                       MarketSnapshot snapshot,
+                                                       MultiTimeframeMarketContext mtfContext, int leverage,
+                                                       BigDecimal hardStopLossPct, int minConfidence) {
+        BigDecimal price = snapshot != null ? snapshot.getCurrentPrice() : null;
+        boolean isLong = "BUY_LONG".equalsIgnoreCase(signalDecision);
+        boolean isShort = "SELL_SHORT".equalsIgnoreCase(signalDecision);
+        double nearest = -1.0;
+        if (price != null && price.compareTo(BigDecimal.ZERO) > 0 && (isLong || isShort)) {
+            nearest = promptBuilder.findNearestStrongObstacleDistancePct(mtfContext, price, isLong);
+        }
+        double oldRequired = QuantPromptBuilder.MIN_STRONG_SPACE_RATIO;
+        double newRequired = resolveRequiredEntrySpace(leverage, hardStopLossPct);
+        boolean oldPass = nearest < 0 || nearest >= oldRequired;
+        boolean newPass = nearest < 0 || nearest >= newRequired;
+        double stopPricePct = 0.0;
+        if (leverage > 0 && hardStopLossPct != null && hardStopLossPct.compareTo(BigDecimal.ZERO) > 0) {
+            stopPricePct = hardStopLossRule.resolveExchangeStopLossPct(leverage, hardStopLossPct).doubleValue() / leverage;
+        }
+        String regime = decision.getMarketRegime() != null
+                ? decision.getMarketRegime().trim().toUpperCase() : "";
+        boolean regimePass = !"CHOPPY".equals(regime) && !"EXTREME_VOLATILE".equals(regime);
+        return ShadowGateDetailDto.builder()
+                .stopPricePct(BigDecimal.valueOf(stopPricePct).setScale(6, RoundingMode.HALF_UP))
+                .oldRequiredSpacePct(BigDecimal.valueOf(oldRequired).setScale(6, RoundingMode.HALF_UP))
+                .newRequiredSpacePct(BigDecimal.valueOf(newRequired).setScale(6, RoundingMode.HALF_UP))
+                .nearestStrongDistPct(BigDecimal.valueOf(nearest).setScale(6, RoundingMode.HALF_UP))
+                .oldSpacePass(oldPass)
+                .newSpacePass(newPass)
+                .confidencePass(isConfidenceQualified(minConfidence))
+                .regimePass(regimePass)
+                .build();
     }
 
     private String resolveCombinedRegime(String regimeA, String regimeB) {

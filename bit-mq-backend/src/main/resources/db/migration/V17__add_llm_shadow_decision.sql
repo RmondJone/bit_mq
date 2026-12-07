@@ -1,0 +1,43 @@
+-- V17: LLM 决策影子评估表
+-- 用途: 记录每次 LLM 决策时的行情/门禁快照，并在后续 1h/4h/24h 回填方向收益，
+--       用于验证真实 LLM 信号的 edge，以及对比旧 0.5% 门槛与新动态门槛的过滤效果。
+
+CREATE TABLE IF NOT EXISTS `t_llm_shadow_decision` (
+    `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+    `provider` VARCHAR(64) NOT NULL COMMENT '模型/引擎标识',
+    `symbol` VARCHAR(32) NOT NULL COMMENT '目标币种',
+    `decision` VARCHAR(16) NOT NULL COMMENT 'BUY_LONG, SELL_SHORT, HOLD, CLOSE',
+    `confidence` INT NOT NULL DEFAULT 0 COMMENT '决策置信度',
+    `min_confidence` INT DEFAULT NULL COMMENT '双模型最低置信度 (单模型同 confidence)',
+    `market_regime` VARCHAR(32) DEFAULT NULL COMMENT '市场体制',
+    `decision_price` DECIMAL(24,8) DEFAULT NULL COMMENT '决策时价格',
+    `atr` DECIMAL(24,8) DEFAULT NULL COMMENT '1h ATR(14)',
+    `leverage` INT DEFAULT NULL COMMENT '决策时杠杆',
+    `hard_stop_pct` DECIMAL(10,6) DEFAULT NULL COMMENT '面板硬止损比例 (保证金口径)',
+    `stop_price_pct` DECIMAL(10,6) DEFAULT NULL COMMENT '止损价距 (价格比例)',
+    `old_required_space_pct` DECIMAL(10,6) DEFAULT NULL COMMENT '旧空间门槛 0.5%',
+    `new_required_space_pct` DECIMAL(10,6) DEFAULT NULL COMMENT '新动态空间门槛',
+    `nearest_strong_dist_pct` DECIMAL(10,6) DEFAULT NULL COMMENT '距最近[强]阻击位距离, -1=无',
+    `old_space_pass` TINYINT(1) DEFAULT NULL COMMENT '旧 0.5% 门槛是否放行',
+    `new_space_pass` TINYINT(1) DEFAULT NULL COMMENT '新动态门槛是否放行',
+    `confidence_pass` TINYINT(1) DEFAULT NULL COMMENT '置信度门禁是否通过',
+    `regime_pass` TINYINT(1) DEFAULT NULL COMMENT '体制门禁是否通过',
+    `overall_pass` TINYINT(1) DEFAULT NULL COMMENT '综合门禁是否放行',
+    `intercept_reason` VARCHAR(512) DEFAULT NULL COMMENT '拦截原因',
+    `reasoning` TEXT COMMENT '模型推演理由',
+    `risk_warning` VARCHAR(512) DEFAULT NULL COMMENT '风险提示',
+    `prompt` TEXT COMMENT '完整提示词',
+    `raw_response` LONGTEXT COMMENT '原始返回',
+    `market_context_json` LONGTEXT COMMENT '多周期行情快照 JSON',
+    `latency_ms` BIGINT DEFAULT NULL COMMENT '推演耗时',
+    `forward_1h_pct` DECIMAL(12,8) DEFAULT NULL COMMENT '1h 后方向收益 (比例, 空头已取正)',
+    `forward_4h_pct` DECIMAL(12,8) DEFAULT NULL COMMENT '4h 后方向收益',
+    `forward_24h_pct` DECIMAL(12,8) DEFAULT NULL COMMENT '24h 后方向收益',
+    `correct_1h` TINYINT(1) DEFAULT NULL COMMENT '1h 方向是否正确',
+    `correct_4h` TINYINT(1) DEFAULT NULL COMMENT '4h 方向是否正确',
+    `correct_24h` TINYINT(1) DEFAULT NULL COMMENT '24h 方向是否正确',
+    `evaluated_time` DATETIME DEFAULT NULL COMMENT '影子评估完成时间',
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '决策时间',
+    KEY `idx_shadow_symbol_time` (`symbol`, `create_time`),
+    KEY `idx_shadow_evaluated` (`evaluated_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='LLM 决策影子评估表';
