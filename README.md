@@ -29,7 +29,7 @@ flowchart TD
     CheckThrottle -- 否 --> EndLoop
 
     CheckThrottle -- 是 --> CalcMtfScore["拉取多周期真实 K 线 (300根/周期) 并联合动量打分<br/>选出最优候选币种 (activeSymbol)"]
-    CalcMtfScore --> BuildTopDownPrompt["构建自上而下 (Top-Down) 多周期 Prompt:<br/>严禁 CHOPPY 震荡追单与贴脸阻击位(<0.8%)开仓<br/>注入精确指标 + 近期紧凑 OHLCV + 跨周期关键价位"]
+    CalcMtfScore --> BuildTopDownPrompt["构建自上而下 (Top-Down) 多周期 Prompt:<br/>严禁 CHOPPY 震荡追单与贴脸阻击位(<动态最小空间)开仓<br/>注入精确指标 + 近期紧凑 OHLCV + 跨周期关键价位"]
     BuildTopDownPrompt --> EvalBrain["调用大模型大脑 QuantBrainService.evaluateSymbol"]
     EvalBrain --> ModelCount{"配置的大模型数量?"}
 
@@ -44,7 +44,7 @@ flowchart TD
     CheckDirection -- 是 (共识) --> HardGate
 
     %% 代码层硬风控门禁
-    HardGate{"代码层硬风控门禁 validateHardEntryRiskGates:<br/>1. 置信度 >= 80% (单模型及双模型均满足)<br/>2. BlackSwanRiskGuard 点差 <= 0.3% 且杠杆 1x~10x<br/>3. 非 CHOPPY / EXTREME_VOLATILE 震荡极端体制<br/>4. 非大周期明确主趋势逆势 & 非结构周期 RSI>70/<32 极值<br/>5. 开仓方向距最近 [强] 阻击位空间 >= 0.8%"}
+    HardGate{"代码层硬风控门禁 validateHardEntryRiskGates:<br/>1. 置信度 >= 80% (单模型及双模型均满足)<br/>2. BlackSwanRiskGuard 点差 <= 0.3% 且杠杆 1x~10x<br/>3. 非 CHOPPY / EXTREME_VOLATILE 震荡极端体制<br/>4. 非大周期明确主趋势逆势 & 非结构周期 RSI>72/<28 极值<br/>5. 开仓方向距最近 [强] 阻击位空间 >= max(0.5%, 止损价距×1.2)"}
 
     HardGate -- 不通过 --> InterceptHard["代码硬风控拦截 (强制降级 HOLD，冷却 60s)"] --> EndLoop
     %% 资金预算与槽位均分仓控 (保持不变)
@@ -68,7 +68,7 @@ flowchart TD
    * **全局开仓冷却**：任意两笔开仓之间至少间隔 **`30 秒`**，防止同一秒并发触发冲突，见 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java)。
 2. **多周期真实 K 线与防追单 Top-Down 研判**：
    * 按配置周期（默认 `15m, 1h, 4h`）从交易所拉取最近 **300 根真实历史 K 线** 计算 `EMA(20/50/200)`、`RSI(14)`、`MACD`、`ATR(14)`、布林带、局部量比与跨周期 `[强]/[短]` 阻击位，见 [MarketDataService.java](bit-mq-backend/src/main/java/com/bitmq/market/service/MarketDataService.java#L366-L699) 与 [QuantPromptBuilder.java](bit-mq-backend/src/main/java/com/bitmq/brain/prompt/QuantPromptBuilder.java#L36-L86)；
-   * 提示词严禁 `CHOPPY` 震荡市追单，取消旧版“放量突破豁免空间限制”漏洞，明确要求开仓方向距下一 `[强]` 阻击位空间 **`>= 0.8%`**，且拒绝中周期 `RSI > 70` 追高 / `RSI < 32` 地板追空。
+   * 提示词严禁 `CHOPPY` 震荡市追单，取消旧版“放量突破豁免空间限制”漏洞，明确要求开仓方向距下一 `[强]` 阻击位空间 **`>= max(0.5%, 止损价距 × 1.2)`**（按最终杠杆动态计算），且拒绝中周期 `RSI > 72` 追高 / `RSI < 28` 地板追空。
 3. **多周期选币、节流与分级冷却**：
    * 依据最小选中周期动态节流（`1m→15s`、`5m→20s`、`15m→30s`、`1h→45s`、`4h/1d→60s`）；
    * 分级冷却保护：**止损冷却 `60 分钟`**、**止盈/保本冷却 `15 分钟`**、**观望 `HOLD`/风控拦截冷却 `60 秒`**，见 [CandidateCoinScanner.java](bit-mq-backend/src/main/java/com/bitmq/strategy/scanner/CandidateCoinScanner.java)。
@@ -79,7 +79,7 @@ flowchart TD
      * `marketRegime` 为 `CHOPPY` 或 `EXTREME_VOLATILE` 直接拦截；
      * 大周期明确多/空排列时直接拦截逆势反向开单；
      * 结构周期 `RSI > 70` 拦截追多、`RSI < 32` 拦截追空；
-     * 通过 `findNearestStrongObstacleDistancePct` 实算距最近 `[强]` 支撑/阻力距离 `< 0.8%` 直接拦截。
+     * 通过 `findNearestStrongObstacleDistancePct` 实算距最近 `[强]` 支撑/阻力距离 `< max(0.5%, 止损价距 × 1.2)` 直接拦截；下单前还会用最终杠杆再做一次空间二次校验。
 5. **杠杆上限控制与面板驱动的硬止损（24 小时持续运行无日熔断阻断）**：
    * **杠杆双重约束**：面板配置的 `leverage` 作为最大杠杆上限（且系统风控封顶 `10x`），大模型给出的 `suggestedLeverage` 不可超过面板上限，同时受 [HardStopLossRule.java](bit-mq-backend/src/main/java/com/bitmq/strategy/rule/HardStopLossRule.java) 的 `resolveMaxSafeLeverageForAtr` 按 ATR 波动率二次收紧；
    * 止损严格按面板 `hardStopLossPct`（保证金净亏损，默认 `5%`）执行：`resolveExchangeStopLossPct` 预扣双边 Taker 手续费后换算为交易所止损触发价，**不再按 ATR 收紧止损**，确保面板设置 5% 就在净亏损 5% 附近触发；

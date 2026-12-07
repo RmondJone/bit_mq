@@ -1085,6 +1085,17 @@ public class QuantStrategyEngine {
         BigDecimal atrStopLossPct = hardStopLossRule.resolveExchangeStopLossPct(leverage, hardStopLossPct);
         BigDecimal estStopLossPrice = hardStopLossRule.calculateStopLossPrice(posSide, price, leverage, atrStopLossPct);
 
+        // P0-2: 下单前用最终杠杆 + 最新行情再次校验空间，防止研判后价格漂移
+        String spaceReject = quantBrainService.checkEntrySpaceAtExecution(
+                symbol, decision.getDecision(), leverage, hardStopLossPct);
+        if (spaceReject != null) {
+            log.info("【开仓空间二次校验拦截】symbol={}, reason={}", symbol, spaceReject);
+            quantBrainService.markExecutionFailure(symbol, spaceReject);
+            coinScanner.putCooldown(symbol, HOLD_OR_INTERCEPT_COOLDOWN_MS, "开仓空间二次校验拦截");
+            currentState.set(StrategyState.SCANNING);
+            return;
+        }
+
         ExchangeOrderParam param = ExchangeOrderParam.builder()
                 .symbol(symbol)
                 .side(side)

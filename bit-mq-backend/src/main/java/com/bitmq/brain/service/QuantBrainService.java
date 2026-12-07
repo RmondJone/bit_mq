@@ -49,6 +49,7 @@ public class QuantBrainService {
 
     public static final int CONFIDENCE_THRESHOLD = 80;
     public static final int EXIT_CONFIDENCE_THRESHOLD = 75;
+    private static final double ENTRY_MIN_SPACE_RR = 1.2; // 开仓空间至少为止损价距的 1.2 倍
     private static final BigDecimal LONG_RSI_OVERBOUGHT_LIMIT = new BigDecimal("72.0");
     private static final BigDecimal SHORT_RSI_OVERSOLD_LIMIT = new BigDecimal("28.0");
 
@@ -153,11 +154,14 @@ public class QuantBrainService {
         }
 
         int panelMaxLeverage = resolvePanelMaxLeverage(config);
+        BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
+        int promptLeverage = applyAtrLeverageGuard(panelMaxLeverage, mtfContext, config);
+        double promptMinSpace = resolveRequiredEntrySpace(promptLeverage, hardStopLossPct);
         String systemPrompt = (mtfContext != null && mtfContext.getTimeframeSnapshots() != null && !mtfContext.getTimeframeSnapshots().isEmpty())
                 ? promptBuilder.buildMultiTimeframeSystemPrompt(timeframes, panelMaxLeverage)
                 : promptBuilder.buildSystemPrompt();
         String userPrompt = (mtfContext != null && mtfContext.getTimeframeSnapshots() != null && !mtfContext.getTimeframeSnapshots().isEmpty())
-                ? promptBuilder.buildMultiTimeframeUserPrompt(mtfContext, symbol)
+                ? promptBuilder.buildMultiTimeframeUserPrompt(mtfContext, symbol, promptMinSpace)
                 : promptBuilder.buildUserPrompt(snapshot, symbol);
 
         String providerStr = "DEEPSEEK";
@@ -227,7 +231,8 @@ public class QuantBrainService {
         boolean passed = true;
         String interceptReason = validateHardEntryRiskGates(
                 decision.getDecision(), decision.getConfidence(), decision.getConfidence(),
-                decision.getMarketRegime(), snapshot, mtfContext, guardedLeverage, null);
+                decision.getMarketRegime(), snapshot, mtfContext, guardedLeverage,
+                hardStopLossRule.resolveHardStopLossPct(config), null);
         if (interceptReason != null) {
             passed = false;
         }
@@ -309,7 +314,8 @@ public class QuantBrainService {
                     avgConfidence, providerA, decisionA.getConfidence(), providerB, decisionB.getConfidence());
             interceptReason = validateHardEntryRiskGates(
                     decisionA.getDecision(), avgConfidence, minConfidence,
-                    dualRegime, snapshot, mtfContext, suggestedLeverage, confDetail);
+                    dualRegime, snapshot, mtfContext, suggestedLeverage,
+                    hardStopLossRule.resolveHardStopLossPct(config), confDetail);
             if (interceptReason != null) {
                 passed = false;
             } else {
@@ -493,12 +499,25 @@ public class QuantBrainService {
     }
 
     /**
+     * 开仓方向距最近 [强] 阻击位的动态最小空间：
+     * max(0.5%, 按最终杠杆换算的止损价距 × 1.2)，避免门槛低于真实止损距离导致"贴墙开仓"。
+     */
+    private double resolveRequiredEntrySpace(int leverage, BigDecimal hardStopLossPct) {
+        if (leverage <= 0 || hardStopLossPct == null || hardStopLossPct.compareTo(BigDecimal.ZERO) <= 0) {
+            return QuantPromptBuilder.MIN_STRONG_SPACE_RATIO;
+        }
+        BigDecimal exchangeStopPct = hardStopLossRule.resolveExchangeStopLossPct(leverage, hardStopLossPct);
+        double stopPricePct = exchangeStopPct.doubleValue() / leverage;
+        return Math.max(QuantPromptBuilder.MIN_STRONG_SPACE_RATIO, stopPricePct * ENTRY_MIN_SPACE_RR);
+    }
+
+    /**
      * 代码层硬风控门禁：独立于大模型主观打分，强制拦截震荡市追单、大周期逆势、超买超卖极值追单以及贴脸 [强] 阻击位开仓
      */
     private String validateHardEntryRiskGates(String rawDecision, int avgConfidence, int minConfidence,
                                               String marketRegime, MarketSnapshot snapshot,
                                               MultiTimeframeMarketContext mtfContext, int leverage,
-                                              String dualConfDetail) {
+                                              BigDecimal hardStopLossPct, String dualConfDetail) {
         if (!isConfidenceQualified(avgConfidence) || !isConfidenceQualified(minConfidence)) {
             if (dualConfDetail != null) {
                 return String.format("双模型置信度未达 %d%% 门槛 %s", CONFIDENCE_THRESHOLD, dualConfDetail);
@@ -563,20 +582,56 @@ public class QuantBrainService {
                 }
             }
 
-            // 3. 近端 [强] 支撑/阻力空间硬校验 (< 0.5% 拒绝贴脸开单)
+            // 3. 近端 [强] 支撑/阻力空间硬校验: 要求 >= max(0.5%, 止损价距 × 1.2)
             if (currentPrice.compareTo(BigDecimal.ZERO) > 0) {
                 double nearestStrongDist = promptBuilder.findNearestStrongObstacleDistancePct(mtfContext, currentPrice, isLong);
-                if (nearestStrongDist >= 0.0 && nearestStrongDist < QuantPromptBuilder.MIN_STRONG_SPACE_RATIO) {
+                double requiredSpace = resolveRequiredEntrySpace(leverage, hardStopLossPct);
+                if (nearestStrongDist >= 0.0 && nearestStrongDist < requiredSpace) {
                     String distPctStr = BigDecimal.valueOf(nearestStrongDist * 100.0)
                             .setScale(2, RoundingMode.HALF_UP).toPlainString();
-                    String minSpaceStr = BigDecimal.valueOf(QuantPromptBuilder.MIN_STRONG_SPACE_RATIO * 100.0)
+                    String minSpaceStr = BigDecimal.valueOf(requiredSpace * 100.0)
                             .setScale(2, RoundingMode.HALF_UP).toPlainString();
-                    return String.format("%s 方向距最近[强]%s仅 %s%% (< %s%%)，贴脸阻击位盈亏比不足，硬风控拦截",
+                    return String.format("%s 方向距最近[强]%s仅 %s%% (< 要求 %s%%)，贴脸阻击位盈亏比不足，硬风控拦截",
                             isLong ? "做多" : "做空", isLong ? "阻力" : "支撑", distPctStr, minSpaceStr);
                 }
             }
         }
 
+        return null;
+    }
+
+    /**
+     * 下单前空间二次校验：用最终杠杆重新计算动态最小空间，并取最新行情，
+     * 防止 LLM 研判时达标、真正下单时价格已靠近强阻击位。
+     *
+     * @return null 表示通过；非 null 为拦截原因
+     */
+    public String checkEntrySpaceAtExecution(String symbol, String decision, int leverage, BigDecimal hardStopLossPct) {
+        StrategyConfig config = strategyConfigMapper.selectById(1L);
+        if (config == null || !"RUNNING".equalsIgnoreCase(config.getStatus())) {
+            return "策略已停止";
+        }
+        boolean isLong = "BUY_LONG".equalsIgnoreCase(decision);
+        if (!isLong && !"SELL_SHORT".equalsIgnoreCase(decision)) {
+            return null;
+        }
+        List<KlineTimeframe> timeframes = KlineTimeframe.parseListOrDefault(config.getKlineTimeframes());
+        MultiTimeframeMarketContext mtfContext = marketDataService.getMultiTimeframeContext(symbol, timeframes);
+        MarketSnapshot snapshot = (mtfContext != null && mtfContext.getBaseSnapshot() != null)
+                ? mtfContext.getBaseSnapshot()
+                : marketDataService.getSnapshot(symbol);
+        if (snapshot == null || snapshot.getCurrentPrice() == null
+                || snapshot.getCurrentPrice().compareTo(BigDecimal.ZERO) <= 0) {
+            return "行情快照未就绪";
+        }
+        double nearest = promptBuilder.findNearestStrongObstacleDistancePct(
+                mtfContext, snapshot.getCurrentPrice(), isLong);
+        double required = resolveRequiredEntrySpace(leverage, hardStopLossPct);
+        if (nearest >= 0.0 && nearest < required) {
+            return String.format("%s 方向距最近[强]%s仅 %.2f%% (< 要求 %.2f%%)，下单前空间校验拦截",
+                    isLong ? "做多" : "做空", isLong ? "阻力" : "支撑",
+                    nearest * 100.0, required * 100.0);
+        }
         return null;
     }
 
