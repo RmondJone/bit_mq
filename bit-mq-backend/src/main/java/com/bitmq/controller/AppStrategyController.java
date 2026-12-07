@@ -24,6 +24,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -38,6 +39,7 @@ import java.time.LocalTime;
 import java.util.Arrays;
 import java.util.List;
 
+@Slf4j
 @Tag(name = "策略运行与控制接口")
 @RestController
 @RequestMapping("/api/strategy")
@@ -83,30 +85,34 @@ public class AppStrategyController {
         BigDecimal targetMinMargin = param.getMinMarginAmount() != null ? param.getMinMarginAmount() :
                 (config.getMinMarginAmount() != null ? config.getMinMarginAmount() : new BigDecimal("10.00"));
 
-        // 校验：若配置了仓位相关参数，校验当前账户资金是否满足最低开仓门槛，否则阻断更新
-        ExchangeGateway gateway = gatewayFactory.getLiveGateway();
-        BigDecimal availableBalance = gateway.getAvailableBalanceUsdt();
+        // 仅当本次请求真正修改了仓位相关参数（最大持仓数/单仓最低保证金）时，才校验账户资金门槛。
+        // 杠杆、止损、K线周期、监控币种等配置与可用余额无关，不能被资金校验一并阻断。
+        boolean positionConfigChanged = param.getMaxActivePositions() != null || param.getMinMarginAmount() != null;
+        if (positionConfigChanged) {
+            ExchangeGateway gateway = gatewayFactory.getLiveGateway();
+            BigDecimal availableBalance = gateway.getAvailableBalanceUsdt();
 
-        if (availableBalance != null && availableBalance.compareTo(BigDecimal.ZERO) > 0) {
-            BigDecimal safetyBuffer = availableBalance.multiply(new BigDecimal("0.15")).max(new BigDecimal("5.00"));
-            BigDecimal investableBudget = availableBalance.subtract(safetyBuffer);
+            if (availableBalance != null && availableBalance.compareTo(BigDecimal.ZERO) > 0) {
+                BigDecimal safetyBuffer = availableBalance.multiply(new BigDecimal("0.15")).max(new BigDecimal("5.00"));
+                BigDecimal investableBudget = availableBalance.subtract(safetyBuffer);
 
-            BigDecimal requiredMinTotal = targetMinMargin.multiply(BigDecimal.valueOf(targetMaxPositions));
-            if (investableBudget.compareTo(requiredMinTotal) < 0) {
-                int maxSupportedPositions = investableBudget.divide(targetMinMargin, 0, RoundingMode.DOWN).intValue();
-                String tip = maxSupportedPositions > 0
-                        ? String.format("当前可用资金 %s USDT（扣除风控安全垫 %s USDT 后可用预算 %s USDT），最多仅能支持 %d 个仓位（单仓最低 %s USDT）。请将最大仓位数调至 %d 以下或降低单仓最低金额！",
-                                availableBalance.stripTrailingZeros().toPlainString(),
-                                safetyBuffer.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString(),
-                                investableBudget.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString(),
-                                maxSupportedPositions,
-                                targetMinMargin.stripTrailingZeros().toPlainString(),
-                                maxSupportedPositions)
-                        : String.format("当前可用资金 %s USDT 不足以支撑单仓最低 %s USDT 开仓（扣除风控安全垫后可用预算 %s USDT）。请降低单仓最低金额！",
-                                availableBalance.stripTrailingZeros().toPlainString(),
-                                targetMinMargin.stripTrailingZeros().toPlainString(),
-                                investableBudget.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString());
-                throw new BusinessException(tip);
+                BigDecimal requiredMinTotal = targetMinMargin.multiply(BigDecimal.valueOf(targetMaxPositions));
+                if (investableBudget.compareTo(requiredMinTotal) < 0) {
+                    int maxSupportedPositions = investableBudget.divide(targetMinMargin, 0, RoundingMode.DOWN).intValue();
+                    String tip = maxSupportedPositions > 0
+                            ? String.format("当前可用资金 %s USDT（扣除风控安全垫 %s USDT 后可用预算 %s USDT），最多仅能支持 %d 个仓位（单仓最低 %s USDT）。请将最大仓位数调至 %d 以下或降低单仓最低金额！",
+                                    availableBalance.stripTrailingZeros().toPlainString(),
+                                    safetyBuffer.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString(),
+                                    investableBudget.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString(),
+                                    maxSupportedPositions,
+                                    targetMinMargin.stripTrailingZeros().toPlainString(),
+                                    maxSupportedPositions)
+                            : String.format("当前可用资金 %s USDT 不足以支撑单仓最低 %s USDT 开仓（扣除风控安全垫后可用预算 %s USDT）。请降低单仓最低金额！",
+                                    availableBalance.stripTrailingZeros().toPlainString(),
+                                    targetMinMargin.stripTrailingZeros().toPlainString(),
+                                    investableBudget.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString());
+                    throw new BusinessException(tip);
+                }
             }
         }
 
@@ -177,7 +183,13 @@ public class AppStrategyController {
             strategyConfigMapper.update(null, updateWrapper);
         }
         if (param.getHardStopLossPct() != null && param.getHardStopLossPct().compareTo(BigDecimal.ZERO) > 0) {
-            strategyEngine.syncStopLossOnConfigChange(param.getHardStopLossPct().setScale(4, RoundingMode.HALF_UP));
+            BigDecimal normalizedStopLossPct = param.getHardStopLossPct().setScale(4, RoundingMode.HALF_UP);
+            // 配置已落库，交易所侧止损单同步失败不应让前端误判为“配置未保存”
+            try {
+                strategyEngine.syncStopLossOnConfigChange(normalizedStopLossPct);
+            } catch (Exception e) {
+                log.warn("【修改止损】配置已保存，但同步交易所止损单失败，将由后台对账补偿: {}", e.getMessage());
+            }
         }
         return Result.success();
     }

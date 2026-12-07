@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { Play, Pause, RefreshCw, Sliders, Plus, X, AlertTriangle, ShieldCheck, Check } from 'lucide-react';
 import { StrategyStatusResponse } from '@/lib/modules/quant/models/response/strategyStatus.response';
 import { NetWorkController } from '@/lib/axios/NetWorkController';
+import { ApiResponse } from '@/lib/axios/types';
 import { useStrategyToggle } from '@/hooks/useStrategyToggle';
 import { AddCoinModal } from './AddCoinModal';
 import { useModal } from '@/components/common/ModalContext';
@@ -38,6 +39,15 @@ const KLINE_PRESETS = [
   { label: '波段推荐', frames: ['15m', '1h', '4h'] },
   { label: '大趋势', frames: ['1h', '4h', '1d'] },
 ];
+
+// 注释：校验配置更新接口的业务返回码，非 200 时抛出后端错误提示
+// 时间：2026/12/07
+// 作者：郭翰林
+function ensureUpdateSuccess(res: ApiResponse<void> | undefined) {
+  if (!res || res.code !== 200) {
+    throw new Error(res?.message || '配置更新失败');
+  }
+}
 
 // 注释：策略控制与多币种风控参数面板
 // 时间：2026/11/23
@@ -151,12 +161,13 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
   // 作者：郭翰林
   async function handleCommitLeverage(lev: number) {
     if (lev === serverLeverage) return;
-    if (onUpdateStatus) {
-      onUpdateStatus((prev) => (prev ? { ...prev, leverage: lev } : null));
-    }
     setLoading(true);
     try {
-      await NetWorkController.updateStrategyConfig({ leverage: lev });
+      const res = await NetWorkController.updateStrategyConfig({ leverage: lev });
+      ensureUpdateSuccess(res);
+      if (onUpdateStatus) {
+        onUpdateStatus((prev) => (prev ? { ...prev, leverage: lev } : null));
+      }
       await onRefresh();
     } catch (e: any) {
       await modal.error('修改杠杆失败: ' + (e?.message || '未知错误'), '杠杆设置异常');
@@ -179,24 +190,24 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
       return;
     }
 
-    if (onUpdateStatus) {
-      onUpdateStatus((prev) =>
-        prev
-          ? {
-              ...prev,
-              maxActivePositions: localMaxPositions,
-              minMarginAmount: localMinMargin,
-            }
-          : null
-      );
-    }
-
     setLoading(true);
     try {
-      await NetWorkController.updateStrategyConfig({
+      const res = await NetWorkController.updateStrategyConfig({
         maxActivePositions: localMaxPositions,
         minMarginAmount: localMinMargin,
       });
+      ensureUpdateSuccess(res);
+      if (onUpdateStatus) {
+        onUpdateStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                maxActivePositions: localMaxPositions,
+                minMarginAmount: localMinMargin,
+              }
+            : null
+        );
+      }
       await modal.success(
         `持仓参数配置已更新：最多允许 ${localMaxPositions} 仓，单仓最低 ${localMinMargin} USDT`,
         '配置保存成功'
@@ -228,7 +239,8 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
     }
     setLoading(true);
     try {
-      await NetWorkController.updateStrategyConfig({ targetSymbols: nextList.join(',') });
+      const res = await NetWorkController.updateStrategyConfig({ targetSymbols: nextList.join(',') });
+      ensureUpdateSuccess(res);
       await onRefresh();
     } catch (e: any) {
       await modal.error('修改监控池失败: ' + (e?.message || '未知错误'), '监控池更新异常');
@@ -252,7 +264,8 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
       const nextSelected = [...selectedCoins, symbol];
       setLoading(true);
       try {
-        await NetWorkController.updateStrategyConfig({ targetSymbols: nextSelected.join(',') });
+        const res = await NetWorkController.updateStrategyConfig({ targetSymbols: nextSelected.join(',') });
+        ensureUpdateSuccess(res);
         await onRefresh();
       } catch (e: any) {
         await modal.error('加入监控池失败: ' + (e?.message || '未知错误'), '监控池更新异常');
@@ -294,7 +307,8 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
       const nextSelected = selectedCoins.filter((c) => c !== coin);
       setLoading(true);
       try {
-        await NetWorkController.updateStrategyConfig({ targetSymbols: nextSelected.join(',') });
+        const res = await NetWorkController.updateStrategyConfig({ targetSymbols: nextSelected.join(',') });
+        ensureUpdateSuccess(res);
         await onRefresh();
       } catch (e: any) {
         await modal.error('更新监控池失败: ' + (e?.message || '未知错误'), '操作异常');
@@ -342,12 +356,13 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
     const normalized = normalizeTimeframesCsv(framesToSave.join(','));
     setLocalTimeframes(normalized.split(','));
 
-    if (onUpdateStatus) {
-      onUpdateStatus((prev) => (prev ? { ...prev, klineTimeframes: normalized } : null));
-    }
     setLoading(true);
     try {
-      await NetWorkController.updateStrategyConfig({ klineTimeframes: normalized });
+      const res = await NetWorkController.updateStrategyConfig({ klineTimeframes: normalized });
+      ensureUpdateSuccess(res);
+      if (onUpdateStatus) {
+        onUpdateStatus((prev) => (prev ? { ...prev, klineTimeframes: normalized } : null));
+      }
       await modal.success(`LLM 多周期 K 线已更新为: ${normalized}`, '周期配置已保存');
       await onRefresh();
     } catch (e: any) {
@@ -368,12 +383,13 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
     const ratio = Number((clampedPct / 100).toFixed(4));
     setLocalStopLossPercent(clampedPct);
 
-    if (onUpdateStatus) {
-      onUpdateStatus((prev) => (prev ? { ...prev, hardStopLossPct: ratio } : null));
-    }
     setLoading(true);
     try {
-      await NetWorkController.updateStrategyConfig({ hardStopLossPct: ratio });
+      const res = await NetWorkController.updateStrategyConfig({ hardStopLossPct: ratio });
+      ensureUpdateSuccess(res);
+      if (onUpdateStatus) {
+        onUpdateStatus((prev) => (prev ? { ...prev, hardStopLossPct: ratio } : null));
+      }
       await modal.success(
         `保证金硬止损阈值已更新为 -${clampedPct.toFixed(1)}%，并已同步更新现有活动持仓的交易所止损单`,
         '止损配置已生效'

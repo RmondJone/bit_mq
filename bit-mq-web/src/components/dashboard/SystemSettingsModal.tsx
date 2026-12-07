@@ -360,7 +360,10 @@ export function SystemSettingsModal({ isOpen, onClose, onRefresh }: Props) {
     setSaving(true);
     try {
       const providerStr = selectedStrategyProviders.join(',');
-      await NetWorkController.updateStrategyConfig({ llmProvider: providerStr });
+      const res = await NetWorkController.updateStrategyConfig({ llmProvider: providerStr });
+      if (!res || res.code !== 200) {
+        throw new Error(res?.message || '配置更新失败');
+      }
       await modal.success(`策略决策模型已设定为: [${providerStr}]，已热更新生效！`, '配置已生效');
       onRefresh();
     } catch (e: any) {
