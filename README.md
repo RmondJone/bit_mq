@@ -13,7 +13,7 @@ flowchart TD
     Start(["定时调度 strategyTickLoop (每秒轮询)"]) --> CheckRunning{"策略状态是否为 RUNNING?"}
 
     CheckRunning -- 否 --> EndLoop(["结束本轮轮询"])
-    CheckRunning -- 是 --> MonitorOpen["同步交易所真实持仓并全量监控现有持仓<br/>(面板硬止损 / +5% 提前保本 / +10% 起阶梯双轨止盈)"]
+    CheckRunning -- 是 --> MonitorOpen["同步交易所真实持仓并全量监控现有持仓<br/>(面板硬止损 / +5% 起阶梯双轨止盈；已取消 +4% 提前保本)"]
     MonitorOpen --> CheckHoldingCount{"活动持仓数量 < 最大允许持仓数 maxActivePositions (默认2)?"}
     CheckHoldingCount -- 否 (仓位已满) --> EndLoop
     CheckHoldingCount -- 是 (存在空闲槽位) --> CheckGlobalInterval{"距上次成功开仓 >= 全局间隔 30秒?"}
@@ -91,7 +91,7 @@ flowchart TD
 
 ## 二、 持仓监控与止盈止损全流程
 
-当系统存在 `OPEN` 状态的活动持仓时，每秒轮询触发 `monitorActivePosition` 进入盯盘风控闭环，包含 **面板驱动的保证金净亏损硬止损**、**+5% 峰值锁 +4% 提前保本** 与 **+10% 起阶梯双轨锁盈** 三重防线，基于 `PositionPnLCalculator` 实时扣除双边手续费与累计资金费。**未到达面板止损线时，系统不会执行任何提前止损或 AI 动态离场。**
+当系统存在 `OPEN` 状态的活动持仓时，每秒轮询触发 `monitorActivePosition` 进入盯盘风控闭环，包含 **面板驱动的保证金净亏损硬止损** 与 **+5% 起阶梯双轨锁盈** 两道防线，基于 `PositionPnLCalculator` 实时扣除双边手续费与累计资金费。**净收益率低于 5% 时不做任何提前止盈；未到达面板止损线时，系统不会执行任何提前止损或 AI 动态离场。**
 
 ### 1. 止盈止损流转流程图
 
@@ -110,7 +110,7 @@ flowchart TD
     StopRun1 -- 否 --> ManualStopLoss([跳过自动止损，交还用户手动处理])
     StopRun1 -- 是 --> ExecStopLoss["市价平仓 STOP_LOSS_ATR_OR_10PCT<br/>币种冷却 60 分钟<br/>状态重置为 SCANNING"]
 
-    %% 第二道防线：+5% 提前保本 & +10% 起阶梯双轨锁盈
+    %% 第二道防线：+5% 起阶梯双轨锁盈（已取消 +4% 提前保本）
     CheckHardStop -- 否 --> CheckFreshSnap{"同一快照已评估过?<br/>(1.2s 缓存去重，防止重复累加回落计数)"}
     CheckFreshSnap -- 是 --> SaveDb
     CheckFreshSnap -- 否 --> EvalLadder["LadderRetraceProfitRule.evaluate()"]
@@ -131,28 +131,24 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    In(["evaluate(position, currentNetRoi)"]) --> Init["读取并修正状态:<br/>highestTier（低于 10% 的旧档位归零）, confirmCount<br/>peakRoi = max(历史峰值, currentNetRoi)"]
+    In(["evaluate(position, currentNetRoi)"]) --> Init["读取并修正状态:<br/>highestTier（低于 5% 的旧档位归零）, confirmCount<br/>peakRoi = max(历史峰值, currentNetRoi)"]
 
-    Init --> S0{"① 峰值 ≥ +5.0%<br/>且 current < +4.0%?"}
-    S0 -- 是 --> C0["立即市价平仓 (1 次，不等确认)<br/>已进阶梯 → LADDER_TAKE_PROFIT_x<br/>未进阶梯 → BREAKEVEN_HIGH_PROTECT_CLOSE"]
-    C0 --> Out1([shouldClose = true])
-
-    S0 -- 否 --> S1{"② current ≥ +10.0%?"}
+    Init --> S1{"① current ≥ +5.0%?"}
     S1 -- 是 --> S1a["currentTier = floor(current / 5%) × 5%"]
     S1a --> S1b{"currentTier > highestTier?"}
     S1b -- 是 --> S1c["晋级: highestTier = currentTier<br/>confirmCount = 0"]
     S1b -- 否 --> S2
     S1c --> S2
-    S1 -- 否 --> S2{"③ highestTier ≥ 10%?<br/>(是否已进入阶梯锁盈区)"}
+    S1 -- 否 --> S2{"② highestTier ≥ 5%?<br/>(是否已进入阶梯锁盈区)"}
 
-    S2 -- 否 --> Out2(["不做阶梯止盈<br/>仅由步骤 ① 与面板硬止损兜底"])
+    S2 -- 否 --> Out2(["低于 5%：不做任何提前止盈<br/>仅由面板硬止损兜底"])
 
-    S2 -- 是 --> Floor["双轨止盈线:<br/>profitFloor = max(highestTier - 1%, peakRoi - 2%)"]
+    S2 -- 是 --> Floor["双轨止盈线:<br/>5% 档: max(5%, peakRoi - 2%)<br/>10%+ 档: max(档位 - 1%, peakRoi - 2%)"]
 
-    Floor --> S3{"④ current < profitFloor?"}
+    Floor --> S3{"③ current < profitFloor?"}
     S3 -- 否 --> Reset["confirmCount = 0"] --> Out3([shouldClose = false])
     S3 -- 是 --> Add["confirmCount + 1"]
-    Add --> S4{"⑤ confirmCount ≥ 5?"}
+    Add --> S4{"④ confirmCount ≥ 5?"}
     S4 -- 是 --> C4["连续 5 个快照跌破 (约 8~10 秒)，市价止盈<br/>LADDER_TAKE_PROFIT_x"]
     C4 --> Out4([shouldClose = true])
     S4 -- 否 --> Out5([shouldClose = false<br/>保存确认计数])
@@ -162,13 +158,13 @@ flowchart TD
 
 | 项目 | 当前值 | 说明 |
 |---|---|---|
-| 提前保本触发 | 峰值 ≥ **+5.0%** 且 current < **+4.0%** | 最高优先级，1 次直接平仓 |
-| 阶梯激活 | current ≥ **+10.0%** | 6% ~ 9.99% 不进入阶梯锁盈 |
-| 阶梯步长 | **5%** | 10 / 15 / 20 / 25… 档 |
-| 双轨止盈线 | `max(锁定档位 - 1%, 历史峰值 - 2%)` | 两条线取更高者，只升不降 |
+| 阶梯激活 | current ≥ **+5.0%** | 低于 5% 不做任何提前止盈 |
+| 阶梯步长 | **5%** | 5 / 10 / 15 / 20… 档 |
+| 双轨止盈线 | 5% 档：`max(5%, 峰值 - 2%)`；10%+ 档：`max(档位 - 1%, 峰值 - 2%)` | 5% 首档不减 1%，避免回到 4% |
 | 跌破确认 | **连续 5 个快照**（约 8~10 秒） | 回到止盈线之上立即清零 |
-| 止盈/保本冷却 | **15 分钟** | 止损为 60 分钟 |
-| 未达 +10% 阶梯 | 不做阶梯止盈 | 由 +5%→+4% 提前保本与面板硬止损兜底 |
+| 止盈冷却 | **15 分钟** | 止损为 60 分钟 |
+| 未达 +5% 阶梯 | 不做提前止盈 | 仅由面板硬止损兜底 |
+| 已移除 | +5% 峰值 → 跌破 +4% 提前保本 | 避免赢单在 4% 附近被砍 |
 
 **（4）数值算例**
 
@@ -176,14 +172,15 @@ flowchart TD
 
 | 当前净收益率 | 命中分支 | 结果 |
 |---|---|---|
-| 12.5% | ④ 不满足 | 确认计数保持 0 |
-| 11.9% | ④ 满足 | 确认计数 1 → 不平仓 |
-| 12.1% | ④ 不满足 | 回到线上，计数清零 |
-| 11.9% 连续 4 个快照 | ④ 满足 | 确认计数 1 → 4 → 不平仓 |
-| 11.8% | ④ 满足且计数达到 5 | `LADDER_TAKE_PROFIT_10PCT` 市价止盈 |
-| 3.9% | ① 峰值曾 ≥ 5%，current < 4% | 立即平仓（已进阶梯记 `LADDER_TAKE_PROFIT_10PCT`） |
+| 12.5% | ③ 不满足 | 确认计数保持 0 |
+| 11.9% | ③ 满足 | 确认计数 1 → 不平仓 |
+| 12.1% | ③ 不满足 | 回到线上，计数清零 |
+| 11.9% 连续 4 个快照 | ③ 满足 | 确认计数 1 → 4 → 不平仓 |
+| 11.8% | ③ 满足且计数达到 5 | `LADDER_TAKE_PROFIT_10PCT` 市价止盈 |
+| 4.9% | ② highestTier=0（峰值 <5%） | 不做提前止盈，继续持有到硬止损或重新涨回 5% |
 
-对照：若峰值只有 10.5%、锁 10% 档 → 止盈线 = `max(9%, 8.5%) = 9%`（档位线生效），保证至少落袋 9%。
+对照 1：峰值 14%、锁 10% 档 → 止盈线 = `max(9%, 12%) = 12%`（峰值线生效）。
+对照 2：峰值 6%、锁 5% 档 → 止盈线 = `max(5%, 4%) = 5%`；不会在 4% 提前平仓，而是跌破 5% 并连续 5 个快照确认后才止盈。
 
 ### 2. 止盈止损机制核心规则说明
 
@@ -197,17 +194,17 @@ flowchart TD
     * **交易所止损未同步**：净亏损达到面板线，或标记价触及止损价时，立即市价全平（`STOP_LOSS_ATR_OR_10PCT`）；
   * **冷静期保护**：止损平仓后该币种强制冷却 **`60 分钟`**，同步对账发现交易所止损触发时同样冷却 `60 分钟`，见 [LivePositionSyncService.java](bit-mq-backend/src/main/java/com/bitmq/strategy/service/LivePositionSyncService.java)。
 
-#### (2) +5% 提前保本与 +10% 起阶梯双轨锁盈
+#### (2) +5% 起阶梯双轨锁盈（已取消 +4% 提前保本）
 * **源码位置**：[LadderRetraceProfitRule.java](bit-mq-backend/src/main/java/com/bitmq/strategy/rule/LadderRetraceProfitRule.java) 与 [QuantStrategyEngine.java](bit-mq-backend/src/main/java/com/bitmq/strategy/engine/QuantStrategyEngine.java)
 * **快照防重计数**：引擎在调用规则前先校验持仓快照时间戳（`getLastSnapshotFetchedAtMs`），避免 `1.2s` 缓存期内对同一价格快照重复累加确认次数。
-* **提前保本（`+5.0%` → `+4.0%`）**：当持仓峰值净收益率达到 **`+5.0%`** 后，一旦净收益率跌破 **`+4.0%`** 立即市价平仓（`BREAKEVEN_HIGH_PROTECT_CLOSE`；若已进入阶梯则记为 `LADDER_TAKE_PROFIT_x`），不再等待连续确认。**峰值不足 `+5.0%` 的盈利单不做任何保本平仓**，会继续持有直到触及面板止损线。
-* **阶梯双轨锁盈（`+10.0%` 起步，每 `5%` 晋级）**：
-  * 净收益率达到 **`+10.0%`** 激活第一档（锁定 `10%` 档），随后按 `15% / 20% / 25%...` 晋级；6% ~ 9.99% 不进入阶梯锁盈；
-  * **双轨止盈线**：`profitFloor = max(highestTier - 1%, peakRoi - 2%)`，两条线取更高者且只升不降——峰值冲高后最多回吐峰值的 `2%`，档位锁定后至少落袋 `档位 - 1%`；
+* **低于 5% 不提前止盈**：净收益率未达到 **`+5.0%`** 时，规则不做任何止盈/保本平仓，仅由面板硬止损兜底，避免把能走到 10% 的单子在 4% 附近砍掉。
+* **阶梯双轨锁盈（`+5.0%` 起步，每 `5%` 晋级）**：
+  * 净收益率达到 **`+5.0%`** 激活第一档（锁定 `5%` 档），随后按 `10% / 15% / 20%...` 晋级；
+  * **双轨止盈线**：5% 首档为 `max(5%, peakRoi - 2%)`，不减去 1% 缓冲，避免回到 4%；10% 及以上档位为 `max(档位 - 1%, peakRoi - 2%)`；
   * **连续 `5` 个不同快照**（约 8~10 秒）跌破 `profitFloor` 触发 `LADDER_TAKE_PROFIT` 平仓；净收益率回到止盈线之上或晋级新阶梯时，确认计数立即清零；
-  * 低于 `10%` 的残留档位（旧版本数据）不再生效。
-* **止盈/保本冷静期**：平仓后冷却 **`15 分钟`**。
-* **已移除的旧逻辑**：原「峰值 `+4.0%` → 跌破 `+0.5%` 初级保本平仓」、「持仓期 AI 动态离场巡检（`AI_DYNAMIC_EXIT`）」「档位 - 1%/峰值 × 60% 动态线」「累计 3 次跌破」「跌破档位 2% 跳空强平」均已删除，未到达面板止损线不会提前砍仓。
+  * 低于 `5%` 的残留档位（旧版本数据）不再生效。
+* **止盈冷静期**：平仓后冷却 **`15 分钟`**。
+* **已移除的旧逻辑**：原「峰值 `+5.0%` → 跌破 `+4.0%` 提前保本平仓」已于 2026-12-07 移除，阶梯激活阈值由 `+10%` 改为 `+5%`；原「峰值 `+4.0%` → 跌破 `+0.5%` 初级保本平仓」、「持仓期 AI 动态离场巡检（`AI_DYNAMIC_EXIT`）」「档位 - 1%/峰值 × 60% 动态线」「累计 3 次跌破」「跌破档位 2% 跳空强平」均已删除，未到达面板止损线不会提前砍仓。
 
 ### 3. 策略启停与自动托管边界
 

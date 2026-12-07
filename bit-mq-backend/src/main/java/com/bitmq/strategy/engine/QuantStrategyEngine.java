@@ -857,7 +857,7 @@ public class QuantStrategyEngine {
             return;
         }
 
-        // 3. 检查提前保本 (+5%峰值->+4%锁盈) 与阶梯双轨止盈 (+10%起步，止盈线 = max(档位-1%, 峰值-2%))
+        // 3. 检查阶梯双轨止盈 (+5% 起步，止盈线 = max(档位-1%, 峰值-2%)；已移除 +5%→+4% 提前保本)
         long snapshotFetchedAtMs = livePositionSyncService.getLastSnapshotFetchedAtMs(gateway);
         boolean isDuplicateCachedSnapshot = position.getId() != null && snapshotFetchedAtMs > 0L
                 && Objects.equals(lastLadderSnapshotMs.get(position.getId()), snapshotFetchedAtMs);
@@ -882,7 +882,7 @@ public class QuantStrategyEngine {
             }
         }
 
-        boolean profitProtected = (position.getHighestLadderTier() != null && position.getHighestLadderTier().compareTo(new BigDecimal("0.10")) >= 0)
+        boolean profitProtected = (position.getHighestLadderTier() != null && position.getHighestLadderTier().compareTo(new BigDecimal("0.05")) >= 0)
                 || (position.getPeakPnlPct() != null && position.getPeakPnlPct().compareTo(new BigDecimal("0.05")) >= 0);
         if (profitProtected) {
             currentState.set(StrategyState.PROFIT_LADDER_LOCKED);

@@ -12,11 +12,10 @@ import java.math.RoundingMode;
 public class LadderRetraceProfitRule {
 
     private static final BigDecimal STEP = new BigDecimal("0.05"); // 5% 阶梯步长
-    private static final BigDecimal LADDER_ACTIVATION = new BigDecimal("0.10"); // +10% 净收益率才激活阶梯锁盈
-    private static final BigDecimal TIER_LOCK_BUFFER = new BigDecimal("0.01"); // 档位锁盈缓冲 1%
+    private static final BigDecimal LADDER_ACTIVATION = new BigDecimal("0.05"); // +5% 净收益率激活阶梯锁盈
+    private static final BigDecimal FIRST_TIER = new BigDecimal("0.05"); // 5% 首档不缓冲，避免回到 4% 提前平仓
+    private static final BigDecimal TIER_LOCK_BUFFER = new BigDecimal("0.01"); // 10% 及以上档位的锁盈缓冲 1%
     private static final BigDecimal PEAK_DRAWDOWN = new BigDecimal("0.02"); // 峰值最大回撤 2%
-    private static final BigDecimal IMMEDIATE_PROTECT_PEAK = new BigDecimal("0.05"); // +5% 峰值净收益率即开启 4% 提前保本
-    private static final BigDecimal IMMEDIATE_PROTECT_FLOOR = new BigDecimal("0.04"); // 峰值达 5% 后跌破 4% 立即市价平仓
     private static final int CONFIRM_TICKS = 5; // 跌破双轨止盈线连续 5 个快照确认后平仓 (约 8~10 秒)
 
     public static class EvaluationResult {
@@ -35,7 +34,7 @@ public class LadderRetraceProfitRule {
 
     public EvaluationResult evaluate(TradingPosition position, BigDecimal currentRoi) {
         BigDecimal highestTier = position.getHighestLadderTier() != null ? position.getHighestLadderTier() : BigDecimal.ZERO;
-        // 旧版本允许锁 5% 档，低于 10% 的残留档位在新规则下不再生效
+        // 低于 5% 的残留档位不再生效；5% 起进入阶梯锁盈
         if (highestTier.compareTo(LADDER_ACTIVATION) < 0) {
             highestTier = BigDecimal.ZERO;
         }
@@ -45,17 +44,10 @@ public class LadderRetraceProfitRule {
             peakRoi = currentRoi;
         }
 
-        // ① 早期保本：峰值净收益率曾达到 +5%，一旦跌破 +4% 立即市价平仓，作为 10% 阶梯激活前的兜底
-        if (peakRoi.compareTo(IMMEDIATE_PROTECT_PEAK) >= 0 && currentRoi.compareTo(IMMEDIATE_PROTECT_FLOOR) < 0) {
-            String immediateReason = highestTier.compareTo(LADDER_ACTIVATION) >= 0
-                    ? "LADDER_TAKE_PROFIT_" + formatTier(highestTier)
-                    : "BREAKEVEN_HIGH_PROTECT_CLOSE";
-            log.warn("【5%峰值-4%提前保本】交易对: {}, 峰值净收益率曾达 {}%, 当前 {}% 已跌破 4% 保本线, 立即市价平仓!",
-                    position.getSymbol(), formatPct(peakRoi), formatPct(currentRoi));
-            return new EvaluationResult(true, immediateReason, highestTier, confirmCount);
-        }
+        // 已移除 +5% 峰值 → 跌破 +4% 提前保本：
+        // 净收益率低于 5% 时不做任何提前止盈，仅由面板硬止损兜底，避免把能走到 10% 的单子在 4% 附近砍掉。
 
-        // ② 阶梯晋级：净收益率达到 +10% 起，按 5% 步长晋级 (10%, 15%, 20%...)
+        // ① 阶梯晋级：净收益率达到 +5% 起，按 5% 步长晋级 (5%, 10%, 15%, 20%...)
         if (currentRoi.compareTo(LADDER_ACTIVATION) >= 0) {
             BigDecimal currentTier = currentRoi.divide(STEP, 0, RoundingMode.FLOOR).multiply(STEP);
             if (currentTier.compareTo(highestTier) > 0) {
@@ -68,9 +60,12 @@ public class LadderRetraceProfitRule {
             }
         }
 
-        // ③ 双轨止盈：止盈线 = max(锁定档位 - 1%, 历史峰值 - 2%)，连续 5 个快照跌破即市价止盈
+        // ② 双轨止盈：止盈线 = max(锁定档位 - 1%, 历史峰值 - 2%)，连续 5 个快照跌破即市价止盈
+        // 5% 首档不减去 1% 缓冲，止盈线就是 5%，避免又回到 4% 提前平仓
         if (highestTier.compareTo(LADDER_ACTIVATION) >= 0) {
-            BigDecimal tierFloor = highestTier.subtract(TIER_LOCK_BUFFER);
+            BigDecimal tierFloor = highestTier.compareTo(FIRST_TIER) <= 0
+                    ? highestTier
+                    : highestTier.subtract(TIER_LOCK_BUFFER);
             BigDecimal peakFloor = peakRoi.subtract(PEAK_DRAWDOWN);
             BigDecimal profitFloor = tierFloor.max(peakFloor);
 
@@ -97,7 +92,7 @@ public class LadderRetraceProfitRule {
             return new EvaluationResult(false, null, highestTier, confirmCount);
         }
 
-        // ④ 未达到 +10% 阶梯：不做阶梯止盈，仅由步骤 ① 的 +5%→+4% 提前保本与面板硬止损兜底
+        // ③ 未达到 +5% 阶梯：不做任何提前止盈，仅由面板硬止损兜底
         return new EvaluationResult(false, null, highestTier, confirmCount);
     }
 
