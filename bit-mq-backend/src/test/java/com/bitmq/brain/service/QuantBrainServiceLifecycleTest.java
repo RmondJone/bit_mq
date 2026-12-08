@@ -51,6 +51,7 @@ class QuantBrainServiceLifecycleTest {
     private MarketDataService marketDataService;
     private QuantPromptBuilder promptBuilder;
     private BlackSwanRiskGuard riskGuard;
+    private HardStopLossRule hardStopLossRule;
     private QuantBrainService quantBrainService;
 
     @BeforeEach
@@ -67,6 +68,10 @@ class QuantBrainServiceLifecycleTest {
         riskGuard = Mockito.mock(BlackSwanRiskGuard.class);
         decisionLogMapper = Mockito.mock(LlmDecisionLogMapper.class);
         strategyConfigMapper = Mockito.mock(StrategyConfigMapper.class);
+        hardStopLossRule = Mockito.mock(HardStopLossRule.class);
+        // 注释：杠杆可行性校验默认不做收敛，保持这些用例聚焦于门禁逻辑本身
+        Mockito.when(hardStopLossRule.resolveFeasibleLeverage(Mockito.anyInt(), any(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(0));
 
         quantBrainService = new QuantBrainService(
                 deepSeekLlmClient,
@@ -79,10 +84,11 @@ class QuantBrainServiceLifecycleTest {
                 promptBuilder,
                 marketDataService,
                 riskGuard,
-                Mockito.mock(HardStopLossRule.class),
+                hardStopLossRule,
                 decisionLogMapper,
                 strategyConfigMapper,
-                new ObjectMapper()
+                new ObjectMapper(),
+                Mockito.mock(LlmShadowDecisionService.class)
         );
     }
 
@@ -143,8 +149,8 @@ class QuantBrainServiceLifecycleTest {
     }
 
     @Test
-    @DisplayName("双模型交叉验证应并发请求且按高 ATR 限制杠杆上限")
-    void shouldExecuteDualLlmInParallelAndCapLeverageByAtr() {
+    @DisplayName("双模型交叉验证应并发请求，且杠杆取面板配置值（不再按 ATR 二次降杠杆）")
+    void shouldExecuteDualLlmInParallelWithPanelLeverage() {
         StrategyConfig running = new StrategyConfig();
         running.setId(1L);
         running.setStatus("RUNNING");
@@ -166,8 +172,10 @@ class QuantBrainServiceLifecycleTest {
                 .timeframeSnapshots(List.of(h4))
                 .build();
         when(marketDataService.getMultiTimeframeContext(Mockito.eq("BTCUSDT"), Mockito.anyList())).thenReturn(mtf);
-        when(promptBuilder.buildMultiTimeframeSystemPrompt(Mockito.anyList())).thenReturn("sys");
-        when(promptBuilder.buildMultiTimeframeUserPrompt(any(), anyString())).thenReturn("usr");
+        when(promptBuilder.buildMultiTimeframeSystemPrompt(Mockito.anyList(), Mockito.anyInt())).thenReturn("sys");
+        when(promptBuilder.buildMultiTimeframeUserPrompt(any(), anyString(), Mockito.anyDouble())).thenReturn("usr");
+        // 注释：本用例只验证双模型并发与杠杆口径，空间门禁给足距离避免误拦
+        when(promptBuilder.findNearestStrongObstacleDistancePct(any(), any(), Mockito.anyBoolean())).thenReturn(0.05);
         when(riskGuard.isSafeToOpen(any(), Mockito.anyInt())).thenReturn(true);
 
         when(deepSeekLlmClient.generateDecision(anyString(), anyString(), any(), anyString())).thenAnswer(inv -> {
@@ -197,7 +205,7 @@ class QuantBrainServiceLifecycleTest {
 
         assertEquals("BUY_LONG", result.getDecision());
         assertEquals(81, result.getConfidence());
-        assertEquals(4, result.getSuggestedLeverage(), "ATR% >= 1.8% 时杠杆应被安全限制在 <= 4x");
+        assertEquals(5, result.getSuggestedLeverage(), "面板未配置杠杆时默认 5x，不再按 ATR 二次降杠杆");
         assertTrue(elapsed < 450, "双模型应并发执行，耗时应小于串行之和(500ms)，实际: " + elapsed + "ms");
     }
 

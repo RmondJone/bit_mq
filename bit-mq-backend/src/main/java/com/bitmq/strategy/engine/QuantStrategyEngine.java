@@ -20,6 +20,7 @@ import com.bitmq.mapper.TradeOrderMapper;
 import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.model.KlineTimeframe;
 import com.bitmq.market.model.MarketSnapshot;
+import com.bitmq.market.model.MultiTimeframeMarketContext;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.calculator.PositionPnLCalculator;
 import com.bitmq.strategy.risk.BlackSwanRiskGuard;
@@ -1103,11 +1104,15 @@ public class QuantStrategyEngine {
             return;
         }
 
-        // 注释：面板设置多少倍杠杆，实际下单就使用多少倍；不再按 LLM 建议或 ATR 二次降杠杆
-        int leverage = (config.getLeverage() != null && config.getLeverage() > 0)
+        // 注释：实际下单杠杆 = min(面板倍数, 面板止损与当前波动率反推的可行上限)
+        //      只在"止损距离会被盘口噪声扫穿"时收敛，不放大杠杆、不拦截开单
+        int panelLeverage = (config.getLeverage() != null && config.getLeverage() > 0)
                 ? Math.max(1, Math.min(QuantBrainService.MAX_LEVERAGE_LIMIT, config.getLeverage()))
                 : 5;
         BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
+        List<KlineTimeframe> executionTimeframes = KlineTimeframe.parseListOrDefault(config.getKlineTimeframes());
+        MultiTimeframeMarketContext executionContext = marketDataService.getMultiTimeframeContext(symbol, executionTimeframes);
+        int leverage = hardStopLossRule.resolveFeasibleLeverage(panelLeverage, hardStopLossPct, executionContext);
         BigDecimal totalQuote = marginToUse.multiply(BigDecimal.valueOf(leverage));
         BigDecimal quantity = totalQuote.divide(price, 4, RoundingMode.HALF_UP);
 
@@ -1118,9 +1123,10 @@ public class QuantStrategyEngine {
         BigDecimal atrStopLossPct = hardStopLossRule.resolveExchangeStopLossPct(leverage, hardStopLossPct);
         BigDecimal estStopLossPrice = hardStopLossRule.calculateStopLossPrice(posSide, price, leverage, atrStopLossPct);
 
-        // P0-2: 下单前用最终杠杆 + 最新行情再次校验空间，防止研判后价格漂移
+        // P0-2: 下单前用面板杠杆口径 + 最新行情再次校验空间，防止研判后价格漂移
+        // 注释：这里刻意不传收敛后的 leverage，避免"杠杆收敛 → 止损变宽 → 空间门槛变严"而变相减少开单
         String spaceReject = quantBrainService.checkEntrySpaceAtExecution(
-                symbol, decision.getDecision(), leverage, hardStopLossPct);
+                symbol, decision.getDecision(), panelLeverage, hardStopLossPct);
         if (spaceReject != null) {
             log.info("【开仓空间二次校验拦截】symbol={}, reason={}", symbol, spaceReject);
             quantBrainService.markExecutionFailure(symbol, spaceReject);

@@ -14,6 +14,41 @@ import java.util.List;
 @Component
 public class TechnicalIndicatorCalculator {
 
+    /** 最小保留小数位，保持原有常规币种（BTC/ETH 等）的输出精度不变 */
+    private static final int MIN_SCALE = 4;
+    /** 有效数字位数：微价币（SHIB/PEPE 等）按此位数反推小数位，避免被四舍五入成 0 */
+    private static final int SIGNIFICANT_DIGITS = 12;
+
+    /**
+     * 注释：按价格量级推导应保留的小数位数
+     * 时间：2026/12/8 18:10
+     * 作者：郭翰林
+     */
+    private int resolveScale(BigDecimal value) {
+        if (value == null || value.compareTo(BigDecimal.ZERO) == 0) {
+            return MIN_SCALE;
+        }
+        // 整数部分位数：60000 为 5，0.000003337 为 -5
+        int integerDigits = value.precision() - value.scale();
+        return Math.max(MIN_SCALE, SIGNIFICANT_DIGITS - integerDigits);
+    }
+
+    private int resolveScaleOfLastClose(List<KlineBar> bars) {
+        if (bars == null || bars.isEmpty() || bars.get(bars.size() - 1).getClose() == null) {
+            return MIN_SCALE;
+        }
+        return resolveScale(bars.get(bars.size() - 1).getClose());
+    }
+
+    /**
+     * 注释：中间除法的保留位数，必须显著高于最终输出位数，否则微价币的价差/波动会被提前归零
+     * 时间：2026/12/8 18:45
+     * 作者：郭翰林
+     */
+    private int resolveWorkScale(List<KlineBar> bars) {
+        return resolveScaleOfLastClose(bars) + 8;
+    }
+
     @Data
     @Builder
     @NoArgsConstructor
@@ -37,7 +72,7 @@ public class TechnicalIndicatorCalculator {
             for (int i = 0; i < period; i++) {
                 sum = sum.add(bars.get(i).getClose());
             }
-            ema = sum.divide(BigDecimal.valueOf(period), 8, RoundingMode.HALF_UP);
+            ema = sum.divide(BigDecimal.valueOf(period), resolveWorkScale(bars), RoundingMode.HALF_UP);
             startIdx = period;
         } else {
             ema = bars.get(0).getClose();
@@ -48,7 +83,7 @@ public class TechnicalIndicatorCalculator {
             BigDecimal close = bars.get(i).getClose();
             ema = close.subtract(ema).multiply(multiplier).add(ema);
         }
-        return ema.setScale(4, RoundingMode.HALF_UP);
+        return ema.setScale(resolveScale(ema), RoundingMode.HALF_UP);
     }
 
     public MacdResult calculateMacd(List<KlineBar> bars) {
@@ -79,10 +114,11 @@ public class TechnicalIndicatorCalculator {
             }
         }
 
-        BigDecimal hist = dif.subtract(dea).multiply(BigDecimal.valueOf(2)).setScale(4, RoundingMode.HALF_UP);
+        int scale = resolveScaleOfLastClose(bars);
+        BigDecimal hist = dif.subtract(dea).multiply(BigDecimal.valueOf(2)).setScale(scale, RoundingMode.HALF_UP);
         return new MacdResult(
-                dif.setScale(4, RoundingMode.HALF_UP),
-                dea.setScale(4, RoundingMode.HALF_UP),
+                dif.setScale(scale, RoundingMode.HALF_UP),
+                dea.setScale(scale, RoundingMode.HALF_UP),
                 hist
         );
     }
@@ -144,18 +180,19 @@ public class TechnicalIndicatorCalculator {
             trSum = trSum.add(calculateTrueRange(bars.get(i), bars.get(i - 1)));
         }
 
-        BigDecimal atr = trSum.divide(BigDecimal.valueOf(initCount), 8, RoundingMode.HALF_UP);
+        int workScale = resolveWorkScale(bars);
+        BigDecimal atr = trSum.divide(BigDecimal.valueOf(initCount), workScale, RoundingMode.HALF_UP);
         if (totalTrs <= period) {
-            return atr.setScale(4, RoundingMode.HALF_UP);
+            return atr.setScale(resolveScaleOfLastClose(bars), RoundingMode.HALF_UP);
         }
 
         BigDecimal periodDec = BigDecimal.valueOf(period);
         BigDecimal periodMinusOne = BigDecimal.valueOf(period - 1L);
         for (int i = period + 1; i < bars.size(); i++) {
             BigDecimal tr = calculateTrueRange(bars.get(i), bars.get(i - 1));
-            atr = atr.multiply(periodMinusOne).add(tr).divide(periodDec, 8, RoundingMode.HALF_UP);
+            atr = atr.multiply(periodMinusOne).add(tr).divide(periodDec, workScale, RoundingMode.HALF_UP);
         }
-        return atr.setScale(4, RoundingMode.HALF_UP);
+        return atr.setScale(resolveScaleOfLastClose(bars), RoundingMode.HALF_UP);
     }
 
     private BigDecimal calculateTrueRange(KlineBar current, KlineBar prev) {
@@ -174,7 +211,7 @@ public class TechnicalIndicatorCalculator {
         for (int i = count - period; i < count; i++) {
             sum = sum.add(bars.get(i).getClose());
         }
-        BigDecimal sma = sum.divide(BigDecimal.valueOf(period), 4, RoundingMode.HALF_UP);
+        BigDecimal sma = sum.divide(BigDecimal.valueOf(period), resolveWorkScale(bars), RoundingMode.HALF_UP);
 
         double variance = 0.0;
         double smaVal = sma.doubleValue();
@@ -183,8 +220,9 @@ public class TechnicalIndicatorCalculator {
             variance += diff * diff;
         }
         double stdDev = Math.sqrt(variance / period);
-        BigDecimal bandOffset = BigDecimal.valueOf(stdDev * numStdDev).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal bandOffset = BigDecimal.valueOf(stdDev * numStdDev);
 
-        return isUpper ? sma.add(bandOffset) : sma.subtract(bandOffset);
+        BigDecimal band = isUpper ? sma.add(bandOffset) : sma.subtract(bandOffset);
+        return band.setScale(resolveScaleOfLastClose(bars), RoundingMode.HALF_UP);
     }
 }

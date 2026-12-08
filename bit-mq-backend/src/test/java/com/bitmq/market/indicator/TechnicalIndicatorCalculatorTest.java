@@ -78,6 +78,39 @@ public class TechnicalIndicatorCalculatorTest {
     }
 
     @Test
+    @DisplayName("测试微价币(SHIB)指标不会因固定小数位被四舍五入成 0")
+    public void testMicroPriceIndicatorsNotRoundedToZero() {
+        List<KlineBar> bars = new ArrayList<>();
+        long now = System.currentTimeMillis();
+        BigDecimal base = new BigDecimal("0.000003300");
+        for (int i = 0; i < 60; i++) {
+            BigDecimal price = base.add(new BigDecimal("0.0000000010").multiply(BigDecimal.valueOf(i)));
+            bars.add(KlineBar.builder()
+                    .openTime(now + i * 900000L)
+                    .open(price)
+                    .high(price.add(new BigDecimal("0.0000000010")))
+                    .low(price.subtract(new BigDecimal("0.0000000010")))
+                    .close(price)
+                    .volume(BigDecimal.valueOf(1000))
+                    .closeTime(now + (i + 1) * 900000L - 1)
+                    .build());
+        }
+
+        BigDecimal ema20 = calculator.calculateEma(bars, 20);
+        BigDecimal atr = calculator.calculateAtr(bars, 14);
+        BigDecimal bollingerUpper = calculator.calculateBollingerBand(bars, 20, 2.0, true);
+        BigDecimal bollingerLower = calculator.calculateBollingerBand(bars, 20, 2.0, false);
+        TechnicalIndicatorCalculator.MacdResult macd = calculator.calculateMacd(bars);
+
+        Assertions.assertTrue(ema20.compareTo(BigDecimal.ZERO) > 0, "微价币 EMA20 不得为 0，实际: " + ema20);
+        Assertions.assertTrue(atr.compareTo(BigDecimal.ZERO) > 0, "微价币 ATR 不得为 0，实际: " + atr);
+        Assertions.assertTrue(bollingerUpper.compareTo(BigDecimal.ZERO) > 0, "微价币布林上轨不得为 0，实际: " + bollingerUpper);
+        Assertions.assertTrue(bollingerLower.compareTo(BigDecimal.ZERO) > 0, "微价币布林下轨不得为 0，实际: " + bollingerLower);
+        Assertions.assertTrue(bollingerUpper.compareTo(bollingerLower) > 0, "布林上轨必须高于下轨");
+        Assertions.assertNotEquals(0, macd.getHistogram().compareTo(BigDecimal.ZERO), "微价币 MACD 柱不得恒为 0");
+    }
+
+    @Test
     @DisplayName("测试ATR采用Wilder平滑，对历史极端尖刺平滑衰减而非硬截断")
     public void testAtrUsesWilderSmoothing() {
         List<KlineBar> bars = new ArrayList<>();

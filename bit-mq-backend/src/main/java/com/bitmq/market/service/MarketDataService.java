@@ -643,7 +643,7 @@ public class MarketDataService {
         BigDecimal atr = indicatorCalculator.calculateAtr(bars, 14);
         BigDecimal upper = indicatorCalculator.calculateBollingerBand(bars, 20, 2.0, true);
         BigDecimal lower = indicatorCalculator.calculateBollingerBand(bars, 20, 2.0, false);
-        BigDecimal middle = upper.add(lower).divide(BigDecimal.valueOf(2), 4, RoundingMode.HALF_UP);
+        BigDecimal middle = upper.add(lower).divide(BigDecimal.valueOf(2), Math.max(upper.scale(), lower.scale()), RoundingMode.HALF_UP);
         TechnicalIndicatorCalculator.MacdResult macd = indicatorCalculator.calculateMacd(bars);
 
         BigDecimal refPrice = (currentPrice != null && currentPrice.compareTo(BigDecimal.ZERO) > 0)
@@ -651,10 +651,10 @@ public class MarketDataService {
                 : bars.get(bars.size() - 1).getClose();
 
         BigDecimal priceVsEma20Pct = (ema20 != null && ema20.compareTo(BigDecimal.ZERO) > 0 && refPrice != null)
-                ? refPrice.subtract(ema20).divide(ema20, 4, RoundingMode.HALF_UP)
+                ? refPrice.subtract(ema20).divide(ema20, 6, RoundingMode.HALF_UP)
                 : BigDecimal.ZERO;
         BigDecimal atrPct = (refPrice != null && refPrice.compareTo(BigDecimal.ZERO) > 0 && atr != null)
-                ? atr.divide(refPrice, 4, RoundingMode.HALF_UP)
+                ? atr.divide(refPrice, 6, RoundingMode.HALF_UP)
                 : BigDecimal.ZERO;
 
         int recentCount = Math.min(bars.size(), tf.getPromptBarCount());
@@ -817,7 +817,7 @@ public class MarketDataService {
         BigDecimal atr = indicatorCalculator.calculateAtr(bars, 14);
         BigDecimal upper = indicatorCalculator.calculateBollingerBand(bars, 20, 2.0, true);
         BigDecimal lower = indicatorCalculator.calculateBollingerBand(bars, 20, 2.0, false);
-        BigDecimal middle = upper.add(lower).divide(BigDecimal.valueOf(2), 4, RoundingMode.HALF_UP);
+        BigDecimal middle = upper.add(lower).divide(BigDecimal.valueOf(2), Math.max(upper.scale(), lower.scale()), RoundingMode.HALF_UP);
 
         TechnicalIndicatorCalculator.MacdResult macd = indicatorCalculator.calculateMacd(bars);
         BigDecimal macdDif = macd.getDif();

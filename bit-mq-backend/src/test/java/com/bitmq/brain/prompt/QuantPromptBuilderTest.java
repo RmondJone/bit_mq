@@ -21,10 +21,10 @@ public class QuantPromptBuilderTest {
         String systemPrompt = builder.buildMultiTimeframeSystemPrompt(tfs);
         Assertions.assertTrue(systemPrompt.contains("15m / 1h / 4h"));
         Assertions.assertTrue(systemPrompt.contains("进行中未收盘"));
-        Assertions.assertTrue(systemPrompt.contains("量价背离"));
+        Assertions.assertTrue(systemPrompt.contains("①~④ 同时满足"));
         Assertions.assertTrue(systemPrompt.contains("上根已收盘"));
         Assertions.assertTrue(systemPrompt.contains("正柱/负柱"));
-        Assertions.assertTrue(systemPrompt.contains("0.8%"));
+        Assertions.assertTrue(systemPrompt.contains("0.5%"));
         Assertions.assertTrue(systemPrompt.contains("confidence >= 80"));
         Assertions.assertTrue(systemPrompt.contains("confidence < 80"));
         Assertions.assertTrue(systemPrompt.contains("空间与触发预计算"));
@@ -385,7 +385,8 @@ public class QuantPromptBuilderTest {
                 .timeframeSnapshots(List.of(h4, m15))
                 .build();
 
-        String userPrompt = builder.buildMultiTimeframeUserPrompt(ctx, "ETHUSDT");
+        // 注释：用 0.8% 空间门槛复现右侧触发价，默认 0.5% 门槛下该方向已达标不输出触发线
+        String userPrompt = builder.buildMultiTimeframeUserPrompt(ctx, "ETHUSDT", 0.008);
         Assertions.assertTrue(userPrompt.contains("上根已收盘=1641.62(+0.09%阳线,在EMA20/50之下)"),
                 "上根已收盘应直接标明阴阳涨跌与均线位置: " + userPrompt);
         Assertions.assertTrue(userPrompt.contains("上根收盘偏离-0.10%, 盘中偏离+0.15%"),

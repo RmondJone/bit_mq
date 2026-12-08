@@ -163,10 +163,12 @@ public class QuantBrainService {
 
         int panelMaxLeverage = resolvePanelMaxLeverage(config);
         BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
-        int promptLeverage = panelMaxLeverage;
-        double promptMinSpace = resolveRequiredEntrySpace(promptLeverage, hardStopLossPct);
+        // 注释：杠杆由"面板净值止损 + 当前波动率"反推可行性，只做上限收敛，不放大也不拦截开单
+        int promptLeverage = hardStopLossRule.resolveFeasibleLeverage(panelMaxLeverage, hardStopLossPct, mtfContext);
+        // 注释：空间门槛仍按面板杠杆口径计算，保持与改造前完全一致，避免变相收紧开单条件
+        double promptMinSpace = resolveRequiredEntrySpace(panelMaxLeverage, hardStopLossPct);
         String systemPrompt = (mtfContext != null && mtfContext.getTimeframeSnapshots() != null && !mtfContext.getTimeframeSnapshots().isEmpty())
-                ? promptBuilder.buildMultiTimeframeSystemPrompt(timeframes, panelMaxLeverage)
+                ? promptBuilder.buildMultiTimeframeSystemPrompt(timeframes, promptLeverage)
                 : promptBuilder.buildSystemPrompt();
         String userPrompt = (mtfContext != null && mtfContext.getTimeframeSnapshots() != null && !mtfContext.getTimeframeSnapshots().isEmpty())
                 ? promptBuilder.buildMultiTimeframeUserPrompt(mtfContext, symbol, promptMinSpace)
@@ -233,15 +235,18 @@ public class QuantBrainService {
         LlmDecisionDto decision = client.generateDecision(systemPrompt, userPrompt, snapshot, symbol);
         long latency = System.currentTimeMillis() - startTime;
 
-        // 注释：实际下单杠杆严格使用面板配置值，LLM 的 suggestedLeverage 仅作记录参考
-        int guardedLeverage = resolvePanelMaxLeverage(config);
+        // 注释：实际下单杠杆 = min(面板杠杆, 波动率可行性上限)，LLM 的 suggestedLeverage 仅作记录参考
+        int panelMaxLeverage = resolvePanelMaxLeverage(config);
+        BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
+        int guardedLeverage = hardStopLossRule.resolveFeasibleLeverage(panelMaxLeverage, hardStopLossPct, mtfContext);
         decision.setSuggestedLeverage(guardedLeverage);
 
         boolean passed = true;
+        // 注释：风控门禁仍按面板杠杆口径校验，与改造前一致，不新增拦截
         String interceptReason = validateHardEntryRiskGates(
                 decision.getDecision(), decision.getConfidence(), decision.getConfidence(),
-                decision.getMarketRegime(), snapshot, mtfContext, guardedLeverage,
-                hardStopLossRule.resolveHardStopLossPct(config), null);
+                decision.getMarketRegime(), snapshot, mtfContext, panelMaxLeverage,
+                hardStopLossPct, null);
         if (interceptReason != null) {
             passed = false;
         }
@@ -277,10 +282,11 @@ public class QuantBrainService {
 
         Object logContext = mtfContext != null ? mtfContext : snapshot;
         saveDecisionLog(provider, provider, symbol, logContext, decision, passed, interceptReason, latency);
+        // 注释：影子评估沿用面板杠杆口径，保持与历史样本可比（杠杆收敛不影响影子统计口径）
         ShadowGateDetailDto shadowGate = buildShadowGateDetail(originalDecision, decision, snapshot, mtfContext,
-                guardedLeverage, hardStopLossRule.resolveHardStopLossPct(config), decision.getConfidence());
+                panelMaxLeverage, hardStopLossRule.resolveHardStopLossPct(config), decision.getConfidence());
         shadowDecisionService.record(provider, symbol, originalDecision, decision, snapshot, mtfContext,
-                guardedLeverage, decision.getConfidence(), hardStopLossRule.resolveHardStopLossPct(config),
+                panelMaxLeverage, decision.getConfidence(), hardStopLossRule.resolveHardStopLossPct(config),
                 passed, interceptReason, latency, shadowGate);
         return decision;
     }
@@ -311,7 +317,10 @@ public class QuantBrainService {
         boolean directionAgreed = decisionA.getDecision().equalsIgnoreCase(decisionB.getDecision());
         int avgConfidence = (decisionA.getConfidence() + decisionB.getConfidence()) / 2;
         int minConfidence = Math.min(decisionA.getConfidence(), decisionB.getConfidence());
-        int suggestedLeverage = resolvePanelMaxLeverage(config);
+        int panelMaxLeverage = resolvePanelMaxLeverage(config);
+        BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
+        // 注释：实际下单杠杆按波动率可行性收敛，风控门禁仍按面板杠杆口径校验
+        int suggestedLeverage = hardStopLossRule.resolveFeasibleLeverage(panelMaxLeverage, hardStopLossPct, mtfContext);
 
         boolean passed = true;
         String interceptReason = null;
@@ -327,8 +336,8 @@ public class QuantBrainService {
                     avgConfidence, providerA, decisionA.getConfidence(), providerB, decisionB.getConfidence());
             interceptReason = validateHardEntryRiskGates(
                     decisionA.getDecision(), avgConfidence, minConfidence,
-                    dualRegime, snapshot, mtfContext, suggestedLeverage,
-                    hardStopLossRule.resolveHardStopLossPct(config), confDetail);
+                    dualRegime, snapshot, mtfContext, panelMaxLeverage,
+                    hardStopLossPct, confDetail);
             if (interceptReason != null) {
                 passed = false;
             } else {
@@ -390,9 +399,9 @@ public class QuantBrainService {
                 symbol, logContext, finalResult, passed, interceptReason, latency);
         String shadowSignal = directionAgreed ? decisionA.getDecision() : "HOLD";
         ShadowGateDetailDto shadowGate = buildShadowGateDetail(shadowSignal, finalResult, snapshot, mtfContext,
-                suggestedLeverage, hardStopLossRule.resolveHardStopLossPct(config), minConfidence);
+                panelMaxLeverage, hardStopLossPct, minConfidence);
         shadowDecisionService.record(providerLabel, symbol, shadowSignal, finalResult, snapshot, mtfContext,
-                suggestedLeverage, minConfidence, hardStopLossRule.resolveHardStopLossPct(config),
+                panelMaxLeverage, minConfidence, hardStopLossPct,
                 passed, interceptReason, latency, shadowGate);
 
         return finalResult;
