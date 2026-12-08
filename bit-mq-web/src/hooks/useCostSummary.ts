@@ -11,6 +11,7 @@ const POLL_INTERVAL_MS = 60000;
 // 作者：郭翰林
 export function useCostSummary(refreshTrigger = 0) {
   const [summary, setSummary] = useState<CostSummaryResponse | null>(null);
+  const [days, setDays] = useState(7);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState('');
@@ -21,7 +22,7 @@ export function useCostSummary(refreshTrigger = 0) {
       setIsLoading(true);
     }
     try {
-      const res = await NetWorkController.getCostSummary(5000);
+      const res = await NetWorkController.getCostSummary(5000, days);
       if (res?.code !== 200 || !res.data) {
         throw new Error(res?.message || '成本汇总接口返回异常');
       }
@@ -45,7 +46,14 @@ export function useCostSummary(refreshTrigger = 0) {
     return function cleanupCostPolling() {
       window.clearInterval(timer);
     };
-  }, [refreshTrigger]);
+  }, [refreshTrigger, days]);
+
+  // 注释：切换统计窗口
+  // 时间：2026/12/08
+  // 作者：郭翰林
+  function handleDaysChange(nextDays: number) {
+    setDays(nextDays);
+  }
 
   // 注释：手动刷新成本汇总
   async function handleRefresh() {
@@ -57,6 +65,8 @@ export function useCostSummary(refreshTrigger = 0) {
     isLoading,
     error,
     lastUpdated,
+    days,
+    handleDaysChange,
     handleRefresh,
   };
 }

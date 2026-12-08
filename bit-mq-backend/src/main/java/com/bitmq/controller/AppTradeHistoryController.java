@@ -103,23 +103,29 @@ public class AppTradeHistoryController {
 
     @Operation(summary = "查询交易成本与换手汇总（只统计已平仓订单）")
     @GetMapping("/cost-summary")
-    public Result<CostSummaryResponseDto> costSummary(@RequestParam(defaultValue = "5000") int limit) {
+    public Result<CostSummaryResponseDto> costSummary(@RequestParam(defaultValue = "5000") int limit,
+                                                      @RequestParam(defaultValue = "7") int days) {
         int size = Math.max(1, Math.min(10000, limit));
-        List<TradeOrder> orders = tradeOrderMapper.selectList(new LambdaQueryWrapper<TradeOrder>()
+        int windowDays = Math.max(0, Math.min(3650, days));
+        LambdaQueryWrapper<TradeOrder> wrapper = new LambdaQueryWrapper<TradeOrder>()
                 .eq(TradeOrder::getAction, "CLOSE")
-                .eq(TradeOrder::getStatus, "FILLED")
-                .orderByDesc(TradeOrder::getCreateTime)
-                .last("LIMIT " + size));
-        return Result.success(buildCostSummary(orders));
+                .eq(TradeOrder::getStatus, "FILLED");
+        if (windowDays > 0) {
+            wrapper.ge(TradeOrder::getCreateTime, LocalDateTime.now().minusDays(windowDays));
+        }
+        wrapper.orderByDesc(TradeOrder::getCreateTime).last("LIMIT " + size);
+        List<TradeOrder> orders = tradeOrderMapper.selectList(wrapper);
+        return Result.success(buildCostSummary(orders, windowDays));
     }
 
-    private CostSummaryResponseDto buildCostSummary(List<TradeOrder> orders) {
+    private CostSummaryResponseDto buildCostSummary(List<TradeOrder> orders, int windowDays) {
         List<TradeOrder> rows = orders != null ? orders : List.of();
         int n = rows.size();
         BigDecimal gross = sumField(rows, TradeOrder::getRealizedPnl);
         BigDecimal fee = sumField(rows, TradeOrder::getFee);
         BigDecimal funding = sumField(rows, TradeOrder::getFundingFee);
         BigDecimal net = sumField(rows, TradeOrder::getNetRealizedPnl);
+        BigDecimal notional = sumNotional(rows);
         BigDecimal absGross = gross.abs();
 
         long winCount = 0;
@@ -147,11 +153,14 @@ public class AppTradeHistoryController {
 
         return CostSummaryResponseDto.builder()
                 .totalClosedTrades((long) n)
+                .windowDays(windowDays)
+                .totalNotional(notional)
                 .totalGrossPnl(gross)
                 .totalFee(fee)
                 .totalFundingFee(funding)
                 .totalNetPnl(net)
                 .feeToGrossPct(percentage(fee, absGross))
+                .feeToNotionalPct(percentage(fee, notional))
                 .fundingToGrossPct(percentage(funding, absGross))
                 .netToGrossPct(percentage(net, absGross))
                 .avgFeePerTrade(avgFee)
@@ -160,6 +169,16 @@ public class AppTradeHistoryController {
                 .winRatePct(winRate)
                 .profitFactor(profitFactor)
                 .build();
+    }
+
+    private BigDecimal sumNotional(List<TradeOrder> rows) {
+        BigDecimal sum = BigDecimal.ZERO;
+        for (TradeOrder order : rows) {
+            if (order.getPrice() != null && order.getQuantity() != null) {
+                sum = sum.add(order.getPrice().multiply(order.getQuantity()));
+            }
+        }
+        return sum.setScale(2, RoundingMode.HALF_UP);
     }
 
     private BigDecimal sumField(List<TradeOrder> rows, Function<TradeOrder, BigDecimal> getter) {

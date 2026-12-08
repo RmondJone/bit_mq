@@ -150,9 +150,9 @@ export class NetWorkController {
     return get<LlmDecisionLogListResponse>('/api/brain/history');
   }
 
-  /// 注释：查询交易成本与换手汇总（只统计已平仓订单）
-  static async getCostSummary(limit = 5000): Promise<ApiResponse<CostSummaryResponse>> {
-    return get<CostSummaryResponse>('/api/order/cost-summary', { params: { limit } });
+  /// 注释：查询交易成本与换手汇总（只统计已平仓订单；days=0 表示全部历史）
+  static async getCostSummary(limit = 5000, days = 7): Promise<ApiResponse<CostSummaryResponse>> {
+    return get<CostSummaryResponse>('/api/order/cost-summary', { params: { limit, days } });
   }
 
   /// 注释：获取影子决策汇总统计（真实 LLM 信号的方向收益与新旧门禁对比）

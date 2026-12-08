@@ -94,8 +94,14 @@ function resolveCostRatioClass(value?: number | null): string {
 // 时间：2026/12/07
 // 作者：郭翰林
 export function CostSummaryPanel({ refreshTrigger = 0 }: Props) {
-  const { summary, isLoading, error, lastUpdated, handleRefresh } = useCostSummary(refreshTrigger);
+  const { summary, isLoading, error, lastUpdated, days, handleDaysChange, handleRefresh } =
+    useCostSummary(refreshTrigger);
   const hasData = (summary?.totalClosedTrades ?? 0) > 0;
+  const rangeOptions = [
+    { days: 7, label: '7天' },
+    { days: 30, label: '30天' },
+    { days: 0, label: '全部' },
+  ];
 
   // 注释：渲染顶部标题与刷新
   function renderHeader() {
@@ -110,6 +116,23 @@ export function CostSummaryPanel({ refreshTrigger = 0 }: Props) {
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-0.5 rounded-md border border-crypto-border bg-[#0b0e11] p-0.5">
+              {rangeOptions.map(function renderRangeOption(option) {
+                const active = days === option.days;
+                return (
+                  <button
+                    key={option.days}
+                    type="button"
+                    onClick={() => handleDaysChange(option.days)}
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-mono transition-colors ${
+                      active ? 'bg-yellow-500/15 text-yellow-400' : 'text-crypto-muted hover:text-gray-200'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
             {hasData ? (
               <span className="rounded-full border border-yellow-800/60 bg-yellow-950/30 px-2 py-0.5 text-[10px] text-yellow-400 font-mono">
                 平仓 {summary?.totalClosedTrades} 笔
@@ -128,7 +151,9 @@ export function CostSummaryPanel({ refreshTrigger = 0 }: Props) {
         </div>
         <div className="flex items-center gap-1.5 text-[10px] text-crypto-muted">
           <Activity className="w-3 h-3 shrink-0" />
-          <span>净盈亏 = 毛盈亏 - 手续费 - 资金费；用于判断成本是否吃掉了利润</span>
+          <span>
+            {days > 0 ? `近 ${days} 天` : '全部历史'} · 净盈亏 = 毛盈亏 - 手续费 - 资金费；用于判断成本是否吃掉利润
+          </span>
           {lastUpdated ? <span className="ml-auto font-mono shrink-0">更新 {lastUpdated}</span> : null}
         </div>
       </div>
@@ -194,9 +219,11 @@ export function CostSummaryPanel({ refreshTrigger = 0 }: Props) {
   // 注释：渲染成本占比与每笔指标
   function renderMetricGrid() {
     const metrics = [
-      { label: '手续费/毛', value: formatPct(summary?.feeToGrossPct), className: resolveCostRatioClass(summary?.feeToGrossPct), hint: '>50% 成本吃掉大半利润' },
+      { label: '实际费率', value: formatPct(summary?.feeToNotionalPct, 3), className: 'text-gray-200', hint: '手续费 / 平仓成交额' },
+      { label: '手续费/毛', value: formatPct(summary?.feeToGrossPct), className: resolveCostRatioClass(summary?.feeToGrossPct), hint: '分母为毛盈亏，毛利小时会失真' },
       { label: '资金费/毛', value: formatPct(summary?.fundingToGrossPct), className: resolveCostRatioClass(summary?.fundingToGrossPct), hint: '持仓越久越明显' },
       { label: '净/毛', value: formatPct(summary?.netToGrossPct), className: resolvePnlClass(summary?.netToGrossPct), hint: '负值表示整体亏损' },
+      { label: '成交额', value: formatUsdt(summary?.totalNotional), className: 'text-gray-200', hint: '平仓成交额合计' },
       { label: '平均每笔手续费', value: formatUsdt(summary?.avgFeePerTrade), className: 'text-crypto-red', hint: '单笔往返成本' },
       { label: '平均每笔净盈亏', value: formatSignedUsdt(summary?.avgNetPnlPerTrade), className: resolvePnlClass(summary?.avgNetPnlPerTrade), hint: '成本调整后的期望' },
       { label: '胜率', value: formatPct(summary?.winRatePct), className: 'text-gray-200', hint: '已平仓订单' },
