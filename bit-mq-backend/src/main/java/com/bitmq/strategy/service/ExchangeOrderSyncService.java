@@ -398,10 +398,75 @@ public class ExchangeOrderSyncService {
             record.setTriggerReason("EXCHANGE_SYNC_CLOSE");
         }
 
+        // 平仓流水去重：本地持仓对账可能已用止损单号等非真实成交单号预写了一条 CLOSE 流水，
+        // 交易所同步随后又拿到真实成交单号补录。若同币种/方向/数量在相近时间已存在平仓记录，
+        // 则用交易所真实数据修正原记录，避免同一次平仓被计入两次盈亏。
+        if ("CLOSE".equals(action) && mergeIntoExistingCloseRecord(record)) {
+            return;
+        }
+
         tradeOrderMapper.insert(record);
         log.info("【订单对账补录】已从交易所同步缺失成交记录: symbol={}, action={}, side={}, orderId={}, price={}, qty={}",
                 record.getSymbol(), record.getAction(), record.getPositionSide(), record.getOrderId(),
                 record.getPrice(), record.getQuantity());
+    }
+
+    /**
+     * 合并重复平仓流水：按「交易所 + 币种 + 方向 + 数量 + 时间窗」识别同一次平仓的另一条记录。
+     * 命中时用交易所真实成交数据覆盖已有记录，而不是再插入一条。
+     */
+    private boolean mergeIntoExistingCloseRecord(TradeOrder record) {
+        if (record.getSymbol() == null || record.getPositionSide() == null) {
+            return false;
+        }
+        LocalDateTime anchor = record.getCreateTime() != null ? record.getCreateTime() : LocalDateTime.now();
+        List<TradeOrder> candidates = tradeOrderMapper.selectList(new LambdaQueryWrapper<TradeOrder>()
+                .eq(TradeOrder::getExchangeType, record.getExchangeType())
+                .eq(TradeOrder::getSymbol, record.getSymbol())
+                .eq(TradeOrder::getPositionSide, record.getPositionSide())
+                .eq(TradeOrder::getAction, "CLOSE")
+                .ne(TradeOrder::getStatus, "CANCELED")
+                .between(TradeOrder::getCreateTime, anchor.minusSeconds(120), anchor.plusSeconds(120))
+                .orderByDesc(TradeOrder::getId)
+                .last("LIMIT 5"));
+        for (TradeOrder existing : candidates) {
+            if (!isEmpty(existing.getOrderId()) && existing.getOrderId().equals(record.getOrderId())) {
+                // 相同成交单号已存在，直接跳过插入
+                return true;
+            }
+            if (!isSameQuantity(existing.getQuantity(), record.getQuantity())) {
+                continue;
+            }
+            existing.setOrderId(record.getOrderId());
+            existing.setClientOrderId(record.getClientOrderId());
+            existing.setOrderType(record.getOrderType());
+            existing.setEntryPrice(record.getEntryPrice());
+            existing.setPrice(record.getPrice());
+            existing.setQuantity(record.getQuantity());
+            existing.setFee(record.getFee());
+            existing.setFundingFee(record.getFundingFee());
+            existing.setRealizedPnl(record.getRealizedPnl());
+            existing.setRealizedPnlPct(record.getRealizedPnlPct());
+            existing.setNetRealizedPnl(record.getNetRealizedPnl());
+            existing.setNetRealizedPnlPct(record.getNetRealizedPnlPct());
+            existing.setTriggerReason("EXCHANGE_SYNC_CLOSE");
+            existing.setStatus("FILLED");
+            tradeOrderMapper.updateById(existing);
+            log.info("【订单对账补录】检测到重复平仓流水，已用交易所真实数据合并: id={}, symbol={}, orderId={}, qty={}",
+                    existing.getId(), existing.getSymbol(), record.getOrderId(), record.getQuantity());
+            return true;
+        }
+        return false;
+    }
+
+    private boolean isSameQuantity(BigDecimal left, BigDecimal right) {
+        if (left == null || right == null
+                || left.compareTo(BigDecimal.ZERO) == 0 || right.compareTo(BigDecimal.ZERO) == 0) {
+            return false;
+        }
+        BigDecimal diff = left.subtract(right).abs();
+        BigDecimal base = left.abs().max(right.abs());
+        return diff.divide(base, 6, RoundingMode.HALF_UP).compareTo(new BigDecimal("0.01")) <= 0;
     }
 
     private BigDecimal resolveNonZeroClosePnl(TradeOrder local, ExchangeOrderHistoryItem exOrder) {

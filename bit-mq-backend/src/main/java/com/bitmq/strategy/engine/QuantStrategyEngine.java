@@ -1260,7 +1260,28 @@ public class QuantStrategyEngine {
 
             newPos.setOpenTime(LocalDateTime.now());
             newPos.setCreateTime(LocalDateTime.now());
-            tradingPositionMapper.insert(newPos);
+
+            // 注释：对账线程可能在开仓落库前抢先建档同一笔持仓，这里合并到已有记录，避免重复持仓与重复平仓
+            // 时间：2026/12/8
+            // 作者：郭翰林
+            TradingPosition racedPosition = tradingPositionMapper.selectOne(
+                    new LambdaQueryWrapper<TradingPosition>()
+                            .eq(TradingPosition::getStatus, "OPEN")
+                            .eq(TradingPosition::getSymbol, symbol)
+                            .eq(TradingPosition::getSide, posSide)
+                            .ge(TradingPosition::getOpenTime, LocalDateTime.now().minusMinutes(2))
+                            .orderByDesc(TradingPosition::getId)
+                            .last("LIMIT 1")
+            );
+            if (racedPosition != null && racedPosition.getId() != null) {
+                newPos.setId(racedPosition.getId());
+                newPos.setCreateTime(racedPosition.getCreateTime());
+                tradingPositionMapper.updateById(newPos);
+                log.warn("【开仓落库】检测到对账线程抢先建档，已合并到持仓 id={}: symbol={}, side={}",
+                        racedPosition.getId(), symbol, posSide);
+            } else {
+                tradingPositionMapper.insert(newPos);
+            }
 
             TradeOrder orderRecord = new TradeOrder();
             orderRecord.setExchangeType(gateway.getExchangeType());
