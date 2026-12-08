@@ -38,8 +38,20 @@ public class ShadowSummaryResponseDto implements Serializable {
     @Schema(description = "方向性决策中综合门禁放行数")
     private Long overallPassCount;
 
-    @Schema(description = "已完成 1h/4h/24h 回填的样本数")
+    @Schema(description = "已完成 1h/4h/24h 全部回填的样本数")
     private Long evaluatedCount;
+
+    @Schema(description = "方向性决策总数 (BUY_LONG/SELL_SHORT)，准确率统计口径")
+    private Long directionalCount;
+
+    @Schema(description = "方向性决策中已回填 1h 收益的样本数")
+    private Long evaluated1hCount;
+
+    @Schema(description = "方向性决策中已回填 4h 收益的样本数")
+    private Long evaluated4hCount;
+
+    @Schema(description = "方向性决策中已回填 24h 收益的样本数")
+    private Long evaluated24hCount;
 
     @Schema(description = "被新门槛额外拦截的方向性决策数 (旧放行、新拦截)")
     private Long blockedByNewGateCount;

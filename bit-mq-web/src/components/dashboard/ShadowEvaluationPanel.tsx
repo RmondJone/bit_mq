@@ -112,7 +112,8 @@ function resolveBarWidth(value: number | null | undefined, maxAbs: number): numb
 // 作者：郭翰林
 export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
   const { summary, decisions, isLoading, error, lastUpdated, handleRefresh } = useShadowEvaluation(refreshTrigger);
-  const hasData = (summary?.evaluatedCount ?? 0) > 0;
+  const directionalCount = summary?.directionalCount ?? 0;
+  const hasData = (summary?.evaluated1hCount ?? 0) > 0;
   const gateEffective =
     summary?.blockedAvgForward24hPct != null &&
     summary?.allowedAvgForward24hPct != null &&
@@ -131,13 +132,13 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {hasData ? (
+            {directionalCount > 0 ? (
               <span className="rounded-full border border-green-800/60 bg-green-950/40 px-2 py-0.5 text-[10px] text-green-400 font-mono">
-                已评估 {formatCount(summary?.evaluatedCount)} 条
+                方向性 {formatCount(directionalCount)} 条 · 已回填 24h {formatCount(summary?.evaluated24hCount)}
               </span>
             ) : (
               <span className="rounded-full border border-yellow-800/60 bg-yellow-950/30 px-2 py-0.5 text-[10px] text-yellow-400 font-mono">
-                样本积累中
+                暂无方向性样本
               </span>
             )}
             <button
@@ -191,9 +192,9 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
     return (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         {renderStatCard(
-          '样本进度',
-          `${formatCount(summary?.evaluatedCount)}/${formatCount(summary?.total)}`,
-          '已评估 / 总样本',
+          '方向性样本',
+          `${formatCount(directionalCount)} 条`,
+          `已回填 1h ${formatCount(summary?.evaluated1hCount)} · 4h ${formatCount(summary?.evaluated4hCount)} · 24h ${formatCount(summary?.evaluated24hCount)}`,
           <Database className="w-4 h-4 text-cyan-400" />,
         )}
         {renderStatCard(
@@ -355,7 +356,7 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
         <div className="flex items-center justify-between">
           <span className="text-xs font-bold text-gray-300">最近决策明细</span>
           <span className="text-[10px] text-crypto-muted">
-            显示最近 {decisions.length} 条 · 共 {formatCount(summary?.total)} 条样本
+            显示最近 {decisions.length} 条 · 共 {formatCount(directionalCount)} 条方向性样本
           </span>
         </div>
         <div className="overflow-x-auto rounded-lg border border-crypto-border">
@@ -422,7 +423,7 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
         <Database className="w-6 h-6 text-crypto-muted" />
         <p className="text-xs text-gray-300">影子样本积累中</p>
         <p className="max-w-md text-[11px] text-crypto-muted">
-          策略运行后，每次真实 LLM 决策都会自动录制；1h/4h/24h 收益需要等决策满对应时间后回填。
+          策略运行后，每次真实 LLM 决策都会自动录制；1h/4h/24h 收益需等决策满对应时间后回填，满 24 小时的样本才算完成评估。准确率只统计 BUY/SELL 方向性决策，HOLD 不计入。
         </p>
       </div>
     );

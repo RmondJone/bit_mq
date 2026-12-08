@@ -7,6 +7,10 @@ export interface ShadowSummaryResponse {
   newSpacePassCount: number;
   overallPassCount: number;
   evaluatedCount: number;
+  directionalCount: number;
+  evaluated1hCount: number;
+  evaluated4hCount: number;
+  evaluated24hCount: number;
   blockedByNewGateCount: number;
   blockedAvgForward1hPct?: number | null;
   blockedAvgForward4hPct?: number | null;
