@@ -219,18 +219,19 @@ export function LivePositionCard({
     );
   }
 
-  // 注释：绘制提前保本 (+5%峰值锁4%) 与阶梯双轨止盈 (+10%起步，max(档位-1%, 峰值-2%)) 追踪进度条
-  // 时间：2026/12/3
+  // 注释：绘制阶梯双轨止盈追踪 (+5% 起锁盈，5% 首档止盈线无缓冲，10%+ 为 max(档位-1%, 峰值-2%))
+  // 时间：2026/12/8
   // 作者：郭翰林
   function renderLadderIndicator(pos: LivePositionResponse) {
     const tier = (pos.highestLadderTier ?? 0) * 100;
     const peakPct = (pos.peakPnlPct ?? 0) * 100;
     const retrace = pos.retraceCount ?? 0;
-    const isLadderActive = tier >= 10;
-    const isHighBreakevenActive = !isLadderActive && peakPct >= 5;
+    const isLadderActive = tier >= 5;
     const maxRetraceLimit = 5;
+    const tierFloorPct = tier <= 5 ? tier : tier - 1;
+    const profitFloorPct = isLadderActive ? Math.max(tierFloorPct, peakPct - 2) : null;
     const steps = [
-      { label: '5% 保本线', reached: peakPct >= 5 },
+      { label: '5% 档位', reached: tier >= 5 },
       { label: '10% 档位', reached: tier >= 10 },
       { label: '15% 档位', reached: tier >= 15 },
       { label: '20% 档位', reached: tier >= 20 },
@@ -241,24 +242,25 @@ export function LivePositionCard({
       <div className="mt-4 p-3 rounded-xl md:rounded-lg bg-gray-900/60 border border-crypto-border">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs mb-2.5">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-semibold text-gray-300">提前保本与阶梯双轨止盈追踪 (5%保本 / 10%起锁盈)</span>
+            <span className="font-semibold text-gray-300">阶梯双轨止盈追踪 (5% 起锁盈，连续 5 次确认)</span>
             {isLadderActive ? (
               <span className="px-2 py-0.5 rounded bg-crypto-green/20 text-crypto-green font-bold text-[11px] border border-crypto-green/30">
                 已锁定 {tier.toFixed(0)}% 阶梯 (峰值 {peakPct.toFixed(1)}%)
               </span>
-            ) : isHighBreakevenActive ? (
-              <span className="px-2 py-0.5 rounded bg-blue-900/40 text-blue-300 font-bold text-[11px] border border-blue-600/50">
-                已锁定 +4.0% 高阶保本 (峰值 {peakPct.toFixed(1)}%)
-              </span>
             ) : (
-              <span className="text-[11px] text-gray-400">尚未触及 +5% 锁4% 线</span>
+              <span className="text-[11px] text-gray-400">尚未触及 +5% 锁盈阶梯</span>
             )}
+            {profitFloorPct != null ? (
+              <span className="px-2 py-0.5 rounded bg-amber-900/30 text-amber-300 font-mono text-[11px] border border-amber-700/50">
+                当前止盈线 {profitFloorPct.toFixed(1)}%
+              </span>
+            ) : null}
           </div>
           <div className="flex items-center justify-between sm:justify-end gap-1.5 font-mono text-xs shrink-0">
             <span className="text-gray-400">跌破确认次数:</span>
             <span
               className={`font-bold px-2 py-0.5 rounded ${
-                retrace > 0 && (isLadderActive || isHighBreakevenActive)
+                retrace > 0 && isLadderActive
                   ? 'bg-amber-900/40 text-amber-300 border border-amber-600'
                   : 'bg-gray-800 text-gray-300'
               }`}
@@ -283,13 +285,11 @@ export function LivePositionCard({
           ))}
         </div>
 
-        {retrace > 0 && (isLadderActive || isHighBreakevenActive) && (
+        {retrace > 0 && isLadderActive && (
           <div className="flex items-center gap-1.5 text-xs text-amber-400 mt-2.5 bg-amber-900/20 px-2.5 py-1.5 rounded-lg">
             <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
             <span>
-              {isHighBreakevenActive
-                ? `净收益率已回落跌破 +4.0% 保本线，立即市价平仓（峰值达 5% 后不再等待连续确认）！`
-                : `净收益率已跌破双轨止盈线 (${retrace}/5 次确认)，连续 5 次将市价止盈平仓！`}
+              {`净收益率已跌破双轨止盈线${profitFloorPct != null ? ` ${profitFloorPct.toFixed(1)}%` : ''} (${retrace}/5 次确认)，连续 5 次将市价止盈平仓！`}
             </span>
           </div>
         )}
