@@ -52,6 +52,8 @@ public class QuantBrainService {
 
     public static final int CONFIDENCE_THRESHOLD = 80;
     public static final int EXIT_CONFIDENCE_THRESHOLD = 75;
+    /** 面板可配置的最大杠杆倍数，与前端滑块 1~20x 对齐 */
+    public static final int MAX_LEVERAGE_LIMIT = 20;
     private static final double ENTRY_MIN_SPACE_RR = 1.2; // 开仓空间至少为止损价距的 1.2 倍
     private static final int FUNDING_ENTRY_BLACKOUT_MINUTES = 30; // 资金费结算前 30 分钟禁止向不利方向开仓
     private static final BigDecimal FUNDING_ADVERSE_MIN_RATE = new BigDecimal("0.0001"); // 费率绝对值低于 0.01% 视为影响可忽略
@@ -161,7 +163,7 @@ public class QuantBrainService {
 
         int panelMaxLeverage = resolvePanelMaxLeverage(config);
         BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
-        int promptLeverage = applyAtrLeverageGuard(panelMaxLeverage, mtfContext, config);
+        int promptLeverage = panelMaxLeverage;
         double promptMinSpace = resolveRequiredEntrySpace(promptLeverage, hardStopLossPct);
         String systemPrompt = (mtfContext != null && mtfContext.getTimeframeSnapshots() != null && !mtfContext.getTimeframeSnapshots().isEmpty())
                 ? promptBuilder.buildMultiTimeframeSystemPrompt(timeframes, panelMaxLeverage)
@@ -231,7 +233,8 @@ public class QuantBrainService {
         LlmDecisionDto decision = client.generateDecision(systemPrompt, userPrompt, snapshot, symbol);
         long latency = System.currentTimeMillis() - startTime;
 
-        int guardedLeverage = applyAtrLeverageGuard(decision.getSuggestedLeverage(), mtfContext, config);
+        // 注释：实际下单杠杆严格使用面板配置值，LLM 的 suggestedLeverage 仅作记录参考
+        int guardedLeverage = resolvePanelMaxLeverage(config);
         decision.setSuggestedLeverage(guardedLeverage);
 
         boolean passed = true;
@@ -308,8 +311,7 @@ public class QuantBrainService {
         boolean directionAgreed = decisionA.getDecision().equalsIgnoreCase(decisionB.getDecision());
         int avgConfidence = (decisionA.getConfidence() + decisionB.getConfidence()) / 2;
         int minConfidence = Math.min(decisionA.getConfidence(), decisionB.getConfidence());
-        int rawLeverage = Math.min(decisionA.getSuggestedLeverage(), decisionB.getSuggestedLeverage());
-        int suggestedLeverage = applyAtrLeverageGuard(rawLeverage, mtfContext, config);
+        int suggestedLeverage = resolvePanelMaxLeverage(config);
 
         boolean passed = true;
         String interceptReason = null;
@@ -744,31 +746,9 @@ public class QuantBrainService {
 
     private int resolvePanelMaxLeverage(StrategyConfig config) {
         if (config != null && config.getLeverage() != null && config.getLeverage() > 0) {
-            return Math.max(1, Math.min(10, config.getLeverage()));
+            return Math.max(1, Math.min(MAX_LEVERAGE_LIMIT, config.getLeverage()));
         }
         return 5;
-    }
-
-    private int applyAtrLeverageGuard(int rawLeverage, MultiTimeframeMarketContext mtfContext, StrategyConfig config) {
-        int panelMaxLev = resolvePanelMaxLeverage(config);
-        int lev = rawLeverage > 0 ? Math.max(1, Math.min(panelMaxLev, rawLeverage)) : panelMaxLev;
-        if (mtfContext == null || mtfContext.getTimeframeSnapshots() == null) {
-            return lev;
-        }
-        double maxAtrPct = 0.0;
-        for (TimeframeSnapshot tf : mtfContext.getTimeframeSnapshots()) {
-            if (tf != null && tf.getAtrPct() != null) {
-                maxAtrPct = Math.max(maxAtrPct, tf.getAtrPct().doubleValue());
-            }
-        }
-        if (maxAtrPct >= 0.025) {
-            lev = Math.min(lev, 3);
-        } else if (maxAtrPct >= 0.018) {
-            lev = Math.min(lev, 4);
-        }
-        BigDecimal hardSlCap = hardStopLossRule.resolveHardStopLossPct(config);
-        int safeLev = hardStopLossRule.resolveMaxSafeLeverageForAtr(mtfContext, hardSlCap, lev);
-        return Math.min(panelMaxLev, safeLev);
     }
 
     private String truncateToMax(String val, int maxLen) {

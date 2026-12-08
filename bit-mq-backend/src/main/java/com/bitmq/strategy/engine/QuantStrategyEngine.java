@@ -20,7 +20,6 @@ import com.bitmq.mapper.TradeOrderMapper;
 import com.bitmq.mapper.TradingPositionMapper;
 import com.bitmq.market.model.KlineTimeframe;
 import com.bitmq.market.model.MarketSnapshot;
-import com.bitmq.market.model.MultiTimeframeMarketContext;
 import com.bitmq.market.service.MarketDataService;
 import com.bitmq.strategy.calculator.PositionPnLCalculator;
 import com.bitmq.strategy.risk.BlackSwanRiskGuard;
@@ -1104,20 +1103,11 @@ public class QuantStrategyEngine {
             return;
         }
 
-        int panelMaxLeverage = (config.getLeverage() != null && config.getLeverage() > 0)
-                ? Math.max(1, Math.min(10, config.getLeverage()))
+        // 注释：面板设置多少倍杠杆，实际下单就使用多少倍；不再按 LLM 建议或 ATR 二次降杠杆
+        int leverage = (config.getLeverage() != null && config.getLeverage() > 0)
+                ? Math.max(1, Math.min(QuantBrainService.MAX_LEVERAGE_LIMIT, config.getLeverage()))
                 : 5;
-        int rawLeverage = decision.getSuggestedLeverage() > 0
-                ? Math.min(decision.getSuggestedLeverage(), panelMaxLeverage)
-                : panelMaxLeverage;
-        List<KlineTimeframe> configuredTimeframes = KlineTimeframe.parseListOrDefault(config.getKlineTimeframes());
-        MultiTimeframeMarketContext mtfContext = marketDataService.getMultiTimeframeContext(symbol, configuredTimeframes);
         BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
-        int leverage = Math.min(
-                panelMaxLeverage,
-                hardStopLossRule.resolveMaxSafeLeverageForAtr(
-                        mtfContext, hardStopLossPct, Math.max(1, Math.min(panelMaxLeverage, rawLeverage)))
-        );
         BigDecimal totalQuote = marginToUse.multiply(BigDecimal.valueOf(leverage));
         BigDecimal quantity = totalQuote.divide(price, 4, RoundingMode.HALF_UP);
 

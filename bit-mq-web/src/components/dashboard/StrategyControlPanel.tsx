@@ -535,9 +535,9 @@ export function StrategyControlPanel({ status, onUpdateStatus, onRefresh }: Prop
       <div className="py-4 border-b border-crypto-border text-xs">
         <div className="flex items-start sm:items-center justify-between gap-2 mb-2">
           <div className="min-w-0">
-            <span className="font-medium text-gray-300 block sm:inline">最大逐仓杠杆上限</span>
+            <span className="font-medium text-gray-300 block sm:inline">开仓杠杆倍数</span>
             <span className="text-[11px] text-gray-500 font-mono block sm:inline sm:ml-2">
-              (LLM 建议不超过此值，封顶 10x)
+              (实际下单直接按此倍数执行，封顶 20x)
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">

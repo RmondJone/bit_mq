@@ -1,6 +1,7 @@
 package com.bitmq.brain.util;
 
 import com.bitmq.brain.dto.LlmDecisionDto;
+import com.bitmq.brain.service.QuantBrainService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -218,7 +219,8 @@ public final class LlmModelUtil {
             }
             int parsedConfidence = Math.max(0, Math.min(100, decisionNode.path("confidence").asInt(defaultConfidence)));
             int rawLeverage = decisionNode.path("suggestedLeverage").asInt(5);
-            int parsedLeverage = rawLeverage > 0 ? Math.max(2, Math.min(10, rawLeverage)) : 5;
+            int parsedLeverage = rawLeverage > 0
+                    ? Math.max(1, Math.min(QuantBrainService.MAX_LEVERAGE_LIMIT, rawLeverage)) : 5;
             String parsedRegime = decisionNode.path("marketRegime").asText("CHOPPY");
             String parsedReasoning = decisionNode.path("reasoning").asText();
             String parsedRisk = decisionNode.path("riskWarning").asText(defaultRisk);

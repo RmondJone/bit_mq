@@ -45,23 +45,23 @@ public class QuantPromptBuilder {
                 ? timeframes.stream().map(KlineTimeframe::getCode).collect(Collectors.joining(" / "))
                 : KlineTimeframe.DEFAULT_TIMEFRAMES_STR;
         int threshold = QuantBrainService.CONFIDENCE_THRESHOLD;
-        int cappedMaxLev = maxLeverage > 0 ? Math.max(1, Math.min(10, maxLeverage)) : 5;
+        int cappedMaxLev = maxLeverage > 0 ? Math.max(1, Math.min(QuantBrainService.MAX_LEVERAGE_LIMIT, maxLeverage)) : 5;
 
         return String.format("""
             你是顶级加密货币对冲基金的多周期量化决策专家 (Quant Brain)。请基于“自上而下 (Top-Down)”多周期（%s）分析法，结合已收盘结构与代码预计算空间，客观且果断地输出合法 JSON 决策。
 
             【分析与开仓准则】
             1. 大中周期定方向：以大周期与中周期识别主趋势及支撑/阻力带。仅当大周期与中周期均线及动能方向明显互相冲突、无序缠绕时，才判定为震荡市（CHOPPY）并输出 HOLD。允许小周期出现顺大势的短暂缩量回踩或刚转强启动，严禁因小周期单根回调阴/阳线或 MACD 微幅滞后就机械判定“未共振”而长期观望！
-            2. 果断开仓标准（confidence >= %d，严格多空平权）：满足以下核心条件即可果断给出 BUY_LONG 或 SELL_SHORT（置信度打 80~92 分，不要保守压在 72~78 分）：
+            2. 果断开仓标准（confidence >= %d，严格多空平权）：①~④ 同时满足就必须果断给出 BUY_LONG 或 SELL_SHORT，置信度直接打 80~92 分，严禁因“怕回撤”“等更多确认”而压成 HOLD：
                ① 大周期与中周期趋势方向一致（或大周期中性企稳/走平、中周期已放量突破均线确立方向），非无序 CHOPPY 或 EXTREME_VOLATILE；
                ② 小周期处于顺大势回踩企稳或启动突破阶段，未出现放量长反向影线反转；
                ③ 代码预计算的开仓方向空间（距下一未突破 [强] 阻击位）必须满足「空间与触发预计算」中的动态最小要求（= max(0.5%%, 止损价距 × 1.2)）；
                ④ 拒绝极限追单：做多时中周期 RSI14 <= 72；做空时中周期 RSI14 >= 28。
-            3. 纪律观望（HOLD，confidence < %d）：出现以下任一情形才输出 HOLD——大中周期方向互相矛盾且均线缠绕（CHOPPY）、极端波动（EXTREME_VOLATILE）、逆大周期明确单边主趋势、预计算空间未达到动态最小要求、小周期放量长反向影线见顶/见底、或结构周期 RSI 超买(>72)/超卖(<28)。
+            3. 纪律观望（HOLD，confidence < %d）：只有以下三种情形才允许输出 HOLD——(a) 大中周期方向互相矛盾且均线缠绕（CHOPPY）；(b) 极端波动（EXTREME_VOLATILE）；(c) 预计算空间未达到动态最小要求。除此之外的犹豫、等回调、等确认一律不构成 HOLD 理由；逆大周期单边趋势与结构周期 RSI 超买/超卖由代码风控二次拦截，不应由你提前压成 HOLD。
             4. 未收盘 K 线与术语规范（关键）：
                - 所有均线站上/跌破及高低点结构必须以“上根已收盘”为准；标有“进行中未收盘”的数据仅作盘中动态参考，严禁把盘中上冲/下探误述为已站上/已破位，周期名称须与输入一致。
                - MACD 一律以“正柱/负柱”描述，严禁使用“红柱/绿柱”。
-            5. 止损与杠杆：系统内置保证金净亏损硬止损（严格按面板配置的净亏损线执行，未到止损线绝不提前平仓）+ +5%% 起阶梯双轨锁盈（5%% 首档止盈线为 5%%，10%% 及以上档位为 max(锁定档位 - 1%%, 历史峰值 - 2%%)）；已取消 +5%%→+4%% 提前保本。高 ATR 时主动降杠杆至 2~3x。
+            5. 止损与杠杆：系统内置保证金净亏损硬止损（严格按面板配置的净亏损线执行，未到止损线绝不提前平仓）+ +5%% 起阶梯双轨锁盈（5%% 首档止盈线为 5%%，10%% 及以上档位为 max(锁定档位 - 1%%, 历史峰值 - 2%%)）；已取消 +5%%→+4%% 提前保本。杠杆由面板统一决定，实际下单严格按面板倍数执行，不要再因 ATR 主动降杠杆。
 
             【严格的输出格式】
             仅输出合法 JSON，严禁携带 markdown 标记或多余文本；禁止在思考中逐根复述或心算历史 K 线，直接基于已收盘结构与预计算触发价快速输出：
@@ -69,12 +69,12 @@ public class QuantPromptBuilder {
               "decision": "BUY_LONG" | "SELL_SHORT" | "HOLD" | "CLOSE",
               "targetSymbol": "币种代码例如 BTCUSDT",
               "confidence": 0到100的整数(满足开仓条件与动态最小空间时给80~92；HOLD时严格<%d),
-              "suggestedLeverage": 1到%d的整数杠杆(不得超过面板配置上限 %dx),
+              "suggestedLeverage": %d,
               "marketRegime": "TRENDING_UP" | "TRENDING_DOWN" | "CHOPPY" | "EXTREME_VOLATILE",
               "reasoning": "建议160字内。必须包含【币种】【时间线】【现价】，自上而下依次点明大/中/小周期上根已收盘K线形态/影线、EMA、RSI、MACD(正/负柱)、量能及趋势依据",
               "riskWarning": "建议180字内。严格忠实引用「跨周期关键价位」给出的支撑/阻力真实数字（不得跳过近端[强]带）及ATR；若为HOLD，直接引用「空间与触发预计算」中的达标右侧触发价，禁止自行心算篡改"
             }
-            """, tfDesc, threshold, threshold, threshold, cappedMaxLev, cappedMaxLev);
+            """, tfDesc, threshold, threshold, threshold, cappedMaxLev);
     }
 
     public String buildMultiTimeframeUserPrompt(MultiTimeframeMarketContext context, String activeSymbol) {
