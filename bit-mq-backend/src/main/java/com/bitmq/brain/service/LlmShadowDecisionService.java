@@ -36,9 +36,13 @@ public class LlmShadowDecisionService {
         if (decision == null || symbol == null) {
             return;
         }
+        // 注释：影子评估只关注方向性信号；HOLD/CLOSE 不再写入影子表，完整记录仍保留在 t_llm_decision_log
+        boolean directional = "BUY_LONG".equalsIgnoreCase(signalDecision)
+                || "SELL_SHORT".equalsIgnoreCase(signalDecision);
+        if (!directional) {
+            return;
+        }
         try {
-            boolean directional = "BUY_LONG".equalsIgnoreCase(signalDecision)
-                    || "SELL_SHORT".equalsIgnoreCase(signalDecision);
             LlmShadowDecision entity = new LlmShadowDecision();
             entity.setProvider(truncate(provider, 64));
             entity.setSymbol(truncate(symbol.toUpperCase(), 32));
@@ -64,13 +68,10 @@ public class LlmShadowDecisionService {
             entity.setInterceptReason(truncate(interceptReason, 512));
             entity.setReasoning(decision.getReasoning());
             entity.setRiskWarning(truncate(decision.getRiskWarning(), 512));
-            // 只对方向性决策保存完整的 prompt / 原始返回 / 行情快照，控制表体积；
-            // HOLD 的完整信息仍可在 t_llm_decision_log 中查询。
-            if (directional) {
-                entity.setPrompt(LlmModelUtil.formatLlmPrompt(decision));
-                entity.setRawResponse(LlmModelUtil.resolveLlmRawResponse(decision));
-                entity.setMarketContextJson(mtfContext != null ? objectMapper.writeValueAsString(mtfContext) : null);
-            }
+            // 方向性决策保存完整的 prompt / 原始返回 / 行情快照，便于后续复盘
+            entity.setPrompt(LlmModelUtil.formatLlmPrompt(decision));
+            entity.setRawResponse(LlmModelUtil.resolveLlmRawResponse(decision));
+            entity.setMarketContextJson(mtfContext != null ? objectMapper.writeValueAsString(mtfContext) : null);
             entity.setLatencyMs(latencyMs);
             entity.setCreateTime(LocalDateTime.now());
             shadowDecisionMapper.insert(entity);

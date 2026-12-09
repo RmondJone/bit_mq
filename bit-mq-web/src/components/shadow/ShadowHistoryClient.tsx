@@ -57,7 +57,6 @@ export function ShadowHistoryClient() {
   const [symbol, setSymbol] = useState('');
   const [decision, setDecision] = useState('');
   const [overallPass, setOverallPass] = useState('');
-  const [directionalOnly, setDirectionalOnly] = useState('true');
   const [startTime, setStartTime] = useState('');
   const [endTime, setEndTime] = useState('');
   const [pageNo, setPageNo] = useState(1);
@@ -88,7 +87,7 @@ export function ShadowHistoryClient() {
       const request: ShadowDecisionPageRequest = {
         symbol: symbol || undefined,
         decision: decision || undefined,
-        directionalOnly: directionalOnly === 'true',
+        directionalOnly: true,
         overallPass: overallPass === '' ? null : Number(overallPass),
         startTime: startTime || undefined,
         endTime: endTime || undefined,
@@ -126,7 +125,6 @@ export function ShadowHistoryClient() {
     setSymbol('');
     setDecision('');
     setOverallPass('');
-    setDirectionalOnly('true');
     setStartTime('');
     setEndTime('');
     setPageNo(1);
@@ -253,25 +251,15 @@ export function ShadowHistoryClient() {
             <option value="">全部方向</option>
             <option value="BUY_LONG">做多</option>
             <option value="SELL_SHORT">做空</option>
-            <option value="HOLD">观望</option>
-            <option value="CLOSE">离场</option>
-          </select>
-          <select
-            value={directionalOnly}
-            onChange={function handleDirectionalChange(event: React.ChangeEvent<HTMLSelectElement>) { setDirectionalOnly(event.target.value); }}
-            className="h-9 rounded-md border border-crypto-border bg-[#0b0e11] px-3 text-xs text-gray-200 outline-none focus:border-cyan-700"
-          >
-            <option value="true">仅方向性</option>
-            <option value="false">全部决策</option>
           </select>
           <select
             value={overallPass}
             onChange={function handlePassChange(event: React.ChangeEvent<HTMLSelectElement>) { setOverallPass(event.target.value); }}
             className="h-9 rounded-md border border-crypto-border bg-[#0b0e11] px-3 text-xs text-gray-200 outline-none focus:border-cyan-700"
           >
-            <option value="">全部门禁</option>
-            <option value="1">综合放行</option>
-            <option value="0">综合拦截</option>
+            <option value="">全部结论</option>
+            <option value="1">放行</option>
+            <option value="0">拦截</option>
           </select>
           <DateTimeRangePicker
             startTime={startTime}
