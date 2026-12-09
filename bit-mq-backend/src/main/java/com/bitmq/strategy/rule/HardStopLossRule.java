@@ -24,7 +24,8 @@ public class HardStopLossRule {
     private static final BigDecimal MAX_ATR_PRICE_STOP_PCT = new BigDecimal("0.0450"); // 价格止损参考上限 4.5%
     private static final BigDecimal ROUND_TRIP_TAKER_FEE_RATE = new BigDecimal("0.0010"); // 预估开+平双边手续费名义比例 0.10%
     private static final BigDecimal MIN_PRICE_STOP_PCT = new BigDecimal("0.0060"); // 价格止损距硬下限 0.6%，窄于此必被盘口噪声扫损
-    private static final BigDecimal ENTRY_NOISE_ATR_MULTIPLIER = new BigDecimal("1.5"); // 入场周期噪声按 1.5 倍 ATR 估算
+    private static final BigDecimal SWING_ATR_STOP_MULTIPLIER = new BigDecimal("1.5"); // 结构周期(优先4h)波动按 1.5 倍 ATR 估算可行止损距
+    private static final int MAX_EXECUTION_LEVERAGE = 2; // 执行杠杆硬上限：降低名义敞口与噪声扫损，面板杠杆仍作为输入上限
 
     public BigDecimal resolveHardStopLossPct(StrategyConfig config) {
         if (config != null && config.getHardStopLossPct() != null
@@ -47,37 +48,40 @@ public class HardStopLossRule {
 
     /**
      * 注释：计算价格止损距的合理下限，用于判断当前杠杆是否会把止损放进噪声区
-     * 时间：2026/12/8 18:20
+     * 时间：2026/12/9
      * 作者：郭翰林
-     * 说明：取"入场周期 ATR × 1.5"与 0.6% 的较大值；ATR 缺失时退化为 0.6% 地板，不影响开单。
+     * 说明：改用"结构周期(优先 4h)ATR × 1.5"，避免原来用最小周期(15m)ATR 导致杠杆被放得过高、
+     *      止损被塞进正常波动噪声里；ATR 缺失时退化为 0.6% 地板，不影响开单。
      */
     public BigDecimal resolveMinPriceStopPct(MultiTimeframeMarketContext mtfContext) {
-        BigDecimal entryAtrPct = extractEntryAtrPct(mtfContext);
-        BigDecimal noiseStopPct = (entryAtrPct != null && entryAtrPct.compareTo(BigDecimal.ZERO) > 0)
-                ? entryAtrPct.multiply(ENTRY_NOISE_ATR_MULTIPLIER)
+        BigDecimal swingAtrPct = extractSwingAtrPct(mtfContext);
+        BigDecimal noiseStopPct = (swingAtrPct != null && swingAtrPct.compareTo(BigDecimal.ZERO) > 0)
+                ? swingAtrPct.multiply(SWING_ATR_STOP_MULTIPLIER)
                 : BigDecimal.ZERO;
         return noiseStopPct.compareTo(MIN_PRICE_STOP_PCT) > 0 ? noiseStopPct : MIN_PRICE_STOP_PCT;
     }
 
     /**
      * 注释：按面板净值止损与当前波动率反推可行杠杆，只做上限收敛、绝不放大或拦截开单
-     * 时间：2026/12/8 18:20
+     * 时间：2026/12/9
      * 作者：郭翰林
      * 推导：面板止损% = 杠杆 × (价格止损距 + 双边费率)，因此 杠杆 <= 面板止损% / (价格止损距 + 0.1%)
+     * 约束：最终执行杠杆再叠加 MAX_EXECUTION_LEVERAGE 硬上限，避免高名义敞口与噪声扫损。
      *
      * @param requestedLeverage 面板配置杠杆（作为上限）
-     * @param hardStopLossPct  面板保证金净值止损比例，如 5% 传 0.05
-     * @param mtfContext       多周期上下文，用于取 ATR；为空时退化为仅按 0.6% 地板计算
-     * @return 1 ~ requestedLeverage 之间的实际可用杠杆
+     * @param hardStopLossPct  面板保证金净值止损比例，如 8% 传 0.08
+     * @param mtfContext       多周期上下文，用于取结构周期 ATR；为空时退化为仅按 0.6% 地板计算
+     * @return 1 ~ min(requestedLeverage, MAX_EXECUTION_LEVERAGE) 之间的实际可用杠杆
      */
     public int resolveFeasibleLeverage(int requestedLeverage, BigDecimal hardStopLossPct,
                                        MultiTimeframeMarketContext mtfContext) {
         int requested = Math.max(1, requestedLeverage);
+        int cappedRequested = Math.min(requested, MAX_EXECUTION_LEVERAGE);
         BigDecimal cap = resolvePositiveCap(hardStopLossPct);
         BigDecimal minPriceStopPct = resolveMinPriceStopPct(mtfContext);
         BigDecimal denominator = minPriceStopPct.add(ROUND_TRIP_TAKER_FEE_RATE);
         if (denominator.compareTo(BigDecimal.ZERO) <= 0) {
-            return requested;
+            return cappedRequested;
         }
         int maxFeasibleLeverage = cap.divide(denominator, 0, RoundingMode.FLOOR).intValue();
         if (maxFeasibleLeverage < 1) {
@@ -87,14 +91,18 @@ public class HardStopLossRule {
                     minPriceStopPct.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP).toPlainString());
             return 1;
         }
-        int feasible = Math.min(requested, maxFeasibleLeverage);
+        int feasible = Math.min(cappedRequested, maxFeasibleLeverage);
         if (feasible < requested) {
-            log.info("【杠杆可行性校验】面板 {}x 收敛为 {}x：面板止损 {}% 仅能覆盖 {}% 价格波动(含双边费)，低于最小价格止损距 {}%",
+            String capNote = feasible < cappedRequested
+                    ? "；执行杠杆上限 " + MAX_EXECUTION_LEVERAGE + "x"
+                    : "";
+            log.info("【杠杆可行性校验】面板 {}x 收敛为 {}x：面板止损 {}% 仅能覆盖 {}% 价格波动(含双边费)，最小价格止损距 {}%{}",
                     requested, feasible,
                     cap.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP).toPlainString(),
                     resolveExchangeStopLossPct(requested, cap).divide(BigDecimal.valueOf(requested), 6, RoundingMode.HALF_UP)
                             .multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP).toPlainString(),
-                    minPriceStopPct.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP).toPlainString());
+                    minPriceStopPct.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP).toPlainString(),
+                    capNote);
         }
         return feasible;
     }
@@ -149,59 +157,35 @@ public class HardStopLossRule {
     }
 
     /**
-     * 注释：取入场周期（最小周期，如 15m）的 ATR 百分比，作为"盘口噪声"的度量
-     * 时间：2026/12/8 18:22
+     * 注释：取结构周期 ATR 百分比，作为"波段波动"的度量
+     * 时间：2026/12/9
      * 作者：郭翰林
+     * 说明：优先 4h（结构周期）；其次第二长周期；最后回退最长可用周期。
+     *      不再使用最小周期(15m)ATR，避免把可行杠杆放得过高。
      */
-    private BigDecimal extractEntryAtrPct(MultiTimeframeMarketContext mtfContext) {
+    private BigDecimal extractSwingAtrPct(MultiTimeframeMarketContext mtfContext) {
         if (mtfContext == null || mtfContext.getTimeframeSnapshots() == null || mtfContext.getTimeframeSnapshots().isEmpty()) {
             return null;
         }
-        BigDecimal entryAtrPct = null;
-        long entryMinutes = Long.MAX_VALUE;
-        for (TimeframeSnapshot tf : mtfContext.getTimeframeSnapshots()) {
-            if (tf == null || tf.getAtrPct() == null || tf.getAtrPct().compareTo(BigDecimal.ZERO) <= 0) {
-                continue;
-            }
-            long minutes = timeframeMinutes(tf.getTimeframe());
-            if (minutes < entryMinutes) {
-                entryMinutes = minutes;
-                entryAtrPct = tf.getAtrPct();
+        List<TimeframeSnapshot> snapshots = mtfContext.getTimeframeSnapshots();
+        for (TimeframeSnapshot tf : snapshots) {
+            if (tf != null && "4h".equalsIgnoreCase(tf.getTimeframe())
+                    && tf.getAtrPct() != null && tf.getAtrPct().compareTo(BigDecimal.ZERO) > 0) {
+                return tf.getAtrPct();
             }
         }
-        return entryAtrPct;
-    }
-
-    /**
-     * 注释：把周期代码(1m/15m/1h/4h/1d)换算成分钟，无法识别时返回最大值
-     * 时间：2026/12/8 18:46
-     * 作者：郭翰林
-     */
-    private long timeframeMinutes(String code) {
-        if (code == null || code.trim().isEmpty()) {
-            return Long.MAX_VALUE;
+        if (snapshots.size() >= 2) {
+            TimeframeSnapshot second = snapshots.get(1);
+            if (second != null && second.getAtrPct() != null && second.getAtrPct().compareTo(BigDecimal.ZERO) > 0) {
+                return second.getAtrPct();
+            }
         }
-        String normalized = code.trim().toLowerCase();
-        int digitsEnd = 0;
-        while (digitsEnd < normalized.length() && Character.isDigit(normalized.charAt(digitsEnd))) {
-            digitsEnd++;
+        for (TimeframeSnapshot tf : snapshots) {
+            if (tf != null && tf.getAtrPct() != null && tf.getAtrPct().compareTo(BigDecimal.ZERO) > 0) {
+                return tf.getAtrPct();
+            }
         }
-        if (digitsEnd == 0 || digitsEnd >= normalized.length()) {
-            return Long.MAX_VALUE;
-        }
-        long value;
-        try {
-            value = Long.parseLong(normalized.substring(0, digitsEnd));
-        } catch (NumberFormatException e) {
-            return Long.MAX_VALUE;
-        }
-        return switch (normalized.charAt(digitsEnd)) {
-            case 'm' -> value;
-            case 'h' -> value * 60L;
-            case 'd' -> value * 1440L;
-            case 'w' -> value * 10080L;
-            default -> Long.MAX_VALUE;
-        };
+        return null;
     }
 
     private BigDecimal extractStructureAtrPct(MultiTimeframeMarketContext mtfContext) {

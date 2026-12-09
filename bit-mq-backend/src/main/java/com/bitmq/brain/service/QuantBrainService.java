@@ -59,6 +59,10 @@ public class QuantBrainService {
     private static final BigDecimal FUNDING_ADVERSE_MIN_RATE = new BigDecimal("0.0001"); // 费率绝对值低于 0.01% 视为影响可忽略
     private static final BigDecimal LONG_RSI_OVERBOUGHT_LIMIT = new BigDecimal("72.0");
     private static final BigDecimal SHORT_RSI_OVERSOLD_LIMIT = new BigDecimal("28.0");
+    /** 趋势偏向：+1 多头排列、-1 空头排列、0 缠绕/中性 */
+    private static final int TREND_BULL = 1;
+    private static final int TREND_BEAR = -1;
+    private static final int TREND_NEUTRAL = 0;
 
     /**
      * 判断大模型置信度是否达到开仓门槛（>= 80%）
@@ -240,12 +244,15 @@ public class QuantBrainService {
         BigDecimal hardStopLossPct = hardStopLossRule.resolveHardStopLossPct(config);
         int guardedLeverage = hardStopLossRule.resolveFeasibleLeverage(panelMaxLeverage, hardStopLossPct, mtfContext);
         decision.setSuggestedLeverage(guardedLeverage);
+        // 注释：marketRegime 改为代码侧统一计算，LLM 自报体制仅作参考，不再参与开仓门禁
+        BigDecimal regimePrice = snapshot != null ? snapshot.getCurrentPrice() : BigDecimal.ZERO;
+        decision.setMarketRegime(resolveComputedMarketRegime(mtfContext, regimePrice));
 
         boolean passed = true;
         // 注释：风控门禁仍按面板杠杆口径校验，与改造前一致，不新增拦截
         String interceptReason = validateHardEntryRiskGates(
                 decision.getDecision(), decision.getConfidence(), decision.getConfidence(),
-                decision.getMarketRegime(), snapshot, mtfContext, panelMaxLeverage,
+                snapshot, mtfContext, panelMaxLeverage,
                 hardStopLossPct, null);
         if (interceptReason != null) {
             passed = false;
@@ -331,12 +338,11 @@ public class QuantBrainService {
             interceptReason = String.format("双模型交叉验证分歧: %s判定为[%s], %s判定为[%s]，观点未达成共识",
                     providerA, decisionA.getDecision(), providerB, decisionB.getDecision());
         } else {
-            String dualRegime = resolveCombinedRegime(decisionA.getMarketRegime(), decisionB.getMarketRegime());
             String confDetail = String.format("(综合均值: %d%%, %s: %d%%, %s: %d%%)",
                     avgConfidence, providerA, decisionA.getConfidence(), providerB, decisionB.getConfidence());
             interceptReason = validateHardEntryRiskGates(
                     decisionA.getDecision(), avgConfidence, minConfidence,
-                    dualRegime, snapshot, mtfContext, panelMaxLeverage,
+                    snapshot, mtfContext, panelMaxLeverage,
                     hardStopLossPct, confDetail);
             if (interceptReason != null) {
                 passed = false;
@@ -375,7 +381,8 @@ public class QuantBrainService {
                 .targetSymbol(symbol)
                 .confidence(avgConfidence)
                 .suggestedLeverage(suggestedLeverage > 0 ? suggestedLeverage : 5)
-                .marketRegime(decisionA.getMarketRegime())
+                .marketRegime(resolveComputedMarketRegime(mtfContext,
+                        snapshot != null ? snapshot.getCurrentPrice() : BigDecimal.ZERO))
                 .reasoning(combinedReasoning)
                 .riskWarning(combinedRisk)
                 .primaryProvider(providerA)
@@ -543,7 +550,7 @@ public class QuantBrainService {
      * 代码层硬风控门禁：独立于大模型主观打分，强制拦截震荡市追单、大周期逆势、超买超卖极值追单以及贴脸 [强] 阻击位开仓
      */
     private String validateHardEntryRiskGates(String rawDecision, int avgConfidence, int minConfidence,
-                                              String marketRegime, MarketSnapshot snapshot,
+                                              MarketSnapshot snapshot,
                                               MultiTimeframeMarketContext mtfContext, int leverage,
                                               BigDecimal hardStopLossPct, String dualConfDetail) {
         if (!isConfidenceQualified(avgConfidence) || !isConfidenceQualified(minConfidence)) {
@@ -563,38 +570,34 @@ public class QuantBrainService {
             return "黑天鹅风控守卫(点差或波动率)检测异常，拦截开仓操作";
         }
 
-        if (marketRegime != null) {
-            String regimeUpper = marketRegime.trim().toUpperCase();
-            if ("CHOPPY".equals(regimeUpper) || "EXTREME_VOLATILE".equals(regimeUpper)) {
-                return "市场体制为 " + regimeUpper + " (震荡/极端波动)，硬风控拦截追单开仓";
-            }
-        }
-
         BigDecimal currentPrice = (snapshot != null && snapshot.getCurrentPrice() != null) ? snapshot.getCurrentPrice() : BigDecimal.ZERO;
         if (mtfContext != null && mtfContext.getTimeframeSnapshots() != null && !mtfContext.getTimeframeSnapshots().isEmpty()) {
             List<TimeframeSnapshot> tfs = mtfContext.getTimeframeSnapshots();
             TimeframeSnapshot macroTf = tfs.get(0);
-            TimeframeSnapshot structureTf = tfs.size() >= 3 ? tfs.get(1) : macroTf;
+            TimeframeSnapshot structureTf = tfs.size() >= 2 ? tfs.get(1) : macroTf;
 
-            // 1. 大周期明确主趋势逆势拦截
-            if (macroTf != null && currentPrice.compareTo(BigDecimal.ZERO) > 0
-                    && macroTf.getEma20() != null && macroTf.getEma50() != null
-                    && macroTf.getMacdHist() != null && macroTf.getRsi14() != null) {
-                boolean macroBear = currentPrice.compareTo(macroTf.getEma20()) < 0
-                        && macroTf.getEma20().compareTo(macroTf.getEma50()) < 0
-                        && macroTf.getMacdHist().compareTo(BigDecimal.ZERO) < 0
-                        && macroTf.getRsi14().compareTo(new BigDecimal("45.0")) < 0;
-                boolean macroBull = currentPrice.compareTo(macroTf.getEma20()) > 0
-                        && macroTf.getEma20().compareTo(macroTf.getEma50()) > 0
-                        && macroTf.getMacdHist().compareTo(BigDecimal.ZERO) > 0
-                        && macroTf.getRsi14().compareTo(new BigDecimal("55.0")) > 0;
-                if (isLong && macroBear) {
-                    return String.format("大周期(%s)处于明确空头排列(RSI=%s, MACD<0)，硬风控拦截逆势做多",
-                            macroTf.getTimeframe(), macroTf.getRsi14());
-                }
-                if (isShort && macroBull) {
-                    return String.format("大周期(%s)处于明确多头排列(RSI=%s, MACD>0)，硬风控拦截逆势做空",
-                            macroTf.getTimeframe(), macroTf.getRsi14());
+            // 1. 代码计算的宏观主趋势逆势拦截（以最长周期 EMA20/EMA50 排列为准，不再采信 LLM 自报 marketRegime）
+            if (currentPrice.compareTo(BigDecimal.ZERO) > 0) {
+                int macroBias = resolveTrendBias(macroTf, currentPrice);
+                int structureBias = resolveTrendBias(structureTf, currentPrice);
+                if (isLong) {
+                    if (macroBias == TREND_BEAR) {
+                        return String.format("宏观周期(%s)为空头排列，硬风控拦截逆势做多",
+                                macroTf.getTimeframe());
+                    }
+                    if (macroBias == TREND_NEUTRAL && structureBias == TREND_BEAR) {
+                        return String.format("宏观周期(%s)缠绕且结构周期(%s)为空头排列，硬风控拦截做多",
+                                macroTf.getTimeframe(), structureTf.getTimeframe());
+                    }
+                } else if (isShort) {
+                    if (macroBias == TREND_BULL) {
+                        return String.format("宏观周期(%s)为多头排列，硬风控拦截逆势做空",
+                                macroTf.getTimeframe());
+                    }
+                    if (macroBias == TREND_NEUTRAL && structureBias == TREND_BULL) {
+                        return String.format("宏观周期(%s)缠绕且结构周期(%s)为多头排列，硬风控拦截做空",
+                                macroTf.getTimeframe(), structureTf.getTimeframe());
+                    }
                 }
             }
 
@@ -743,14 +746,48 @@ public class QuantBrainService {
         return next24;
     }
 
-    private String resolveCombinedRegime(String regimeA, String regimeB) {
-        if ("CHOPPY".equalsIgnoreCase(regimeA) || "CHOPPY".equalsIgnoreCase(regimeB)) {
-            return "CHOPPY";
+    /**
+     * 注释：根据周期快照的 EMA20/EMA50 排列与现价位置判断趋势偏向
+     * 时间：2026/12/9
+     * 作者：郭翰林
+     * 说明：现价在 EMA20 上方且 EMA20>EMA50 视为多头排列；反之为空头排列；其余为缠绕。
+     */
+    private int resolveTrendBias(TimeframeSnapshot tf, BigDecimal price) {
+        if (tf == null || price == null || price.compareTo(BigDecimal.ZERO) <= 0
+                || tf.getEma20() == null || tf.getEma50() == null) {
+            return TREND_NEUTRAL;
         }
-        if ("EXTREME_VOLATILE".equalsIgnoreCase(regimeA) || "EXTREME_VOLATILE".equalsIgnoreCase(regimeB)) {
-            return "EXTREME_VOLATILE";
+        if (price.compareTo(tf.getEma20()) > 0 && tf.getEma20().compareTo(tf.getEma50()) > 0) {
+            return TREND_BULL;
         }
-        return regimeA != null ? regimeA : regimeB;
+        if (price.compareTo(tf.getEma20()) < 0 && tf.getEma20().compareTo(tf.getEma50()) < 0) {
+            return TREND_BEAR;
+        }
+        return TREND_NEUTRAL;
+    }
+
+    /**
+     * 注释：代码侧统一计算市场体制，避免直接采信大模型自报的 marketRegime
+     * 时间：2026/12/9
+     * 作者：郭翰林
+     * 说明：以最长周期（配置含 1d 时即日线）EMA20/EMA50 排列为准；宏观缠绕时归为 CHOPPY。
+     */
+    public String resolveComputedMarketRegime(MultiTimeframeMarketContext mtfContext, BigDecimal currentPrice) {
+        if (mtfContext == null || mtfContext.getTimeframeSnapshots() == null
+                || mtfContext.getTimeframeSnapshots().isEmpty()) {
+            return "UNKNOWN";
+        }
+        BigDecimal price = (currentPrice != null && currentPrice.compareTo(BigDecimal.ZERO) > 0)
+                ? currentPrice
+                : (mtfContext.getBaseSnapshot() != null ? mtfContext.getBaseSnapshot().getCurrentPrice() : null);
+        int macroBias = resolveTrendBias(mtfContext.getTimeframeSnapshots().get(0), price);
+        if (macroBias == TREND_BEAR) {
+            return "TRENDING_DOWN";
+        }
+        if (macroBias == TREND_BULL) {
+            return "TRENDING_UP";
+        }
+        return "CHOPPY";
     }
 
     private int resolvePanelMaxLeverage(StrategyConfig config) {
