@@ -21,4 +21,13 @@ export interface ShadowSummaryResponse {
   accuracy1hPct?: number | null;
   accuracy4hPct?: number | null;
   accuracy24hPct?: number | null;
+  avgForward1hPct?: number | null;
+  avgForward4hPct?: number | null;
+  avgForward24hPct?: number | null;
+  buyLongAccuracy1hPct?: number | null;
+  buyLongAccuracy4hPct?: number | null;
+  buyLongAccuracy24hPct?: number | null;
+  sellShortAccuracy1hPct?: number | null;
+  sellShortAccuracy4hPct?: number | null;
+  sellShortAccuracy24hPct?: number | null;
 }

@@ -9,7 +9,6 @@ import {
   Database,
   Filter,
   RefreshCw,
-  ShieldCheck,
   Target,
   XCircle,
 } from 'lucide-react';
@@ -20,23 +19,17 @@ interface Props {
   refreshTrigger?: number;
 }
 
-interface HorizonComparison {
-  label: string;
-  blocked?: number | null;
-  allowed?: number | null;
-}
-
 // 注释：格式化整数
-// 时间：2026/12/07
+// 时间：2026/12/9
 // 作者：郭翰林
 function formatCount(value?: number | null): string {
   return value == null ? '--' : Number(value).toLocaleString('zh-CN');
 }
 
 // 注释：格式化百分比数值（汇总接口已是百分比数值，如 1.23 表示 1.23%）
-// 时间：2026/12/07
+// 时间：2026/12/9
 // 作者：郭翰林
-function formatPctValue(value?: number | null, digits = 2): string {
+function formatPctValue(value?: number | null, digits = 1): string {
   if (value == null || Number.isNaN(Number(value))) {
     return '--';
   }
@@ -44,7 +37,7 @@ function formatPctValue(value?: number | null, digits = 2): string {
 }
 
 // 注释：格式化方向收益比例（明细接口是比例，如 0.0123 表示 1.23%）
-// 时间：2026/12/07
+// 时间：2026/12/9
 // 作者：郭翰林
 function formatRatioPct(value?: number | null, digits = 2): string {
   if (value == null || Number.isNaN(Number(value))) {
@@ -54,8 +47,8 @@ function formatRatioPct(value?: number | null, digits = 2): string {
   return `${pct >= 0 ? '+' : ''}${pct.toFixed(digits)}%`;
 }
 
-// 注释：格式化汇总接口的方向收益（已是百分比数值）
-// 时间：2026/12/07
+// 注释：格式化汇总接口的平均方向收益（已是百分比数值）
+// 时间：2026/12/9
 // 作者：郭翰林
 function formatAvgPct(value?: number | null, digits = 2): string {
   if (value == null || Number.isNaN(Number(value))) {
@@ -66,7 +59,7 @@ function formatAvgPct(value?: number | null, digits = 2): string {
 }
 
 // 注释：根据收益正负返回颜色
-// 时间：2026/12/07
+// 时间：2026/12/9
 // 作者：郭翰林
 function resolveReturnClass(value?: number | null): string {
   if (value == null || Number(value) === 0) {
@@ -75,8 +68,18 @@ function resolveReturnClass(value?: number | null): string {
   return Number(value) > 0 ? 'text-crypto-green' : 'text-crypto-red';
 }
 
+// 注释：根据方向准确率返回颜色（>=50% 为绿色）
+// 时间：2026/12/9
+// 作者：郭翰林
+function resolveAccuracyClass(value?: number | null): string {
+  if (value == null) {
+    return 'text-gray-400';
+  }
+  return Number(value) >= 50 ? 'text-crypto-green' : 'text-crypto-red';
+}
+
 // 注释：格式化时间
-// 时间：2026/12/07
+// 时间：2026/12/9
 // 作者：郭翰林
 function formatTime(value?: string | null): string {
   if (!value) {
@@ -85,42 +88,20 @@ function formatTime(value?: string | null): string {
   return value.replace('T', ' ').slice(5, 16);
 }
 
-// 注释：格式化强位距离
-// 时间：2026/12/07
-// 作者：郭翰林
-function formatStrongDistance(value?: number | null): string {
-  if (value == null) {
-    return '--';
-  }
-  if (Number(value) < 0) {
-    return '无强位';
-  }
-  return `${(Number(value) * 100).toFixed(2)}%`;
-}
-
-// 注释：计算柱状条宽度
-// 时间：2026/12/07
-// 作者：郭翰林
-function resolveBarWidth(value: number | null | undefined, maxAbs: number): number {
-  if (value == null || maxAbs <= 0) {
-    return 0;
-  }
-  return Math.min(100, Math.max(6, (Math.abs(Number(value)) / maxAbs) * 100));
-}
-
-// 注释：LLM 影子评估面板 - 真实决策的方向收益、新旧门禁对比与最近明细
-// 时间：2026/12/07
+// 注释：LLM 影子评估面板 - 是否放行 + 1h/4h/24h 方向准确率与最近明细
+// 时间：2026/12/9
 // 作者：郭翰林
 export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
   const { summary, decisions, isLoading, error, lastUpdated, handleRefresh } = useShadowEvaluation(refreshTrigger);
   const directionalCount = summary?.directionalCount ?? 0;
-  const hasData = (summary?.evaluated1hCount ?? 0) > 0;
-  const gateEffective =
-    summary?.blockedAvgForward24hPct != null &&
-    summary?.allowedAvgForward24hPct != null &&
-    Number(summary.blockedAvgForward24hPct) < Number(summary.allowedAvgForward24hPct);
+  const passRate =
+    directionalCount > 0 && summary?.overallPassCount != null
+      ? (Number(summary.overallPassCount) / directionalCount) * 100
+      : null;
 
   // 注释：渲染顶部标题与刷新状态
+  // 时间：2026/12/9
+  // 作者：郭翰林
   function renderHeader() {
     return (
       <div className="flex flex-col gap-2 pb-3 border-b border-crypto-border">
@@ -129,7 +110,7 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
             <Activity className="w-4 h-4 text-cyan-400 shrink-0" />
             <span className="text-sm font-bold text-gray-200 truncate">LLM 影子评估</span>
             <span className="hidden sm:inline text-[10px] text-crypto-muted font-mono">
-              真实决策 · 样本外方向收益
+              是否开单 · 1h/4h/24h 方向验证
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -161,7 +142,7 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
         </div>
         <div className="flex items-center gap-1.5 text-[10px] text-crypto-muted">
           <Filter className="w-3 h-3 shrink-0" />
-          <span>只记录、不下单；1h/4h/24h 收益为收盘价近似，不含止盈止损</span>
+          <span>只记录、不下单；收益为收盘价近似，不含止盈止损；方向准确性请同时看 1h/4h/24h</span>
           {lastUpdated ? <span className="ml-auto font-mono shrink-0">更新 {lastUpdated}</span> : null}
         </div>
       </div>
@@ -169,10 +150,12 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
   }
 
   // 注释：渲染单个指标卡片
+  // 时间：2026/12/9
+  // 作者：郭翰林
   function renderStatCard(
     label: string,
     value: React.ReactNode,
-    subtitle: string,
+    subtitle: React.ReactNode,
     icon: React.ReactNode,
     valueClass = 'text-gray-100',
   ) {
@@ -188,14 +171,39 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
     );
   }
 
-  // 注释：渲染顶部四个指标
-  function renderStatCards() {
-    const accuracy = summary?.accuracy24hPct;
-    const blocked = summary?.blockedAvgForward24hPct;
-    const allowed = summary?.allowedAvgForward24hPct;
-    const accuracyClass =
-      accuracy == null ? 'text-gray-400' : Number(accuracy) >= 50 ? 'text-crypto-green' : 'text-crypto-red';
+  // 注释：渲染 1h/4h/24h 方向准确率
+  // 时间：2026/12/9
+  // 作者：郭翰林
+  function renderAccuracyTriplet() {
+    return (
+      <span className="flex flex-wrap items-baseline gap-x-2 text-sm">
+        <span className={resolveAccuracyClass(summary?.accuracy1hPct)}>1h {formatPctValue(summary?.accuracy1hPct)}</span>
+        <span className={resolveAccuracyClass(summary?.accuracy4hPct)}>4h {formatPctValue(summary?.accuracy4hPct)}</span>
+        <span className={resolveAccuracyClass(summary?.accuracy24hPct)}>24h {formatPctValue(summary?.accuracy24hPct)}</span>
+      </span>
+    );
+  }
 
+  // 注释：渲染 1h/4h/24h 平均方向收益
+  // 时间：2026/12/9
+  // 作者：郭翰林
+  function renderReturnTriplet() {
+    const h1 = summary?.avgForward1hPct;
+    const h4 = summary?.avgForward4hPct;
+    const h24 = summary?.avgForward24hPct;
+    return (
+      <span className="flex flex-wrap items-baseline gap-x-2 text-sm">
+        <span className={resolveReturnClass(h1)}>1h {formatAvgPct(h1)}</span>
+        <span className={resolveReturnClass(h4)}>4h {formatAvgPct(h4)}</span>
+        <span className={resolveReturnClass(h24)}>24h {formatAvgPct(h24)}</span>
+      </span>
+    );
+  }
+
+  // 注释：渲染顶部四个指标
+  // 时间：2026/12/9
+  // 作者：郭翰林
+  function renderStatCards() {
     return (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         {renderStatCard(
@@ -205,98 +213,32 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
           <Database className="w-4 h-4 text-cyan-400" />,
         )}
         {renderStatCard(
-          '24h 方向准确率',
-          formatPctValue(accuracy, 1),
-          '方向性决策',
-          <Target className="w-4 h-4 text-cyan-400" />,
-          accuracyClass,
+          '综合放行',
+          `${formatCount(summary?.overallPassCount)} 条`,
+          `占方向性样本 ${formatPctValue(passRate)}`,
+          <CheckCircle2 className="w-4 h-4 text-cyan-400" />,
         )}
         {renderStatCard(
-          '新门槛额外拦截',
-          formatCount(summary?.blockedByNewGateCount),
-          '旧放行 → 新拦截',
-          <ShieldCheck className="w-4 h-4 text-cyan-400" />,
-        )}
-        {renderStatCard(
-          '拦截 vs 放行 24h',
-          <span className="flex flex-wrap items-baseline gap-x-2">
-            <span className={resolveReturnClass(blocked)}>拦 {formatAvgPct(blocked)}</span>
-            <span className={resolveReturnClass(allowed)}>放 {formatAvgPct(allowed)}</span>
+          '方向准确率',
+          renderAccuracyTriplet(),
+          <span>
+            做多 {formatPctValue(summary?.buyLongAccuracy24hPct)} · 做空 {formatPctValue(summary?.sellShortAccuracy24hPct)}（24h）
           </span>,
-          gateEffective ? '门槛有效：被拦信号更差' : '待观察：被拦信号未更差',
-          <ShieldCheck className="w-4 h-4 text-cyan-400" />,
+          <Target className="w-4 h-4 text-cyan-400" />,
         )}
-      </div>
-    );
-  }
-
-  // 注释：渲染单条横向对比条
-  function renderBar(label: string, value?: number | null, maxAbs = 1) {
-    const isPositive = value != null && Number(value) >= 0;
-    const barClass =
-      value == null ? 'bg-gray-700/60' : isPositive ? 'bg-crypto-green/70' : 'bg-crypto-red/70';
-    return (
-      <div className="flex items-center gap-2">
-        <span className="w-8 shrink-0 text-[10px] text-crypto-muted">{label}</span>
-        <div className="h-2 flex-1 overflow-hidden rounded bg-gray-800/80">
-          <div
-            className={`h-full rounded ${barClass}`}
-            style={{ width: `${resolveBarWidth(value, maxAbs)}%` }}
-          />
-        </div>
-        <span className={`w-16 shrink-0 text-right text-[11px] font-mono ${resolveReturnClass(value)}`}>
-          {formatAvgPct(value)}
-        </span>
-      </div>
-    );
-  }
-
-  // 注释：渲染新旧门槛拦截/放行收益对比
-  function renderGateComparison() {
-    if (!hasData) {
-      return null;
-    }
-    const comparisons: HorizonComparison[] = [
-      { label: '1h', blocked: summary?.blockedAvgForward1hPct, allowed: summary?.allowedAvgForward1hPct },
-      { label: '4h', blocked: summary?.blockedAvgForward4hPct, allowed: summary?.allowedAvgForward4hPct },
-      { label: '24h', blocked: summary?.blockedAvgForward24hPct, allowed: summary?.allowedAvgForward24hPct },
-    ];
-    const maxAbs = Math.max(
-      0.01,
-      ...comparisons.flatMap(function toAbs(row) {
-        return [Math.abs(Number(row.blocked ?? 0)), Math.abs(Number(row.allowed ?? 0))];
-      }),
-    );
-
-    return (
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-bold text-gray-300">新门槛拦截 vs 放行 · 后续平均方向收益</span>
-          <span className="text-[10px] text-crypto-muted">红=拦截 · 绿=放行</span>
-        </div>
-        <div className="space-y-2 rounded-lg border border-crypto-border bg-[#0b0e11] p-3">
-          {comparisons.map(function renderHorizonRow(row) {
-            return (
-              <div key={row.label} className="grid grid-cols-[32px_1fr] items-center gap-2">
-                <span className="text-[11px] font-mono text-crypto-muted">{row.label}</span>
-                <div className="space-y-1">
-                  {renderBar('拦截', row.blocked, maxAbs)}
-                  {renderBar('放行', row.allowed, maxAbs)}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-        <div className="text-[10px] text-crypto-muted">
-          {gateEffective
-            ? '24h 维度：被新门槛拦掉的信号平均收益更低，门槛方向正确。'
-            : '24h 维度：被拦信号并未更差，需继续观察或复核阈值。'}
-        </div>
+        {renderStatCard(
+          '平均方向收益',
+          renderReturnTriplet(),
+          '正=方向对，负=方向错（不含杠杆/止损）',
+          <Activity className="w-4 h-4 text-cyan-400" />,
+        )}
       </div>
     );
   }
 
   // 注释：渲染信号徽标
+  // 时间：2026/12/9
+  // 作者：郭翰林
   function renderSignalBadge(decision: string) {
     if (decision === 'BUY_LONG') {
       return (
@@ -319,7 +261,9 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
     );
   }
 
-  // 注释：渲染门禁放行/拦截徽标
+  // 注释：渲染是否放行徽标
+  // 时间：2026/12/9
+  // 作者：郭翰林
   function renderPassBadge(value?: number | null, title?: string) {
     if (value === 1) {
       return (
@@ -340,23 +284,31 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
     return <span className="text-[10px] text-gray-500">--</span>;
   }
 
-  // 注释：渲染方向是否正确徽标
-  function renderCorrectBadge(value?: number | null) {
-    if (value === 1) {
-      return <span className="text-crypto-green">✓</span>;
+  // 注释：渲染 1h/4h/24h 方向一致性（正确数/已回填数）
+  // 时间：2026/12/9
+  // 作者：郭翰林
+  function renderConsistencyBadge(item: ShadowDecisionItem) {
+    const values = [item.correct1h, item.correct4h, item.correct24h].filter(function hasValue(v) {
+      return v != null;
+    });
+    if (values.length === 0) {
+      return <span className="text-[10px] text-gray-500">--</span>;
     }
-    if (value === 0) {
-      return <span className="text-crypto-red">✗</span>;
-    }
-    return <span className="text-gray-500">--</span>;
+    const correct = values.filter(function isCorrect(v) {
+      return v === 1;
+    }).length;
+    const cls = correct === values.length ? 'text-crypto-green' : correct === 0 ? 'text-crypto-red' : 'text-yellow-400';
+    return <span className={`font-mono text-[11px] ${cls}`}>{correct}/{values.length}</span>;
   }
 
   // 注释：渲染最近决策明细表
+  // 时间：2026/12/9
+  // 作者：郭翰林
   function renderDecisionTable() {
     if (decisions.length === 0) {
       return renderEmptyState();
     }
-    const headers = ['时间', '币种', '信号', '置信度', '旧门槛', '新门槛', '综合', '1h', '4h', '24h', '24h方向', '强位距', '拦截原因'];
+    const headers = ['时间', '币种', '信号', '置信度', '是否放行', '1h', '4h', '24h', '方向一致性', '拦截原因'];
 
     return (
       <div className="space-y-2">
@@ -367,7 +319,7 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
           </span>
         </div>
         <div className="overflow-x-auto rounded-lg border border-crypto-border">
-          <table className="w-full min-w-[980px] text-[11px]">
+          <table className="w-full min-w-[860px] text-[11px]">
             <thead className="bg-[#0b0e11] text-crypto-muted">
               <tr>
                 {headers.map(function renderHeaderCell(header) {
@@ -391,12 +343,8 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
                     <td className="whitespace-nowrap px-2.5 py-2">{renderSignalBadge(item.decision)}</td>
                     <td className="whitespace-nowrap px-2.5 py-2 font-mono text-gray-300">{item.confidence}</td>
                     <td className="whitespace-nowrap px-2.5 py-2">
-                      {renderPassBadge(item.oldSpacePass, `旧要求 ${formatRatioPct(item.oldRequiredSpacePct)} / 实际 ${formatStrongDistance(item.nearestStrongDistPct)}`)}
+                      {renderPassBadge(item.overallPass, item.interceptReason || '')}
                     </td>
-                    <td className="whitespace-nowrap px-2.5 py-2">
-                      {renderPassBadge(item.newSpacePass, `新要求 ${formatRatioPct(item.newRequiredSpacePct)} / 实际 ${formatStrongDistance(item.nearestStrongDistPct)}`)}
-                    </td>
-                    <td className="whitespace-nowrap px-2.5 py-2">{renderPassBadge(item.overallPass, item.interceptReason || '')}</td>
                     <td className={`whitespace-nowrap px-2.5 py-2 font-mono ${resolveReturnClass(item.forward1hPct)}`}>
                       {formatRatioPct(item.forward1hPct)}
                     </td>
@@ -406,10 +354,7 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
                     <td className={`whitespace-nowrap px-2.5 py-2 font-mono ${resolveReturnClass(item.forward24hPct)}`}>
                       {formatRatioPct(item.forward24hPct)}
                     </td>
-                    <td className="whitespace-nowrap px-2.5 py-2 text-center">{renderCorrectBadge(item.correct24h)}</td>
-                    <td className="whitespace-nowrap px-2.5 py-2 font-mono text-gray-400">
-                      {formatStrongDistance(item.nearestStrongDistPct)}
-                    </td>
+                    <td className="whitespace-nowrap px-2.5 py-2 text-center">{renderConsistencyBadge(item)}</td>
                     <td className="max-w-[220px] truncate px-2.5 py-2 text-gray-400" title={item.interceptReason || ''}>
                       {item.interceptReason || '—'}
                     </td>
@@ -424,6 +369,8 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
   }
 
   // 注释：渲染空状态
+  // 时间：2026/12/9
+  // 作者：郭翰林
   function renderEmptyState() {
     return (
       <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-crypto-border bg-[#0b0e11] py-8 text-center">
@@ -437,6 +384,8 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
   }
 
   // 注释：渲染加载状态
+  // 时间：2026/12/9
+  // 作者：郭翰林
   function renderLoading() {
     return (
       <div className="flex items-center gap-2 text-xs text-crypto-muted">
@@ -447,6 +396,8 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
   }
 
   // 注释：渲染错误状态
+  // 时间：2026/12/9
+  // 作者：郭翰林
   function renderError() {
     return (
       <div className="flex items-center gap-2 rounded-lg border border-red-900/60 bg-red-950/20 px-3 py-2 text-[11px] text-red-300">
@@ -469,7 +420,6 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
       {error ? renderError() : null}
       {isLoading && !summary ? renderLoading() : null}
       {summary ? renderStatCards() : null}
-      {summary ? renderGateComparison() : null}
       {renderDecisionTable()}
     </section>
   );

@@ -82,4 +82,31 @@ public class ShadowSummaryResponseDto implements Serializable {
 
     @Schema(description = "方向性决策 24h 方向准确率 (%)")
     private Double accuracy24hPct;
+
+    @Schema(description = "全部方向性决策 1h 平均方向收益 (%)")
+    private Double avgForward1hPct;
+
+    @Schema(description = "全部方向性决策 4h 平均方向收益 (%)")
+    private Double avgForward4hPct;
+
+    @Schema(description = "全部方向性决策 24h 平均方向收益 (%)")
+    private Double avgForward24hPct;
+
+    @Schema(description = "做多决策 1h 方向准确率 (%)")
+    private Double buyLongAccuracy1hPct;
+
+    @Schema(description = "做多决策 4h 方向准确率 (%)")
+    private Double buyLongAccuracy4hPct;
+
+    @Schema(description = "做多决策 24h 方向准确率 (%)")
+    private Double buyLongAccuracy24hPct;
+
+    @Schema(description = "做空决策 1h 方向准确率 (%)")
+    private Double sellShortAccuracy1hPct;
+
+    @Schema(description = "做空决策 4h 方向准确率 (%)")
+    private Double sellShortAccuracy4hPct;
+
+    @Schema(description = "做空决策 24h 方向准确率 (%)")
+    private Double sellShortAccuracy24hPct;
 }

@@ -50,19 +50,6 @@ function formatTime(value?: string | null): string {
   return value.replace('T', ' ').slice(0, 19);
 }
 
-// 注释：格式化强位距离（-1 表示 8% 内无强位）
-// 时间：2026/12/9
-// 作者：郭翰林
-function formatStrongDistance(value?: number | null): string {
-  if (value == null) {
-    return '--';
-  }
-  if (Number(value) < 0) {
-    return '无强位';
-  }
-  return `${(Number(value) * 100).toFixed(2)}%`;
-}
-
 // 注释：LLM 影子评估历史全量分页页
 // 时间：2026/12/9
 // 作者：郭翰林
@@ -353,17 +340,21 @@ export function ShadowHistoryClient() {
     return <span className="rounded border border-gray-700 bg-gray-800/60 px-1.5 py-0.5 text-[10px] font-bold text-gray-400">{value}</span>;
   }
 
-  // 注释：渲染方向是否正确徽标
+  // 注释：渲染 1h/4h/24h 方向一致性（正确数/已回填数）
   // 时间：2026/12/9
   // 作者：郭翰林
-  function renderCorrectBadge(value?: number | null) {
-    if (value === 1) {
-      return <span className="text-crypto-green">✓</span>;
+  function renderConsistencyBadge(item: ShadowDecisionItem) {
+    const values = [item.correct1h, item.correct4h, item.correct24h].filter(function hasValue(v) {
+      return v != null;
+    });
+    if (values.length === 0) {
+      return <span className="text-[10px] text-gray-500">--</span>;
     }
-    if (value === 0) {
-      return <span className="text-crypto-red">✗</span>;
-    }
-    return <span className="text-gray-500">--</span>;
+    const correct = values.filter(function isCorrect(v) {
+      return v === 1;
+    }).length;
+    const cls = correct === values.length ? 'text-crypto-green' : correct === 0 ? 'text-crypto-red' : 'text-yellow-400';
+    return <span className={`font-mono text-[11px] ${cls}`}>{correct}/{values.length}</span>;
   }
 
   // 注释：渲染单行影子决策
@@ -376,15 +367,12 @@ export function ShadowHistoryClient() {
         <td className="whitespace-nowrap px-2.5 py-2 font-mono text-gray-200">{item.symbol}</td>
         <td className="whitespace-nowrap px-2.5 py-2">{renderSignalBadge(item.decision)}</td>
         <td className="whitespace-nowrap px-2.5 py-2 font-mono text-gray-300">{item.confidence}</td>
-        <td className="whitespace-nowrap px-2.5 py-2">{renderPassBadge(item.oldSpacePass)}</td>
-        <td className="whitespace-nowrap px-2.5 py-2">{renderPassBadge(item.newSpacePass)}</td>
         <td className="whitespace-nowrap px-2.5 py-2">{renderPassBadge(item.overallPass)}</td>
         <td className={`whitespace-nowrap px-2.5 py-2 font-mono ${resolveReturnClass(item.forward1hPct)}`}>{formatRatioPct(item.forward1hPct)}</td>
         <td className={`whitespace-nowrap px-2.5 py-2 font-mono ${resolveReturnClass(item.forward4hPct)}`}>{formatRatioPct(item.forward4hPct)}</td>
         <td className={`whitespace-nowrap px-2.5 py-2 font-mono ${resolveReturnClass(item.forward24hPct)}`}>{formatRatioPct(item.forward24hPct)}</td>
-        <td className="whitespace-nowrap px-2.5 py-2 text-center">{renderCorrectBadge(item.correct24h)}</td>
-        <td className="whitespace-nowrap px-2.5 py-2 font-mono text-gray-400">{formatStrongDistance(item.nearestStrongDistPct)}</td>
-        <td className="max-w-[220px] truncate px-2.5 py-2 text-gray-400" title={item.interceptReason || ''}>
+        <td className="whitespace-nowrap px-2.5 py-2 text-center">{renderConsistencyBadge(item)}</td>
+        <td className="max-w-[260px] truncate px-2.5 py-2 text-gray-400" title={item.interceptReason || ''}>
           {item.interceptReason || '—'}
         </td>
         <td className="whitespace-nowrap px-2.5 py-2">
@@ -404,7 +392,7 @@ export function ShadowHistoryClient() {
   // 时间：2026/12/9
   // 作者：郭翰林
   function renderTable() {
-    const headers = ['时间', '币种', '信号', '置信度', '旧门槛', '新门槛', '综合', '1h', '4h', '24h', '24h方向', '强位距', '拦截原因', '操作'];
+    const headers = ['时间', '币种', '信号', '置信度', '是否放行', '1h', '4h', '24h', '方向一致性', '拦截原因', '操作'];
     if (loading) {
       return <div className="flex items-center gap-2 py-8 text-xs text-crypto-muted"><RefreshCw className="h-4 w-4 animate-spin" />加载中...</div>;
     }
@@ -482,11 +470,11 @@ export function ShadowHistoryClient() {
           {renderDetailField('市场体制', item.marketRegime || '--')}
           {renderDetailField('决策价', item.decisionPrice != null ? String(item.decisionPrice) : '--')}
           {renderDetailField('杠杆', item.leverage != null ? `${item.leverage}x` : '--')}
-          {renderDetailField('强位距', formatStrongDistance(item.nearestStrongDistPct))}
-          {renderDetailField('旧门槛', renderPassBadge(item.oldSpacePass))}
-          {renderDetailField('新门槛', renderPassBadge(item.newSpacePass))}
-          {renderDetailField('综合', renderPassBadge(item.overallPass))}
-          {renderDetailField('1h/4h/24h', `${formatRatioPct(item.forward1hPct)} / ${formatRatioPct(item.forward4hPct)} / ${formatRatioPct(item.forward24hPct)}`)}
+          {renderDetailField('是否放行', renderPassBadge(item.overallPass))}
+          {renderDetailField('1h 收益', formatRatioPct(item.forward1hPct))}
+          {renderDetailField('4h 收益', formatRatioPct(item.forward4hPct))}
+          {renderDetailField('24h 收益', formatRatioPct(item.forward24hPct))}
+          {renderDetailField('方向一致性', renderConsistencyBadge(item))}
         </div>
         {renderDetailSection('拦截原因', item.interceptReason)}
         {renderDetailSection('模型推演理由', item.reasoning)}

@@ -126,6 +126,12 @@ public class AppShadowController {
         List<LlmShadowDecision> allowed = directional.stream()
                 .filter(r -> Integer.valueOf(1).equals(r.getNewSpacePass()))
                 .toList();
+        List<LlmShadowDecision> longs = directional.stream()
+                .filter(r -> "BUY_LONG".equalsIgnoreCase(r.getDecision()))
+                .toList();
+        List<LlmShadowDecision> shorts = directional.stream()
+                .filter(r -> "SELL_SHORT".equalsIgnoreCase(r.getDecision()))
+                .toList();
 
         long evaluated = directional.stream().filter(r -> r.getEvaluatedTime() != null).count();
         long correct1h = directional.stream().filter(r -> Integer.valueOf(1).equals(r.getCorrect1h())).count();
@@ -161,6 +167,15 @@ public class AppShadowController {
                 .accuracy1hPct(accuracy(correct1h, evaluated1h))
                 .accuracy4hPct(accuracy(correct4h, evaluated4h))
                 .accuracy24hPct(accuracy(correct24h, evaluated24h))
+                .avgForward1hPct(avg(directional, LlmShadowDecision::getForward1hPct))
+                .avgForward4hPct(avg(directional, LlmShadowDecision::getForward4hPct))
+                .avgForward24hPct(avg(directional, LlmShadowDecision::getForward24hPct))
+                .buyLongAccuracy1hPct(accuracyOf(longs, LlmShadowDecision::getCorrect1h))
+                .buyLongAccuracy4hPct(accuracyOf(longs, LlmShadowDecision::getCorrect4h))
+                .buyLongAccuracy24hPct(accuracyOf(longs, LlmShadowDecision::getCorrect24h))
+                .sellShortAccuracy1hPct(accuracyOf(shorts, LlmShadowDecision::getCorrect1h))
+                .sellShortAccuracy4hPct(accuracyOf(shorts, LlmShadowDecision::getCorrect4h))
+                .sellShortAccuracy24hPct(accuracyOf(shorts, LlmShadowDecision::getCorrect24h))
                 .build());
     }
 
@@ -204,5 +219,16 @@ public class AppShadowController {
 
     private Double accuracy(long correct, long evaluated) {
         return evaluated > 0 ? (double) correct / evaluated * 100.0 : null;
+    }
+
+    /**
+     * 注释：按决策子集与指定周期字段统计方向准确率
+     * 时间：2026/12/9
+     * 作者：郭翰林
+     */
+    private Double accuracyOf(List<LlmShadowDecision> rows, Function<LlmShadowDecision, Integer> correctGetter) {
+        long evaluated = rows.stream().filter(r -> correctGetter.apply(r) != null).count();
+        long correct = rows.stream().filter(r -> Integer.valueOf(1).equals(correctGetter.apply(r))).count();
+        return accuracy(correct, evaluated);
     }
 }
