@@ -36,6 +36,9 @@ import { MarketSymbolResponse } from '../modules/quant/models/response/marketSym
 import { PositionLlmTraceResponse } from '../modules/quant/models/response/positionLlmTrace.response';
 import type { ShadowSummaryResponse } from '../modules/shadow/models/response/shadowSummary.response';
 import type { ShadowDecisionListResponse } from '../modules/shadow/models/response/shadowDecision.response';
+import type { ShadowDecisionPageRequest } from '../modules/shadow/models/request/shadowDecisionPage.request';
+import type { ShadowDecisionPageResponse } from '../modules/shadow/models/response/shadowDecisionPage.response';
+import type { ShadowDecisionDetailResponse } from '../modules/shadow/models/response/shadowDecisionDetail.response';
 
 export class NetWorkController {
 
@@ -156,13 +159,23 @@ export class NetWorkController {
   }
 
   /// 注释：获取影子决策汇总统计（真实 LLM 信号的方向收益与新旧门禁对比）
-  static async getShadowSummary(limit = 2000): Promise<ApiResponse<ShadowSummaryResponse>> {
+  static async getShadowSummary(limit = 5000): Promise<ApiResponse<ShadowSummaryResponse>> {
     return get<ShadowSummaryResponse>('/api/shadow/summary', { params: { limit } });
   }
 
-  /// 注释：获取最近的影子决策明细
-  static async getShadowList(limit = 50): Promise<ApiResponse<ShadowDecisionListResponse>> {
+  /// 注释：获取最近的影子决策明细（首页面板只取 20 条）
+  static async getShadowList(limit = 20): Promise<ApiResponse<ShadowDecisionListResponse>> {
     return get<ShadowDecisionListResponse>('/api/shadow/list', { params: { limit } });
+  }
+
+  /// 注释：多条件分页查询影子决策历史（轻量列，不含大文本）
+  static async getShadowPage(request: ShadowDecisionPageRequest): Promise<ApiResponse<ShadowDecisionPageResponse>> {
+    return post<ShadowDecisionPageResponse>('/api/shadow/page', request);
+  }
+
+  /// 注释：查询单条影子决策详情（含完整 prompt/raw/context，按需加载）
+  static async getShadowDetail(id: number): Promise<ApiResponse<ShadowDecisionDetailResponse>> {
+    return get<ShadowDecisionDetailResponse>('/api/shadow/detail', { params: { id } });
   }
 
   /// 注释：检测大模型是否可用及查询Code Plan额度

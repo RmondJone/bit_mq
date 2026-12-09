@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import Link from 'next/link';
 import {
   Activity,
   AlertTriangle,
@@ -141,6 +142,12 @@ export function ShadowEvaluationPanel({ refreshTrigger = 0 }: Props) {
                 暂无方向性样本
               </span>
             )}
+            <Link
+              href="/shadow-history"
+              className="flex items-center gap-1 rounded-md border border-crypto-border bg-[#0b0e11] px-2 py-1 text-[10px] text-gray-300 transition-colors hover:border-cyan-700 hover:text-cyan-300"
+            >
+              查看更多
+            </Link>
             <button
               type="button"
               onClick={handleRefresh}

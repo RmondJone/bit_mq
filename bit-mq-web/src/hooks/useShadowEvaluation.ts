@@ -24,8 +24,8 @@ export function useShadowEvaluation(refreshTrigger = 0) {
     }
     try {
       const [summaryRes, listRes] = await Promise.all([
-        NetWorkController.getShadowSummary(2000),
-        NetWorkController.getShadowList(50),
+        NetWorkController.getShadowSummary(5000),
+        NetWorkController.getShadowList(20),
       ]);
       if (summaryRes?.code !== 200 || !summaryRes.data) {
         throw new Error(summaryRes?.message || '影子汇总接口返回异常');
